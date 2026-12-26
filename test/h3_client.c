@@ -714,6 +714,30 @@ int main(int argc, char **argv) {
         check(0, "get-if-none-match-304");
     }
 
+    /* Conditional If-Unmodified-Since: a date before the resource's mtime
+     * must yield 412 (RFC 9110 §13.2.2 precedence). */
+    {
+        Extra ex[] = { { "if-unmodified-since",
+                         "Sun, 06 Nov 1994 08:49:37 GMT" } };
+        req = request_start(conn, "GET", "/index.html", ex, 1, NULL, 0);
+        check(req && request_finish(conn, req, &r) == 0 && r.status == 412,
+              "get-if-unmodified-since-412");
+        if (req) SSL_free(req);
+        resp_free(&r);
+    }
+
+    /* A date after the resource's mtime must not block serving. */
+    {
+        Extra ex[] = { { "if-unmodified-since",
+                         "Wed, 01 Jan 2031 08:49:37 GMT" } };
+        req = request_start(conn, "GET", "/index.html", ex, 1, NULL, 0);
+        check(req && request_finish(conn, req, &r) == 0 && r.status == 200 &&
+              r.blen == sizeof(INDEX_BODY) - 1,
+              "get-if-unmodified-since-future-200");
+        if (req) SSL_free(req);
+        resp_free(&r);
+    }
+
     /* POST -> 405 with DATA body (content-length matches). */
     {
         const unsigned char body[] = "abc";
