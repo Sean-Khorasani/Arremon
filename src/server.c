@@ -8338,8 +8338,8 @@ hdr_fields:
             } else if (h->name_len == 8 &&
                        memcmp(h->name, "if-match", 8) == 0) {
                 if (!fc.req.if_match.p) fc.req.if_match = v;
-            } else if (h->name_len == 20 &&
-                       memcmp(h->name, "if-unmodified-since", 20) == 0) {
+            } else if (h->name_len == 19 &&
+                       memcmp(h->name, "if-unmodified-since", 19) == 0) {
                 if (!fc.req.if_unmodified_since.p)
                     fc.req.if_unmodified_since = v;
             } else if (h->name_len == 8 &&
@@ -8373,8 +8373,8 @@ hdr_fields:
             } else if (h->name_len == 7 &&
                        memcmp(h->name, "referer", 7) == 0) {
                 if (!fc.req.referer.p) fc.req.referer = v;
-            } else if (h->name_len == 14 &&
-                       memcmp(h->name, "x-request-id", 14) == 0) {
+            } else if (h->name_len == 12 &&
+                       memcmp(h->name, "x-request-id", 12) == 0) {
                 if (!fc.req.x_request_id.p) fc.req.x_request_id = v;
             }
         }
