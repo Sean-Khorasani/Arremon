@@ -24,6 +24,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <sys/time.h>
 #include <sys/types.h>
@@ -46,6 +47,15 @@ volatile sig_atomic_t mf_log_reopen_requested;
 #define MF_LOG_QUEUE_BYTES (256u * 1024u)
 #define MF_LOG_MAX_RECORD 4096u
 static char log_path[MF_PATH_LEN];
+static size_t log_rotate_size;
+static unsigned log_rotate_count = 5;
+/* Size-check bookkeeping for log_rotate_size: avoids an fstat() syscall per
+ * line by estimating between checks, with a periodic recheck so multi-worker
+ * rotation is noticed promptly. */
+static uint64_t log_size_seen;
+static uint64_t log_bytes_pending;
+static uint64_t log_last_rot_check_ms;
+#define LOG_ROT_CHECK_MS 250u
 static int log_async_allowed;
 static int log_async_started;
 static int log_busy;
@@ -322,6 +332,93 @@ static void log_reopen_direct(void) {
     if (fd < 0) return; /* keep the old destination on failure */
     if (mf_log_fd > 2) close(mf_log_fd);
     mf_log_fd = fd;
+    log_size_seen = 0;
+    log_bytes_pending = 0;
+}
+
+void mf_log_set_rotate(size_t size, unsigned count) {
+    log_rotate_size = size;
+    if (count) log_rotate_count = count;
+    log_size_seen = 0;
+    log_bytes_pending = 0;
+    log_last_rot_check_ms = 0;
+}
+
+static uint64_t log_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* Rotate log_path once it reaches log_rotate_size, keeping log_rotate_count
+ * generations (.1 .. .N). Safe with multiple worker processes sharing one
+ * log file: rotation happens under a per-inode fcntl lock (non-blocking, so
+ * a worker never stalls behind another's rotation) and every process checks
+ * whether its fd still refers to log_path, moving to the newly created file
+ * if a sibling rotated first. */
+static void log_maybe_rotate(void) {
+    uint64_t now;
+    struct stat st, pst;
+    struct flock fl;
+    int fd;
+    if (!log_rotate_size || !log_path[0] || mf_log_fd <= 2) {
+        log_bytes_pending = 0;
+        return;
+    }
+    now = log_now_ms();
+    if (log_last_rot_check_ms &&
+        (uint64_t)log_size_seen + log_bytes_pending < log_rotate_size &&
+        log_bytes_pending < 4096 &&
+        now - log_last_rot_check_ms < LOG_ROT_CHECK_MS)
+        return;
+    log_last_rot_check_ms = now;
+    log_bytes_pending = 0;
+    fd = mf_log_fd;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    if (fcntl(fd, F_SETLK, &fl) != 0) return; /* sibling is rotating */
+    if (fstat(fd, &st) != 0) goto unlock;
+    if (stat(log_path, &pst) != 0 || pst.st_dev != st.st_dev ||
+        pst.st_ino != st.st_ino) {
+        /* A sibling rotated and recreated log_path: follow the new file. */
+        int nfd = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+                       0644);
+        if (nfd >= 0) {
+            mf_log_fd = nfd;
+            log_size_seen = 0;
+            close(fd); /* closing releases the lock on the old inode */
+            return;
+        }
+        goto unlock;
+    }
+    if ((uint64_t)st.st_size >= log_rotate_size) {
+        char b1[MF_PATH_LEN + 16], b2[MF_PATH_LEN + 16];
+        unsigned i;
+        for (i = log_rotate_count; i > 1; i--) {
+            snprintf(b1, sizeof(b1), "%s.%u", log_path, i - 1);
+            snprintf(b2, sizeof(b2), "%s.%u", log_path, i);
+            rename(b1, b2);
+        }
+        snprintf(b1, sizeof(b1), "%s.1", log_path);
+        rename(log_path, b1);
+        {
+            int nfd = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+                           0644);
+            if (nfd >= 0) {
+                mf_log_fd = nfd;
+                log_size_seen = 0;
+                close(fd); /* releases the lock on the rotated inode */
+                return;
+            }
+        }
+        log_size_seen = 0;
+        goto unlock;
+    }
+    log_size_seen = (uint64_t)st.st_size;
+unlock:
+    fl.l_type = F_UNLCK;
+    fcntl(fd, F_SETLK, &fl);
 }
 
 int mf_log_set_file(const char *path) {
@@ -408,9 +505,16 @@ static void *log_thread_main(void *arg) {
             int n = snprintf(msg, sizeof(msg),
                              "minnow: log queue full, dropped %llu line(s)\n",
                              (unsigned long long)dropped);
-            if (n > 0) log_write_all(mf_log_fd, msg, (size_t)n);
+            if (n > 0) {
+                log_write_all(mf_log_fd, msg, (size_t)n);
+                log_bytes_pending += (uint64_t)n;
+            }
         }
-        if (len) log_write_all(mf_log_fd, line, len);
+        if (len) {
+            log_write_all(mf_log_fd, line, len);
+            log_bytes_pending += (uint64_t)len;
+        }
+        if (len || dropped) log_maybe_rotate();
 
         pthread_mutex_lock(&log_mu);
         log_busy = 0;
@@ -463,6 +567,10 @@ static int log_enqueue(const char *line, size_t len) {
 static void log_emit(const char *line, size_t len) {
     if (log_async_allowed && log_enqueue(line, len) == 0) return;
     log_write_all(mf_log_fd, line, len);
+    if (len) {
+        log_bytes_pending += (uint64_t)len;
+        log_maybe_rotate();
+    }
 }
 
 void mf_log_enable_async(void) {
