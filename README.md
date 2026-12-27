@@ -160,6 +160,8 @@ Rules and conventions:
 | `health_check_interval <s>` | Seconds between TCP health probes for proxy upstreams (default `5`; `0` disables active probing) |
 | `health_check_failures <n>` | Consecutive connect failures before an upstream is marked down (default `8`) |
 | `health_check_cooldown <s>` | Seconds a failed upstream stays marked down before traffic is retried (default `10`) |
+| `proxy_tls_verify <0\|1>` | Verify `https://` upstream certificates and hostnames (default `1`) |
+| `proxy_tls_ca <file>` | PEM CA bundle for upstream TLS verification (default: system trust store) |
 | `log_file <path>` | Global append-only log destination (default stderr); `SIGHUP` reopens after rotation |
 | `user <name\|uid>`, `group <name\|gid>` | Drop worker privileges after fork (master retains supervision) |
 | `chroot <dir>` | Chroot workers to this directory (requires root; roots/TLS files must be visible inside) |
@@ -199,6 +201,8 @@ wildcard, then `default_server`, then the first site on the listener.
 | `rewrite <prefix> <replacement>` | Replace a decoded path prefix before routing (up to 4 rules, applied once per request) |
 | `return <status> [url\|text]` | Answer every request directly: 3xx uses `url` as `Location` (with `$uri`/`$request_uri` expansion), others use `text` as the body |
 | `expires <duration>\|off` | Set static `Cache-Control: public, max-age=N` from a duration (`1h`, `30d`, `3600`) |
+| `proxy_cache <seconds>` | Cache successful proxy GET responses for this many seconds (`0` disables; default `0`) |
+| `proxy_cache_max <size>` | Largest proxy response eligible for caching (default `256k`) |
 
 Static responses include strong `ETag` and `Last-Modified` validators. Minnow
 supports:
@@ -424,7 +428,7 @@ route_rate_limit /node 100 60          # 100 requests per 60 s, then 429
 route_mirror     /node 127.0.0.1:3002  # best-effort shadow copy of requests
 ```
 
-- **`proxy`** forwards HTTP/1.1 requests (including POST bodies and trailers). Repeating a `proxy` directive with the same prefix adds another upstream target (up to 5 total) and requests are distributed round-robin, skipping upstreams currently marked down by the health tracker (`health_check_*` globals).
+- **`proxy`** forwards HTTP/1.1 requests (including POST bodies and trailers). Repeating a `proxy` directive with the same prefix adds another upstream target (up to 5 total) and requests are distributed round-robin, skipping upstreams currently marked down by the health tracker (`health_check_*` globals). An `https://host:port` upstream uses TLS (SNI/verification from the hostname) with the global `proxy_tls_verify`/`proxy_tls_ca` settings. With `proxy_cache <ttl-seconds>` enabled, successful GET responses up to `proxy_cache_max` bytes are cached per worker and replayed until the TTL expires or `cache flush` purges them.
   It rewrites `Host` to the upstream authority, preserves the client Host in
   `X-Forwarded-Host`, appends the client address to `X-Forwarded-For`, and sets
   `X-Real-IP` and `X-Forwarded-For-Server` (the local listener address).
