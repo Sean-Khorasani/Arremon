@@ -207,6 +207,7 @@ struct Conn {
     int gw_resp_filtered;   /* response transform applied for this request */
     int try_files_used;     /* try_files fallback already applied */
     int rewrite_used;       /* rewrite rule already applied */
+    unsigned retry_after;   /* seconds; Retry-After for a 429 response */
 };
 
 static MfGateway g_gateway;
@@ -417,15 +418,18 @@ static void conn_close(Conn *c) {
     {
         int log_status = c->ctl_status;
         uint64_t log_bytes = c->ctl_bytes;
+        {
+            uint64_t lat_us = c->req_start_us
+                                  ? now_us() - c->req_start_us : 0;
         if (c->ctl_status) {
-            mf_stat_request(c->site - cfg.sites, c->ctl_status, c->ctl_bytes);
+            unsigned sidx = (unsigned)(c->site - cfg.sites);
+            mf_stat_request(sidx, c->ctl_status, c->ctl_bytes);
+            mf_stat_latency(sidx, lat_us);
             c->ctl_status = 0;
             c->ctl_bytes = 0;
         }
         if (c->req_id[0]) {
             const char *proto = c->req.minor ? "HTTP/1.1" : "HTTP/1.0";
-            uint64_t lat_us = c->req_start_us
-                                  ? now_us() - c->req_start_us : 0;
             mf_log_request(c->req_id, c->client,
                            c->req.method, c->req.target, proto,
                            log_status, log_bytes,
@@ -435,6 +439,7 @@ static void conn_close(Conn *c) {
                            c->site ? c->site->log_format
                                    : (unsigned)MF_LOG_FORMAT_COMMON,
                            lat_us);
+        }
         }
     }
     if (c->entry) { cache_release(c->cache, c->entry); c->entry = NULL; }
@@ -606,6 +611,7 @@ static void gateway_reset_request(Conn *c) {
     c->gw_resp_filtered = 0;
     c->try_files_used = 0;
     c->rewrite_used = 0;
+    c->retry_after = 0;
 }
 
 static void gateway_make_vars(const Conn *c, MfGatewayVars *v) {
@@ -843,6 +849,19 @@ static void send_error(Conn *c, int status) {
                                "X-Request-Id: %s\r\n"
                                "Connection: %s\r\n\r\n%s",
                           date, strlen(text), alt, reqid,
+                          c->req.keep_alive ? "keep-alive" : "close",
+                          body);
+        } else if (status == 429) {
+            buffer_printf(out, "HTTP/1.1 429 Too Many Requests\r\n"
+                               "Date: %s\r\n"
+                               "Retry-After: %u\r\n"
+                               "Content-Type: text/plain; charset=utf-8\r\n"
+                               "Content-Length: %zu\r\n"
+                               "%s"
+                               "X-Request-Id: %s\r\n"
+                               "Connection: %s\r\n\r\n%s",
+                          date, c->retry_after ? c->retry_after : 1u,
+                          strlen(text), alt, reqid,
                           c->req.keep_alive ? "keep-alive" : "close",
                           body);
         } else if (status == 503) {
@@ -2523,6 +2542,82 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %u\n", state);
         }
+        buffer_puts(&body,
+                    "# HELP minnow_request_duration_seconds Request duration histogram.\n"
+                    "# TYPE minnow_request_duration_seconds histogram\n");
+        {
+            static const char *const le_bounds[MF_LAT_BUCKETS] = {
+                "0.001", "0.0025", "0.005", "0.01", "0.025", "0.05",
+                "0.1", "0.25", "0.5", "1", "2.5", "5"
+            };
+            for (i = 0; i < cfg.site_count; i++) {
+                const Site *site = &cfg.sites[i];
+                unsigned bi;
+                uint64_t cum = 0;
+                for (bi = 0; bi < MF_LAT_BUCKETS; bi++) {
+                    uint64_t n = mf_ctl
+                        ? __atomic_load_n(&mf_ctl->sites[i].lat_buckets[bi],
+                                          __ATOMIC_RELAXED) : 0;
+                    cum += n;
+                    buffer_puts(&body, "minnow_request_duration_seconds_bucket{");
+                    metrics_site_labels(&body, i, site);
+                    buffer_printf(&body, ",le=\"%s\"} %llu\n",
+                                  le_bounds[bi], (unsigned long long)cum);
+                }
+                buffer_puts(&body, "minnow_request_duration_seconds_bucket{");
+                metrics_site_labels(&body, i, site);
+                buffer_printf(&body, ",le=\"+Inf\"} %llu\n",
+                              (unsigned long long)(mf_ctl
+                                  ? __atomic_load_n(&mf_ctl->sites[i].lat_count,
+                                                    __ATOMIC_RELAXED) : 0));
+                buffer_puts(&body, "minnow_request_duration_seconds_sum{");
+                metrics_site_labels(&body, i, site);
+                buffer_printf(&body, "} %.6f\n",
+                              (double)(mf_ctl
+                                  ? __atomic_load_n(&mf_ctl->sites[i].lat_sum_us,
+                                                    __ATOMIC_RELAXED) : 0) / 1e6);
+                buffer_puts(&body, "minnow_request_duration_seconds_count{");
+                metrics_site_labels(&body, i, site);
+                buffer_printf(&body, "} %llu\n",
+                              (unsigned long long)(mf_ctl
+                                  ? __atomic_load_n(&mf_ctl->sites[i].lat_count,
+                                                    __ATOMIC_RELAXED) : 0));
+            }
+        }
+        buffer_puts(&body,
+                    "# HELP minnow_route_requests_total Requests matched by route prefix.\n"
+                    "# TYPE minnow_route_requests_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            unsigned ri;
+            for (ri = 0; ri < site->route_count; ri++) {
+                uint64_t n = mf_ctl
+                    ? __atomic_load_n(&mf_ctl->sites[i].route_requests[ri],
+                                      __ATOMIC_RELAXED) : 0;
+                buffer_puts(&body, "minnow_route_requests_total{");
+                metrics_site_labels(&body, i, site);
+                buffer_puts(&body, ",route=\"");
+                metrics_label_escape(&body, site->routes[ri].prefix);
+                buffer_printf(&body, "\"} %llu\n", (unsigned long long)n);
+            }
+        }
+        buffer_puts(&body,
+                    "# HELP minnow_route_rate_limited_total Requests rejected by route_rate_limit (429).\n"
+                    "# TYPE minnow_route_rate_limited_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            unsigned ri;
+            for (ri = 0; ri < site->route_count; ri++) {
+                uint64_t n = mf_ctl
+                    ? __atomic_load_n(&mf_ctl->sites[i].route_rate_limited[ri],
+                                      __ATOMIC_RELAXED) : 0;
+                buffer_puts(&body, "minnow_route_rate_limited_total{");
+                metrics_site_labels(&body, i, site);
+                buffer_puts(&body, ",route=\"");
+                metrics_label_escape(&body, site->routes[ri].prefix);
+                buffer_printf(&body, "\"} %llu\n", (unsigned long long)n);
+            }
+        }
         conn_out_reset(c);
         buffer_printf(&c->out,
                       "HTTP/1.1 200 OK\r\nDate: %s\r\n"
@@ -2545,55 +2640,75 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
     if (!c->fake) conn_update(c);
 }
 
-typedef struct { const Route *route; unsigned count; uint64_t window_start; } RouteBucket;
-static RouteBucket route_buckets[256];
-static unsigned route_bucket_count = 0;
-static RouteBucket *route_bucket_of(const Route *r) {
-    unsigned i;
-    for (i = 0; i < route_bucket_count; i++)
-        if (route_buckets[i].route == r) return &route_buckets[i];
-    if (route_bucket_count < 256) {
-        route_buckets[route_bucket_count].route = r;
-        route_buckets[route_bucket_count].count = 0;
-        route_buckets[route_bucket_count].window_start = now_ms();
-        return &route_buckets[route_bucket_count++];
+/* Per-route, per-client fixed-window rate limiting. Each worker keeps a
+ * hashed table of (site, route, client) buckets; a full table fails open. */
+#define MF_ROUTE_RL_BUCKETS 1024
+typedef struct {
+    uint64_t key;
+    uint64_t window_start; /* ms */
+    unsigned count;
+    unsigned used;
+} RouteClientBucket;
+static RouteClientBucket route_client_buckets[MF_ROUTE_RL_BUCKETS];
+
+static uint64_t route_client_key(unsigned site_idx, unsigned route_idx,
+                                 const char *client) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *p;
+    h ^= site_idx; h *= 1099511628211ULL;
+    h ^= route_idx; h *= 1099511628211ULL;
+    for (p = client ? client : ""; *p; p++) {
+        h ^= (unsigned char)*p;
+        h *= 1099511628211ULL;
     }
-    return NULL;
+    return h ? h : 1;
 }
-static int route_rate_allowed(const Site *site, const Route *r) {
-    uint64_t now;
+
+/* Returns 1 when allowed, 0 when limited (writing the retry delay). */
+static int route_rate_allowed(const Site *site, const Route *r,
+                              const char *client, unsigned *retry_after) {
+    uint64_t now, key;
+    unsigned site_idx, route_idx, i;
+    unsigned slot = UINT32_MAX;
     if (!r || !r->rl_enabled) return 1;
-    if (mf_ctl && site) {
-        unsigned ri = 0, found = 0;
-        if (site) for (ri = 0; ri < site->route_count; ri++) if (&site->routes[ri] == r) { found = 1; break; }
-        if (found) {
-            int site_idx = (int)(site - cfg.sites);
-            if (site_idx < 0 || site_idx >= (int)cfg.site_count) site_idx = 0;
-            now = now_ms();
-            uint64_t ws = __atomic_load_n(&mf_ctl->sites[site_idx].route_rl_window[ri], __ATOMIC_RELAXED);
-            unsigned cnt = __atomic_load_n(&mf_ctl->sites[site_idx].route_rl_count[ri], __ATOMIC_RELAXED);
-            if (now - ws >= (uint64_t)r->rl_window * 1000u) {
-                __atomic_store_n(&mf_ctl->sites[site_idx].route_rl_window[ri], now, __ATOMIC_RELAXED);
-                __atomic_store_n(&mf_ctl->sites[site_idx].route_rl_count[ri], 0, __ATOMIC_RELAXED);
-                cnt = 0;
-            }
-            if (cnt >= r->rl_limit) return 0;
-            __atomic_fetch_add(&mf_ctl->sites[site_idx].route_rl_count[ri], 1, __ATOMIC_RELAXED);
-            return 1;
-        }
-    }
+    site_idx = site ? (unsigned)(site - cfg.sites) : 0;
+    route_idx = site ? (unsigned)(r - site->routes) : 0;
+    key = route_client_key(site_idx, route_idx, client);
+    now = now_ms();
     {
-        RouteBucket *b = route_bucket_of(r);
-        if (!b) return 1;
-        now = now_ms();
-        if (now - b->window_start >= (uint64_t)r->rl_window * 1000u) {
-            b->count = 0;
-            b->window_start = now;
+        unsigned h = (unsigned)((key ^ (key >> 32)) & (MF_ROUTE_RL_BUCKETS - 1));
+        for (i = 0; i < MF_ROUTE_RL_BUCKETS; i++) {
+            unsigned idx = (h + i) & (MF_ROUTE_RL_BUCKETS - 1);
+            RouteClientBucket *b = &route_client_buckets[idx];
+            if (!b->used || b->key == key) { slot = idx; break; }
         }
-        if (b->count >= r->rl_limit) return 0;
-        b->count++;
-        return 1;
+        if (slot == UINT32_MAX) return 1; /* table full: fail open */
+        {
+            RouteClientBucket *b = &route_client_buckets[slot];
+            uint64_t window_ms = (uint64_t)r->rl_window * 1000u;
+            if (!window_ms) window_ms = 1000u;
+            if (!b->used) {
+                b->used = 1;
+                b->key = key;
+                b->count = 0;
+                b->window_start = now;
+            }
+            if (now - b->window_start >= window_ms) {
+                b->count = 0;
+                b->window_start = now;
+            }
+            if (b->count >= r->rl_limit) {
+                if (retry_after) {
+                    uint64_t rem = window_ms - (now - b->window_start);
+                    unsigned secs = (unsigned)((rem + 999u) / 1000u);
+                    *retry_after = secs ? secs : 1u;
+                }
+                return 0;
+            }
+            b->count++;
+        }
     }
+    return 1;
 }
 
 /* Mirroring is best-effort: a bounded job queue drained by a small fixed
@@ -2904,8 +3019,30 @@ static void dispatch_request(Conn *c) {
         return;
     }
     route = config_route(c->site, c->path);
-    if (route && route->has_mirror) mirror_request(route, c->in.data, c->in.len);
-    if (route && route->rl_enabled && !route_rate_allowed(c->site, route)) { send_error(c, 429); conn_update(c); return; }
+    if (route) {
+        unsigned route_i = (unsigned)(route - c->site->routes);
+        unsigned site_i = (unsigned)(c->site - cfg.sites);
+        int have_stat = (mf_ctl && site_i < cfg.site_count &&
+                         route_i < MF_MAX_ROUTES);
+        if (have_stat)
+            __atomic_fetch_add(&mf_ctl->sites[site_i].route_requests[route_i],
+                               1, __ATOMIC_RELAXED);
+        if (route->has_mirror)
+            mirror_request(route, c->in.data, c->in.len);
+        if (route->rl_enabled) {
+            unsigned retry_after = 1;
+            if (!route_rate_allowed(c->site, route, c->client, &retry_after)) {
+                if (have_stat)
+                    __atomic_fetch_add(
+                        &mf_ctl->sites[site_i].route_rate_limited[route_i], 1,
+                        __ATOMIC_RELAXED);
+                c->retry_after = retry_after;
+                send_error(c, 429);
+                conn_update(c);
+                return;
+            }
+        }
+    }
     /* 103 Early Hints: stage an interim response in c->early (never c->out).
      * handle_write() / client_write_cb() flush it before the final response,
      * so normal dispatch continues and the final status/bytes stay intact. */
@@ -3540,8 +3677,9 @@ static void h2_reset_conn_request(Conn *c, int log_and_stat) {
                        lat_us);
     }
     if (log_and_stat && c->ctl_status) {
-        mf_stat_request((unsigned)(c->site - cfg.sites), c->ctl_status,
-                        c->ctl_bytes);
+        unsigned sidx = (unsigned)(c->site - cfg.sites);
+        mf_stat_request(sidx, c->ctl_status, c->ctl_bytes);
+        mf_stat_latency(sidx, c->req_start_us ? now_us() - c->req_start_us : 0);
     }
     backend_ep_detach(c);
     c->backend = NULL;
@@ -6027,6 +6165,8 @@ static void finish_request(Conn *c) {
                                         : (c->req.header_len + c->req.body_len);
     int keep = c->req.keep_alive && !stopping &&
                !(c->tls && (c->tls_eof || c->sock_eof));
+    uint64_t finish_lat_us = c->req_start_us
+                                 ? now_us() - c->req_start_us : 0;
 
     /* Request/response log: emit at the site's configured verbosity/format.
      * Always logged at INFO level (controlled by site log_level gate inside
@@ -6042,8 +6182,7 @@ static void finish_request(Conn *c) {
             want = 1;
         if (want) {
             const char *proto = c->req.minor ? "HTTP/1.1" : "HTTP/1.0";
-            uint64_t lat_us = c->req_start_us
-                                  ? now_us() - c->req_start_us : 0;
+            uint64_t lat_us = finish_lat_us;
             mf_log_request(c->req_id, c->client,
                            c->req.method, c->req.target, proto,
                            c->ctl_status, c->ctl_bytes,
@@ -6063,7 +6202,9 @@ static void finish_request(Conn *c) {
      * so the byte count comes from c->ctl_bytes (set when the response
      * was queued). */
     if (c->ctl_status) {
-        mf_stat_request(c->site - cfg.sites, c->ctl_status, c->ctl_bytes);
+        unsigned sidx = (unsigned)(c->site - cfg.sites);
+        mf_stat_request(sidx, c->ctl_status, c->ctl_bytes);
+        mf_stat_latency(sidx, finish_lat_us);
         c->ctl_status = 0;
         c->ctl_bytes = 0;
     }
