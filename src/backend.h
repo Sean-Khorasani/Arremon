@@ -34,6 +34,11 @@ typedef struct BackendOps {
     /* Raw HTTP/1-style response trailer lines ("name: value\r\n"...) from
      * the upstream, or NULL/empty when the protocol/response has none. */
     const Buffer *(*resp_trailers)(const Backend *);
+    /* Streaming request uploads: feed body bytes into the backend's send
+     * queue (returns bytes accepted, 0 = full/backpressure, -1 = error) and
+     * signal end-of-body. Implemented by proxy and FastCGI. */
+    ssize_t (*upload_feed)(Backend *, const char *data, size_t len);
+    int (*upload_finish)(Backend *);
 } BackendOps;
 
 struct Backend { const BackendOps *ops; };
@@ -49,6 +54,13 @@ static inline int backend_client_blocked(const Backend *b) { return b->ops->clie
 static inline int backend_finished(const Backend *b) { return b->ops->finished(b); }
 static inline const Buffer *backend_resp_trailers(const Backend *b) {
     return (b && b->ops->resp_trailers) ? b->ops->resp_trailers(b) : NULL;
+}
+static inline ssize_t backend_upload_feed(Backend *b, const char *data,
+                                          size_t len) {
+    return (b && b->ops->upload_feed) ? b->ops->upload_feed(b, data, len) : -1;
+}
+static inline int backend_upload_finish(Backend *b) {
+    return (b && b->ops->upload_finish) ? b->ops->upload_finish(b) : 0;
 }
 
 /* Creates a nonblocking connection to the route's backend and starts the
