@@ -572,7 +572,7 @@ int http_parse(HttpRequest *r, const char *data, size_t len,
                         return 400;
                     incremental = value.p[pi] - '0';
                     pi++;
-                } else if (pi + 11 <= value.n && !memcmp(value.p + pi, "incremental=", 12)) {
+                } else if (pi + 12 <= value.n && !memcmp(value.p + pi, "incremental=", 12)) {
                     pi += 12;
                     if (pi >= value.n || value.p[pi] < '0' || value.p[pi] > '9')
                         return 400;
