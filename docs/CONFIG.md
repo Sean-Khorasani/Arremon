@@ -38,6 +38,9 @@ directory.
 | `chroot path` | unset | Chroot workers after startup (requires root; workers only) |
 | `pid_file path` | unset | Write and remove the master PID file |
 | `acme_renew_hook "command"` | unset | Shell command run by the master when the first site’s `tls_cert` mtime changes; quote multi-word commands (for example `"systemctl reload minnow"`) |
+| `health_check_interval S` | `5` | Seconds between TCP health probes for proxy upstreams (`0` disables active probing) |
+| `health_check_failures N` | `8` | Consecutive connect failures before an upstream is marked down (`1..100`) |
+| `health_check_cooldown S` | `10` | Seconds a failed upstream stays marked down (`1..3600`) |
 
 ## Server block
 
@@ -171,7 +174,9 @@ and the local Pebble-based ACME/PKI simulation.
 
 ### Upstreams and routes
 
-- `proxy <prefix> <address>`
+- `proxy <prefix> <address>` — repeat with the same prefix to add more
+  upstreams to a round-robin pool (up to 5 targets); unhealthy targets are
+  skipped using the global `health_check_*` settings
 - `fastcgi <prefix> <address> <script>`
 - `ws <prefix> <address>`
 - `route_rate_limit <prefix> <limit> <window>` — per-route fixed-window limit
