@@ -841,17 +841,22 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
         if (!arg || !strcmp(arg, "list")) {
             unsigned i, j, any = 0;
             for (i = 0; i < cfg.site_count; i++) {
-                for (j = 0; j < cfg.sites[i].acme_challenge_count; j++) {
+                unsigned cnt = __atomic_load_n(
+                    &cfg.sites[i].acme_challenge_count, __ATOMIC_ACQUIRE);
+                for (j = 0; j < cnt && j < 8; j++) {
                     buffer_printf(out, "site %u token=%s used=%d\n", i,
                                   cfg.sites[i].acme_challenge_token[j],
-                                  cfg.sites[i].acme_challenge_used[j]);
+                                  __atomic_load_n(&cfg.sites[i].acme_challenge_used[j],
+                                                  __ATOMIC_RELAXED));
                     any = 1;
                 }
             }
             if (!any) buffer_puts(out, "no acme challenges registered\n");
         } else if (!strcmp(arg, "clear")) {
             unsigned i;
-            for (i = 0; i < cfg.site_count; i++) cfg.sites[i].acme_challenge_count = 0;
+            for (i = 0; i < cfg.site_count; i++)
+                __atomic_store_n(&cfg.sites[i].acme_challenge_count, 0,
+                                 __ATOMIC_RELEASE);
             buffer_puts(out, "OK acme challenges cleared");
         } else {
             buffer_puts(out, "ERR usage: acme [list|clear]");
