@@ -7,6 +7,9 @@
  */
 #include "backend.h"
 #include <pthread.h>
+
+/* Global runtime configuration (health-check tunables). */
+extern Config cfg;
 #include <poll.h>
 
 #include <errno.h>
@@ -73,8 +76,8 @@ static int proxy_random_bytes(unsigned char *buf, size_t len) {
 /* Backend health tracking: consecutive failures mark an upstream as down
  * for a cooldown window so we fail fast instead of hammering a dead backend. */
 #define PROXY_HEALTH_MAX 64
-#define PROXY_HEALTH_FAIL_THRESHOLD 8
-#define PROXY_HEALTH_COOLDOWN_MS 10000ull
+#define PROXY_HEALTH_FAIL_DEFAULT 8
+#define PROXY_HEALTH_COOLDOWN_DEFAULT 10
 typedef struct { Address addr; int failures; uint64_t down_until; int used; } ProxyHealth;
 static ProxyHealth proxy_health[PROXY_HEALTH_MAX];
 /* Shared between the worker event loop and the background probe thread. */
@@ -117,8 +120,13 @@ static void proxy_health_fail(const Address *a) {
     ProxyHealth *h;
     pthread_mutex_lock(&proxy_health_mu);
     h = proxy_health_of_locked(a);
-    if (h && ++h->failures >= PROXY_HEALTH_FAIL_THRESHOLD) {
-        h->down_until = proxy_now_ms() + PROXY_HEALTH_COOLDOWN_MS;
+    if (h && ++h->failures >=
+                   (int)(cfg.health_failures ? cfg.health_failures
+                                             : PROXY_HEALTH_FAIL_DEFAULT)) {
+        h->down_until = proxy_now_ms() +
+            (uint64_t)(cfg.health_cooldown ? cfg.health_cooldown
+                                           : PROXY_HEALTH_COOLDOWN_DEFAULT) *
+                1000ull;
         h->failures = 0;
     }
     pthread_mutex_unlock(&proxy_health_mu);
@@ -200,10 +208,19 @@ static void *proxy_probe_thread(void *arg) {
     for (;;) {
         unsigned i, n = 0;
         Address addrs[PROXY_HEALTH_MAX];
-        /* sleep in small chunks to allow process exit */
-        for (int w = 0; w < PROXY_PROBE_INTERVAL_MS / 100; w++) {
-            usleep(100000);
+        unsigned interval = cfg.health_interval;
+        if (!interval) { /* active probing disabled */
+            usleep(200000);
+            continue;
         }
+        if (interval > 3600) interval = 3600;
+        /* sleep in small chunks to allow process exit / config changes */
+        for (unsigned w = 0; w < interval * 10; w++) {
+            usleep(100000);
+            if (cfg.health_interval != interval) break;
+        }
+        if (cfg.health_interval != interval || !cfg.health_interval)
+            continue;
         pthread_mutex_lock(&proxy_health_mu);
         for (i = 0; i < PROXY_HEALTH_MAX; i++)
             if (proxy_health[i].used) addrs[n++] = proxy_health[i].addr;
@@ -881,6 +898,25 @@ Backend *backend_create_proxy(const Route *route,
     p->status = 502;
     p->client_keep_alive = request->keep_alive;
     p->address = route->address;
+    if (route->pool_count) {
+        static unsigned g_proxy_rr;
+        unsigned total = 1 + route->pool_count;
+        unsigned start = __atomic_fetch_add(&g_proxy_rr, 1, __ATOMIC_RELAXED);
+        unsigned i;
+        int found = 0;
+        for (i = 0; i < total; i++) {
+            unsigned idx = (start + i) % total;
+            Address cand;
+            if (idx == 0) cand = route->address;
+            else pool_address_to(&route->pool[idx - 1], &cand);
+            if (!proxy_health_is_down(&cand)) {
+                p->address = cand;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) { free(p); return NULL; }
+    }
     proxy_probe_start_once();
     if (proxy_health_is_down(&p->address)) {
         free(p);
@@ -891,7 +927,7 @@ Backend *backend_create_proxy(const Route *route,
      * trailers must be forwarded to the upstream HTTP/1.1 backend). */
     int fwd_trailers = (request->trailers.n > 0 && request->trailers.p != NULL);
     int saw_cl = 0, saw_tp = 0;
-    proxy_upstream_host(&route->address, upstream_host, sizeof(upstream_host));
+    proxy_upstream_host(&p->address, upstream_host, sizeof(upstream_host));
     buffer_printf(&p->send, "%.*s %.*s HTTP/1.1\r\n",
                   (int)request->method.n, request->method.p,
                   (int)request->target.n, request->target.p);
@@ -1009,14 +1045,14 @@ Backend *backend_create_proxy(const Route *route,
         proxy_destroy(p);
         return NULL;
     }
-    p->fd = proxy_pool_get(&route->address);
+    p->fd = proxy_pool_get(&p->address);
     if (p->fd >= 0) {
         p->from_pool = 1;
         p->connected = 1;
     } else {
-        p->fd = connect_backend(&route->address);
+        p->fd = connect_backend(&p->address);
         if (p->fd < 0) {
-            proxy_health_fail(&route->address);
+            proxy_health_fail(&p->address);
             proxy_destroy(p);
             return NULL;
         }
