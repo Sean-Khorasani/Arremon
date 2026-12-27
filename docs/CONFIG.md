@@ -1,0 +1,176 @@
+# Minnow configuration reference
+
+See `minnow.conf` for an annotated example and `README.md` for usage details.
+Directives are global or inside a `server { ... }` block (one nesting level).
+A flat file without blocks configures the single implicit site.
+
+Process-wide directives are **global-only**: they are rejected inside
+`server { ... }` with a `path:line` error. These are `workers`,
+`max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
+`log_file`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
+`pid_file` and `acme_renew_hook`. Everything else may be set globally (as a
+default for every site) or inside a `server { }` block.
+
+Sizes accept an optional `k`, `m` or `g` suffix (`16k`, `8m`, `1g`). Paths in
+`root`, `acme_challenge_dir`, `tls_*`, `log_file`, `chroot`, `pid_file` and
+route scripts/unix sockets are resolved relative to the configuration file’s
+directory.
+
+## Global directives
+
+| Directive | Default | Description |
+|---|---|---|
+| `workers N` | `1` | Worker processes to fork, `1..256`; `0` auto-detects the online CPU count |
+| `max_connections N` | `1024` | Connection limit (`1..1048576`); enforced across workers through the shared control block and shared by every listener |
+| `shutdown_grace S` | `10` | Seconds (`0..3600`) the master waits for workers to drain in-flight requests on `SIGTERM`/`SIGINT`/`SIGUSR1`/`quit` before killing them |
+| `admin_listen none\|path` | `/tmp/mfws-admin-<uid>.sock` | Runtime control Unix socket (mode 0600); `none` disables runtime control |
+| `admin_token <secret>` | unset | When set, every admin command must be prefixed with `token <secret> ` (constant-time comparison) |
+| `log_file path` | stderr | Append-only access/error log destination |
+| `log_rotate_size size` | `0` | Rotate `log_file` at this size (`0` disables built-in rotation) |
+| `log_rotate_count N` | `5` | Number of rotated generations kept as `path.1` .. `path.N` (`0..100`) |
+| `user name`, `group name` | unset | Drop worker privileges after binding listeners (names or numeric ids) |
+| `chroot path` | unset | Chroot workers after startup (requires root; workers only) |
+| `pid_file path` | unset | Write and remove the master PID file |
+| `acme_renew_hook "command"` | unset | Shell command run by the master when the first site’s `tls_cert` mtime changes; quote multi-word commands (for example `"systemctl reload minnow"`) |
+
+## Server block
+
+### Listeners and routing
+
+- `listen host:port` — plaintext HTTP listener (repeatable per site)
+- `tls_listen host:port` — HTTPS listener; requires `tls_cert` and `tls_key`
+  in the same scope
+- `quic_listen host:port` — HTTP/3 over QUIC; requires TLS material and a
+  QUIC-capable backend
+- `quic_idle_timeout S` — QUIC idle timeout, `1..600` seconds (default `30`)
+- `server_name name` — exact or `*.example` wildcard virtual host (repeatable,
+  up to 16)
+- `default_server` — mark the block as the default site for its listeners
+- `strict_host 0|1` — reject requests whose `Host` matches no site name
+  (`421 Misdirected Request`)
+- `redirect <url>` — answer every request with `301 Moved Permanently`
+- `root path` (default `static`), `index file` (default `index.html`)
+- `health_path /path` — built-in JSON health endpoint (opt-in)
+- `metrics_path /path` — built-in Prometheus metrics endpoint (opt-in)
+
+### Access control, errors and connection limits
+
+- `max_requests_per_conn N` — HTTP/1 keep-alive request cap per connection
+  (`0..1000000`, default `0` = unlimited); the final response carries
+  `Connection: close`
+- `error_page <status> <path>` — serve `<root><path>` (HTML, first 64 KiB) for
+  a `4xx`/`5xx` status; repeatable, up to 8 entries. HEAD requests and
+  unreadable files use the built-in text error
+- `deny_ip <ip>` — block an IPv4/IPv6 literal with `403`; repeatable, up to 8.
+  Addresses are validated and canonicalized at config load
+- `deny_path <prefix>` — block a decoded path prefix with `403`; repeatable,
+  up to 8 (plain string-prefix match, so `/admin` also blocks `/administrator`)
+
+### Static files, caching and limits
+
+- `cache_size size` (default `8m`), `cache_file_max size` (default `128k`),
+  `cache_entries N` (default `512`), `cache_revalidate seconds`
+  (default `1`), `cache_max_age seconds` (default `0`)
+- `max_header size` (`>= 1024`, default `16k`), `max_body size` (default `1m`)
+- `header_timeout S` (default `15`), `body_timeout S` (default `60`),
+  `keepalive_timeout S` (default `75`), `send_timeout S` (default `60`),
+  `backend_timeout S` (default `30`)
+
+### HTTP/2
+
+- `http2 0|1` (default `0`), `http2_max_streams N` (`1..8192`),
+  `http2_max_header_list size`, `http2_prior_knowledge 0|1`
+- `http2_push 0|1` — enable HTTP/2 server push (default `0`) for successful
+  static responses
+- `http2_push_resource /path` — resource to promise and push (repeatable, up
+  to 8). The path is resolved under the site `root`; resources that do not
+  exist are skipped without a `PUSH_PROMISE`. Pushes use new even-numbered
+  streams and only happen when the client left push enabled
+
+### Compression and early hints
+
+- `gzip 0|1` (default `1`), `gzip_level 1..9` (default `6`),
+  `gzip_min_size size` (default `256`), `gzip_max_size size` (default `4m`),
+  `gzip_types <mime> ...` (alias: `mime_gzip_types`)
+- `precompressed 0|1` (default `1`; alias: `gzip_static`),
+  `prefer_precompressed 0|1` (default `1`)
+- `early-hints 0|1` (default `0`), `early_hint "<Link header>"` (repeatable,
+  up to 8)
+
+### TLS and ACME
+
+- `tls_cert path`, `tls_key path` — certificate chain and private key
+- `tls_cert_pq path`, `tls_key_pq path` — optional ML-DSA dual-certificate
+  pair (OpenSSL ≥ 3.5; rejected with a clear error by mbedTLS)
+- `tls_min_version 1.2|1.3` (default `1.2`), `tls_alpn <list>`
+  (default `http/1.1`), `tls_tickets 0|1` (default `1`)
+- `tls_ocsp_staple <file>` — path to a DER-encoded `OCSPResponse` file
+  (OpenSSL backend; re-read while running, invalid replacements keep the
+  last valid staple; rejected by mbedTLS)
+- `tls_crl path` — CRL file enforced with client-certificate verification
+- `tls_client_ca path` — CA bundle used to verify client certificates
+- `tls_verify_client 0|1|optional|required` — client-certificate policy
+  (aliases: `off` = `0`, `on` = `1` = `required`; default `0`). `optional`
+  allows an absent certificate but rejects an invalid one; any non-`0` mode
+  requires `tls_client_ca`
+- `tls_early_data 0|1` — QUIC 0-RTT early data (requires `quic_listen`)
+- `tls_cert_compression 0|1` — RFC 8879 zlib certificate compression
+  (OpenSSL ≥ 4.0 built with zlib)
+- `tls_ech_key path`, `tls_ech_config path` — server-side ECH config/key
+  (OpenSSL ≥ 4.0; both may name the same PEM file)
+- `tls_sct` — rejected with a clear error (certificate transparency is not
+  supported)
+- `acme_challenge <token> <keyauth>` — pre-register an HTTP-01 key
+  authorization (repeatable, up to 8 per site). Served as `text/plain` at
+  `/.well-known/acme-challenge/<token>`; `acme list` shows a `used` flag
+- `acme_challenge_dir <path>` — serve `/.well-known/acme-challenge/<token>`
+  from `<path>/<token>` files (for example a certbot webroot)
+- `acme_renew_hook "command"` (global) — run when the first site’s `tls_cert`
+  mtime changes; the same change also triggers a zero-downtime reload
+
+The master checks the first site’s `tls_cert` mtime every 60 seconds. When it
+changes (for example after a renewal), it triggers a config reload so workers
+load the new certificate, and runs `acme_renew_hook` if configured. The admin
+commands `acme list`, `acme clear` and `cache flush [site]` manage challenges
+and the static cache at runtime. See `docs/ACME.md` for a production workflow
+and the local Pebble-based ACME/PKI simulation.
+
+### API gateway
+
+- `api_auth 0|1`, `api_key <id> <secret>` (up to 16; `$VAR` / `${VAR}`
+  environment expansion supported), `api_key_header name` (default
+  `X-API-Key`)
+- `rate_limit <n> <window> <ip|api_key|client>` — up to 3 rules, one per
+  scope; `window` is in seconds (≤ 86400)
+- `request_signing 0|1`, `signing_max_skew seconds` (default `300`),
+  `signing_key <id> <secret>` (up to 16; environment expansion supported)
+- `request_header_set <name> <value>`, `request_header_remove <name>`,
+  `response_header_set <name> <value>`, `response_header_remove <name>` —
+  up to 16 rules each
+- `response_body_replace <from> <to>` — up to 4 rules
+
+### Upstreams and routes
+
+- `proxy <prefix> <address>`
+- `fastcgi <prefix> <address> <script>`
+- `ws <prefix> <address>`
+- `route_rate_limit <prefix> <limit> <window>` — per-route fixed-window limit
+  (`limit 1..1000000`, `window 1..86400` seconds) for an already-declared
+  route prefix; excess requests get `429`. Counters are shared across workers
+  when the control block is available
+- `route_mirror <prefix> <address>` — best-effort copy of each request for an
+  already-declared route prefix (max 128 in-flight copies, ~500 ms connect
+  timeout, dropped when saturated)
+- `use_as_dictionary <url> <match> [id]` — RFC 9842 dictionary rule (up to 4
+  per site)
+
+`address` values accept `host:port`, `[ipv6]:port`, `unix:/path`, or DNS
+hostnames.
+
+### Logging
+
+- `log_level silent|error|warn|info|debug` (default `info`)
+- `log_format common|json` (default `common`)
+
+Both may be set globally or per `server { }` block; runtime overrides set
+through the admin socket take precedence until restart.
