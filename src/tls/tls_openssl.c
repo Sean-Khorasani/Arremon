@@ -36,6 +36,12 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,9 +118,13 @@ typedef struct {
     size_t alpn_wire_len;
     unsigned char *ocsp_der;      /* per-site DER OCSP staple */
     size_t ocsp_len;
-    char ocsp_path[MF_PATH_LEN];  /* staple file for periodic refresh */
+    char ocsp_path[MF_PATH_LEN];  /* staple file, or "auto" */
     int64_t ocsp_mtime_ns;
     int64_t ocsp_size;
+    int ocsp_auto;                /* 1 = fetch from the certificate AIA URL */
+    uint64_t ocsp_next_fetch_ms;  /* next auto refresh (monotonic ms) */
+    int ocsp_fetching;            /* background fetch in flight */
+    char cert_path[MF_PATH_LEN];  /* chain file (for the issuer cert) */
     unsigned verify_client;       /* 0 off, 1 optional, 2 required */
     X509_STORE *client_store;     /* client CA + CRLs for mTLS */
     STACK_OF(X509_NAME) *client_ca_names; /* CA DNs sent in CertificateRequest */
@@ -133,6 +143,8 @@ struct MfTlsContext {
     int ticket_ready;
     int tickets_enabled;
     int early_data;
+    pthread_mutex_t ocsp_mu;      /* protects ocsp_der swaps vs status cb */
+    int ocsp_mu_inited;
 #if OPENSSL_VERSION_MAJOR >= 4 && !defined(OPENSSL_NO_ECH)
     OSSL_ECHSTORE *ech_store;
 #endif
@@ -329,12 +341,13 @@ static int ocsp_status_callback(SSL *s, void *arg) {
     unsigned char *copy;
     if (!ctx || !conn || conn->site < 0 || conn->site >= MF_MAX_SITES)
         return SSL_TLSEXT_ERR_NOACK;
+    if (ctx->ocsp_mu_inited) pthread_mutex_lock(&ctx->ocsp_mu);
     der = ctx->site_mat[conn->site].ocsp_der;
     len = ctx->site_mat[conn->site].ocsp_len;
-    if (!der || !len) return SSL_TLSEXT_ERR_NOACK;
-    copy = OPENSSL_malloc(len);
+    copy = (der && len) ? OPENSSL_malloc(len) : NULL;
+    if (copy) memcpy(copy, der, len);
+    if (ctx->ocsp_mu_inited) pthread_mutex_unlock(&ctx->ocsp_mu);
     if (!copy) return SSL_TLSEXT_ERR_NOACK;
-    memcpy(copy, der, len);
     if (SSL_set_tlsext_status_ocsp_resp(s, (char *)copy, (long)len) != 1) {
         OPENSSL_free(copy);
         return SSL_TLSEXT_ERR_NOACK;
@@ -580,6 +593,7 @@ const MfTlsCapability *mf_tls_context_create(MfTlsContext **ctx_out,
     ctx->default_site = -1;
     ctx->min_major = 1;
     ctx->min_minor = 2;
+    if (pthread_mutex_init(&ctx->ocsp_mu, NULL) == 0) ctx->ocsp_mu_inited = 1;
     ctx->site_mat = calloc(MF_MAX_SITES, sizeof(*ctx->site_mat));
     if (!ctx->site_mat) goto fail;
     for (i = 0; i < MF_MAX_SITES; i++)
@@ -907,6 +921,7 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
             mat->names[k].is_wildcard = 1;
         mat->name_count++;
     }
+    snprintf(mat->cert_path, sizeof(mat->cert_path), "%s", source->cert_path);
     mat->is_default = source->is_default ? 1 : 0;
     for (k = 0; k < mat->name_count; k++)
         if (mat->names[k].is_default) mat->is_default = 1;
@@ -957,6 +972,281 @@ int mf_tls_context_add_crl(MfTlsContext *ctx, const char *path,
     ctx->crl = crl;
     ctx->crl_loaded = 1;
     return 0;
+}
+
+/* ---------- automatic OCSP fetching (tls_ocsp_staple auto) ---------- */
+
+/* Minimal blocking HTTP POST with short timeouts, used only by the OCSP
+ * fetch (startup or a detached refresh thread, never the event loop). */
+static int ocsp_http_post(const char *url, const unsigned char *req,
+                          long reqlen, unsigned char **body_out,
+                          long *body_len_out) {
+    const char *p;
+    char host[256], port[8] = "80", path[512], hdr[512];
+    const char *slash, *colon;
+    struct addrinfo hints, *res = NULL, *ai;
+    int fd = -1, rc;
+    unsigned char *buf = NULL;
+    size_t cap = 0, len = 0, hdr_end = 0;
+    long content_len = -1;
+    if (strncmp(url, "http://", 7) != 0) return -1;
+    p = url + 7;
+    slash = strchr(p, '/');
+    if (slash) {
+        size_t hl = (size_t)(slash - p);
+        if (hl == 0 || hl >= sizeof(host)) return -1;
+        memcpy(host, p, hl); host[hl] = 0;
+        snprintf(path, sizeof(path), "%s", slash);
+    } else {
+        if (!*p || strlen(p) >= sizeof(host)) return -1;
+        strcpy(host, p);
+        strcpy(path, "/");
+    }
+    colon = strrchr(host, ':');
+    if (colon) {
+        size_t pl = strlen(colon + 1);
+        if (pl == 0 || pl >= sizeof(port)) return -1;
+        memcpy(port, colon + 1, pl + 1);
+        ((char *)colon)[0] = 0;
+    }
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return -1;
+    for (ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc != 0 && errno != EINPROGRESS) { close(fd); fd = -1; continue; }
+        {
+            struct pollfd pf = { fd, POLLOUT, 0 };
+            int so_err = 0; socklen_t sl = sizeof(so_err);
+            if (poll(&pf, 1, 3000) <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &sl) != 0 || so_err) {
+                close(fd); fd = -1; continue;
+            }
+        }
+        break;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return -1;
+    snprintf(hdr, sizeof(hdr),
+             "POST %s HTTP/1.0\r\nHost: %s\r\nContent-Type: application/ocsp-request\r\n"
+             "Content-Length: %ld\r\nConnection: close\r\n\r\n", path, host, reqlen);
+    {
+        size_t hlen = strlen(hdr), off = 0;
+        while (off < hlen) {
+            ssize_t w = send(fd, hdr + off, hlen - off, MSG_NOSIGNAL);
+            if (w > 0) { off += (size_t)w; continue; }
+            if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
+                struct pollfd pf = { fd, POLLOUT, 0 };
+                if (poll(&pf, 1, 3000) > 0) continue;
+            }
+            close(fd); return -1;
+        }
+        off = 0;
+        while (off < (size_t)reqlen) {
+            ssize_t w = send(fd, req + off, (size_t)reqlen - off, MSG_NOSIGNAL);
+            if (w > 0) { off += (size_t)w; continue; }
+            if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
+                struct pollfd pf = { fd, POLLOUT, 0 };
+                if (poll(&pf, 1, 3000) > 0) continue;
+            }
+            close(fd); return -1;
+        }
+    }
+    for (;;) {
+        struct pollfd pf = { fd, POLLIN, 0 };
+        ssize_t n;
+        if (cap == 0) { cap = 8192; buf = malloc(cap); if (!buf) break; }
+        if (len + 4096 > cap) {
+            unsigned char *nb;
+            if (cap >= (1u << 20)) break;
+            nb = realloc(buf, cap * 2);
+            if (!nb) break;
+            buf = nb; cap *= 2;
+        }
+        if (poll(&pf, 1, 5000) <= 0) { free(buf); buf = NULL; break; }
+        n = recv(fd, buf + len, cap - len, 0);
+        if (n > 0) {
+            size_t scan;
+            len += (size_t)n;
+            if (!hdr_end) {
+                for (scan = 0; scan + 3 < len; scan++)
+                    if (buf[scan] == '\r' && buf[scan + 1] == '\n' &&
+                        buf[scan + 2] == '\r' && buf[scan + 3] == '\n') {
+                        hdr_end = scan + 4; break;
+                    }
+                if (hdr_end) {
+                    unsigned char *cl = memmem(buf, hdr_end, "Content-Length:", 15);
+                    if (cl) content_len = strtol((const char *)cl + 15, NULL, 10);
+                    else {
+                        cl = memmem(buf, hdr_end, "Content-length:", 15);
+                        if (cl) content_len = strtol((const char *)cl + 15, NULL, 10);
+                    }
+                }
+            }
+            if (hdr_end && content_len >= 0 &&
+                len >= hdr_end + (size_t)content_len) break;
+            continue;
+        }
+        if (n == 0) break;
+        if (errno == EAGAIN || errno == EINTR) continue;
+        free(buf); buf = NULL; break;
+    }
+    close(fd);
+    if (!buf) return -1;
+    if (!hdr_end || len <= hdr_end ||
+        (len < 12 || memcmp(buf, "HTTP/1.", 7) != 0)) {
+        free(buf); return -1;
+    }
+    {
+        unsigned char *body;
+        long blen;
+        if (content_len >= 0) blen = content_len;
+        else blen = (long)(len - hdr_end);
+        if (blen <= 0 || (size_t)blen > len - hdr_end) { free(buf); return -1; }
+        body = malloc((size_t)blen);
+        if (!body) { free(buf); return -1; }
+        memcpy(body, buf + hdr_end, (size_t)blen);
+        free(buf);
+        *body_out = body;
+        *body_len_out = blen;
+    }
+    return 0;
+}
+
+/* Fetch a validated OCSP response for leaf from the certificate's AIA URL.
+ * Returns 0 with malloc'ed DER in *der_out, -1 on any failure. */
+static int tls_ocsp_fetch(const char *cert_path, X509 *leaf,
+                          unsigned char **der_out, long *der_len_out) {
+    BIO *bio = NULL;
+    X509 *issuer = NULL, *cand;
+    AUTHORITY_INFO_ACCESS *aia = NULL;
+    char url[512] = "";
+    OCSP_REQUEST *req = NULL;
+    OCSP_CERTID *id = NULL;
+    unsigned char *reqder = NULL, *body = NULL, *der = NULL;
+    unsigned char *q;
+    long reqlen, blen = 0;
+    int i, ok = 0;
+    if (!leaf || !cert_path || !cert_path[0]) return -1;
+    /* Chain file: the issuer is the certificate that issued the leaf. */
+    bio = BIO_new_file(cert_path, "r");
+    if (!bio) return -1;
+    while ((cand = PEM_read_bio_X509(bio, NULL, deny_password_cb, NULL)) != NULL) {
+        if (cand == leaf) { X509_free(cand); continue; }
+        if (!issuer && X509_check_issued(cand, leaf) == X509_V_OK) {
+            issuer = cand;
+        } else {
+            X509_free(cand);
+        }
+    }
+    BIO_free(bio);
+    if (!issuer) return -1;
+    aia = X509_get_ext_d2i(leaf, NID_info_access, NULL, NULL);
+    if (aia) {
+        for (i = 0; i < sk_ACCESS_DESCRIPTION_num(aia); i++) {
+            ACCESS_DESCRIPTION *ad = sk_ACCESS_DESCRIPTION_value(aia, i);
+            if (ad && OBJ_obj2nid(ad->method) == NID_ad_OCSP &&
+                ad->location && ad->location->type == GEN_URI) {
+                const unsigned char *u = ASN1_STRING_get0_data(ad->location->d.uniformResourceIdentifier);
+                int ul = ASN1_STRING_length(ad->location->d.uniformResourceIdentifier);
+                if (u && ul > 0 && (size_t)ul < sizeof(url)) {
+                    memcpy(url, u, (size_t)ul);
+                    url[ul] = 0;
+                }
+                break;
+            }
+        }
+    }
+    if (!url[0]) { AUTHORITY_INFO_ACCESS_free(aia); X509_free(issuer); return -1; }
+    req = OCSP_REQUEST_new();
+    id = OCSP_cert_to_id(NULL, leaf, issuer);
+    if (!req || !id || !OCSP_request_add0_id(req, id)) goto done;
+    id = NULL; /* owned by req now */
+    reqlen = i2d_OCSP_REQUEST(req, NULL);
+    if (reqlen <= 0) goto done;
+    reqder = malloc((size_t)reqlen);
+    if (!reqder) goto done;
+    q = reqder;
+    i2d_OCSP_REQUEST(req, &q);
+    if (ocsp_http_post(url, reqder, reqlen, &body, &blen) != 0 || blen <= 0 ||
+        blen > (1L << 20)) goto done;
+    {
+        const unsigned char *p = body;
+        OCSP_RESPONSE *resp = d2i_OCSP_RESPONSE(NULL, &p, blen);
+        OCSP_BASICRESP *bs = NULL;
+        X509_STORE *store = NULL;
+        int st = -1, reason = 0;
+        ASN1_GENERALIZEDTIME *rev = NULL, *thisupd = NULL, *nextupd = NULL;
+        if (!resp || OCSP_response_status(resp) != OCSP_RESPONSE_STATUS_SUCCESSFUL) {
+            if (resp) OCSP_RESPONSE_free(resp);
+            goto done;
+        }
+        bs = OCSP_response_get1_basic(resp);
+        store = X509_STORE_new();
+        if (store && issuer) X509_STORE_add_cert(store, issuer);
+        id = OCSP_cert_to_id(NULL, leaf, issuer);
+        if (!bs || !store || !id || OCSP_basic_verify(bs, NULL, store, 0) != 1 ||
+            OCSP_resp_find_status(bs, id, &st, &reason, &rev, &thisupd, &nextupd) != 1 ||
+            st != V_OCSP_CERTSTATUS_GOOD) {
+            if (id) OCSP_CERTID_free(id);
+            if (store) X509_STORE_free(store);
+            if (bs) OCSP_BASICRESP_free(bs);
+            OCSP_RESPONSE_free(resp);
+            goto done;
+        }
+        OCSP_CERTID_free(id);
+        id = NULL;
+        X509_STORE_free(store);
+        OCSP_BASICRESP_free(bs);
+        {
+            int dlen = i2d_OCSP_RESPONSE(resp, NULL);
+            if (dlen > 0) {
+                der = malloc((size_t)dlen);
+                if (der) {
+                    unsigned char *w = der;
+                    i2d_OCSP_RESPONSE(resp, &w);
+                    *der_out = der;
+                    *der_len_out = dlen;
+                    der = NULL;
+                    ok = 1;
+                }
+            }
+        }
+        OCSP_RESPONSE_free(resp);
+    }
+done:
+    if (id) OCSP_CERTID_free(id);
+    if (req) OCSP_REQUEST_free(req);
+    free(reqder);
+    free(body);
+    if (aia) AUTHORITY_INFO_ACCESS_free(aia);
+    if (issuer) X509_free(issuer);
+    return ok ? 0 : -1;
+}
+
+typedef struct { MfTlsContext *ctx; unsigned site; } OcspFetchArg;
+
+static void *ocsp_refresh_thread(void *argp) {
+    OcspFetchArg *a = (OcspFetchArg *)argp;
+    SiteTlsMaterial *mat = &a->ctx->site_mat[a->site];
+    unsigned char *der = NULL;
+    long dlen = 0;
+    if (!mat->ocsp_fetching) { /* ctx is process-global and outlives workers */ }
+    if (tls_ocsp_fetch(mat->cert_path, mat->x509, &der, &dlen) == 0) {
+        if (a->ctx->ocsp_mu_inited) pthread_mutex_lock(&a->ctx->ocsp_mu);
+        free(mat->ocsp_der);
+        mat->ocsp_der = der;
+        mat->ocsp_len = (size_t)dlen;
+        if (a->ctx->ocsp_mu_inited) pthread_mutex_unlock(&a->ctx->ocsp_mu);
+        mat->ocsp_next_fetch_ms = (uint64_t)time(NULL) * 1000ull + 1800000ull;
+    } else {
+        mat->ocsp_next_fetch_ms = (uint64_t)time(NULL) * 1000ull + 60000ull;
+    }
+    mat->ocsp_fetching = 0;
+    free(a);
+    return NULL;
 }
 
 static unsigned char *tls_read_ocsp_file(const char *path, long *size_out,
@@ -1015,6 +1305,29 @@ int mf_tls_context_add_ocsp(MfTlsContext *ctx, unsigned site_index,
         if (error && error_len) snprintf(error, error_len, "null context or OCSP path");
         return -1;
     }
+    if (!strcmp(path, "auto")) {
+        SiteTlsMaterial *mat = &ctx->site_mat[site_index];
+        unsigned char *der = NULL;
+        long dlen = 0;
+        if (!mat->loaded || !mat->x509) {
+            if (error && error_len)
+                snprintf(error, error_len, "tls_ocsp_staple auto requires a loaded certificate");
+            return -1;
+        }
+        if (tls_ocsp_fetch(mat->cert_path, mat->x509, &der, &dlen) != 0) {
+            if (error && error_len)
+                snprintf(error, error_len,
+                         "tls_ocsp_staple auto: OCSP fetch failed for %s", path);
+            return -1;
+        }
+        free(mat->ocsp_der);
+        mat->ocsp_der = der;
+        mat->ocsp_len = (size_t)dlen;
+        snprintf(mat->ocsp_path, sizeof(mat->ocsp_path), "auto");
+        mat->ocsp_auto = 1;
+        mat->ocsp_next_fetch_ms = (uint64_t)time(NULL) * 1000ull + 1800000ull;
+        return 0;
+    }
     buf = tls_read_ocsp_file(path, &n, &mtime_ns);
     if (!buf) {
         if (error && error_len)
@@ -1042,6 +1355,23 @@ int mf_tls_context_refresh_ocsp(MfTlsContext *ctx) {
         unsigned char *buf;
         long n = 0;
         if (!mat->loaded || !mat->ocsp_path[0]) continue;
+        if (mat->ocsp_auto) {
+            uint64_t now_ms = (uint64_t)time(NULL) * 1000ull;
+            if (!mat->ocsp_fetching && now_ms >= mat->ocsp_next_fetch_ms) {
+                OcspFetchArg *a = malloc(sizeof(*a));
+                pthread_t th;
+                if (a) {
+                    a->ctx = ctx;
+                    a->site = i;
+                    mat->ocsp_fetching = 1;
+                    if (pthread_create(&th, NULL, ocsp_refresh_thread, a) == 0)
+                        pthread_detach(th);
+                    else
+                        { mat->ocsp_fetching = 0; free(a); }
+                }
+            }
+            continue;
+        }
         if (stat(mat->ocsp_path, &st) != 0) continue;
         mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000ll +
                    (int64_t)st.st_mtim.tv_nsec;
@@ -1663,6 +1993,7 @@ void mf_tls_context_destroy(MfTlsContext *ctx) {
 #if OPENSSL_VERSION_MAJOR >= 4 && !defined(OPENSSL_NO_ECH)
     if (ctx->ech_store) OSSL_ECHSTORE_free(ctx->ech_store);
 #endif
+    if (ctx->ocsp_mu_inited) pthread_mutex_destroy(&ctx->ocsp_mu);
     if (ctx->ssl_ctx) SSL_CTX_free(ctx->ssl_ctx);
     if (ctx->bio_meth) BIO_meth_free(ctx->bio_meth);
     free(ctx);
