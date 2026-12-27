@@ -12,6 +12,7 @@
 #   JOBS=N                     parallel make jobs (default: CPU count)
 #   EXTRA_OPENSSL_PREFIXES="/a /b"  additional OpenSSL prefixes to build
 #   SKIP_BUNDLES=1             build only binaries (skip example bundles)
+#   SKIP_PACKAGES=1            skip .deb/.rpm package builds
 #   SKIP_SMOKE=1               skip live smoke tests (not recommended)
 set -euo pipefail
 
@@ -23,6 +24,7 @@ PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 OUT="${RELEASE_DIR:-$ROOT/release}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 SKIP_BUNDLES="${SKIP_BUNDLES:-0}"
+SKIP_PACKAGES="${SKIP_PACKAGES:-0}"
 SKIP_SMOKE="${SKIP_SMOKE:-0}"
 # Smallest/fastest release profile: LTO + section garbage collection.
 REL_CFLAGS="-O2 -Wall -Wextra -g0 -ffunction-sections -fdata-sections -flto"
@@ -1096,6 +1098,31 @@ if [ "$SKIP_BUNDLES" != "1" ]; then
     fi
 fi
 
+# --- distribution packages (.deb / .rpm) under <platform>/packages/ ----------
+if [ "$SKIP_PACKAGES" != "1" ]; then
+    mkdir -p "$OUT/.build-logs"
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        say "Building Debian package"
+        if ! bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION" \
+                >"$OUT/.build-logs/packages-deb.log" 2>&1; then
+            tail -20 "$OUT/.build-logs/packages-deb.log"
+            die "Debian package build failed"
+        fi
+    else
+        note "dpkg-deb not found; skipping .deb package"
+    fi
+    if command -v rpmbuild >/dev/null 2>&1; then
+        say "Building RPM package"
+        if ! bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION" \
+                >"$OUT/.build-logs/packages-rpm.log" 2>&1; then
+            tail -20 "$OUT/.build-logs/packages-rpm.log"
+            die "RPM package build failed"
+        fi
+    else
+        note "rpmbuild not found; skipping .rpm package"
+    fi
+fi
+
 # --- zip every release subfolder and write release index ---------------------
 say "Creating archives"
 for name in "${VARIANT_NAMES[@]}"; do
@@ -1108,7 +1135,18 @@ if [ "${#BUNDLE_NAMES[@]}" -gt 0 ]; then
         zip -T "$OUT/${name}.zip" >/dev/null || die "zip check failed: ${name}.zip"
     done
 fi
-(cd "$OUT" && sha256sum *.zip > SHA256SUMS)
+{
+    ( cd "$OUT" && for z in *.zip; do [ -f "$z" ] && sha256sum "$z"; done )
+    for p in "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm; do
+        [ -f "$p" ] || continue
+        printf '%s  %s\n' "$(sha256sum "$p" | cut -d' ' -f1)" "$(basename "$p")"
+    done
+} > "$OUT/SHA256SUMS"
+if [ -d "$OUT/$PLATFORM/packages" ]; then
+    ( cd "$OUT/$PLATFORM/packages" && for p in *.deb *.rpm; do
+        [ -f "$p" ] && sha256sum "$p"
+      done > SHA256SUMS )
+fi
 
 {
     echo "# Minnow ${VERSION} releases (${PLATFORM})"
@@ -1129,12 +1167,23 @@ fi
         for name in "${BUNDLE_NAMES[@]}"; do echo "- \`bundles/$name/\`"; done
         echo
     fi
+    if [ -d "$OUT/$PLATFORM/packages" ] && ls "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm >/dev/null 2>&1; then
+        echo "## Platform packages"
+        echo
+        echo "Distribution packages (mbedTLS build) install \`/usr/bin/minnow\`, \`/etc/minnow/minnow.conf\` and \`man/minnow.8\`:"
+        echo
+        for p in "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm; do
+            [ -f "$p" ] && echo "- \`$PLATFORM/packages/$(basename "$p")\`"
+        done
+        echo
+    fi
     echo "## Archives"
     echo
     for z in "$OUT"/*.zip; do [ -f "$z" ] && echo "- \`$(basename "$z")\`"; done
     echo
-    echo "Verify archive integrity with \`unzip -t <archive>.zip\`; checksums are in \`SHA256SUMS\`."
+    echo "Verify archive integrity with \`unzip -t <archive>.zip\`; checksums for every archive and package are in \`SHA256SUMS\`."
 } > "$OUT/README.md"
 
 say "Release artifacts written to ${OUT}"
 ls -1 "$OUT"/*.zip
+ls -1 "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm 2>/dev/null || true
