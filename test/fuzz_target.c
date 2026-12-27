@@ -13,11 +13,17 @@
 #include "quic.h"
 #include "quic_recovery.h"
 #include "util.h"
+#include "ws.h"
+#include "common.h"
+#include "deflate.h"
+#include "runtime.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <unistd.h>
+#include <sys/mman.h>
 #include <string.h>
 
 typedef struct { int calls; } DummyCtx;
@@ -46,6 +52,11 @@ static void dummy_wt_dgram(void *a, uint64_t s, const uint8_t *d, size_t n) {
 static int dummy_send_dgram(void *a, const uint8_t *d, size_t n) {
     (void)a; (void)d; (void)n; return 0;
 }
+
+/* Stubs for config.c dependencies. */
+Config cfg;
+MfCtl *mf_ctl = NULL;
+const char *mf_config_path(void) { return "/tmp/minnow-fuzz.conf"; }
 
 static void target_http(const uint8_t *d, size_t n) {
     HttpRequest req;
@@ -270,9 +281,74 @@ static void target_gateway(const uint8_t *d, size_t n) {
     buffer_free(&resp);
 }
 
+static void target_config(const uint8_t *d, size_t n) {
+    char path[] = "/tmp/minnow-fuzz-config-XXXXXX";
+    int fd = mkstemp(path);
+    Config *cfg;
+    char err[256];
+    if (fd < 0) return;
+    if (n == 0 || write(fd, d, n) != (ssize_t)n) { close(fd); unlink(path); return; }
+    close(fd);
+    cfg = mmap(NULL, sizeof(*cfg), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (cfg == MAP_FAILED) { unlink(path); return; }
+    memset(cfg, 0, sizeof(*cfg));
+    (void)config_load(path, cfg, err, sizeof(err));
+    munmap(cfg, sizeof(*cfg));
+    unlink(path);
+}
+
+static void target_ws(const uint8_t *d, size_t n) {
+    /* Build a minimal HTTP/1.1 upgrade request from fuzz input. */
+    char buf[4096];
+    int len = snprintf(buf, sizeof(buf),
+        "GET /chat HTTP/1.1\r\n"
+        "Host: x\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "%.*s\r\n\r\n", (int)(n < 256 ? n : 256), (const char *)d);
+    if (len < 0 || (size_t)len >= sizeof(buf)) return;
+    {
+        HttpRequest req;
+        memset(&req, 0, sizeof(req));
+        if (http_parse(&req, buf, (size_t)len, 16384, 1024 * 1024) != 0) return;
+        {
+            Route r;
+            MfClient cl;
+            int status = 0;
+            memset(&r, 0, sizeof(r));
+            r.type = ROUTE_WS;
+            snprintf(r.prefix, sizeof(r.prefix), "/");
+            memset(&cl, 0, sizeof(cl));
+            {
+                WsTunnel *ws = ws_create(&r, &req, buf, "127.0.0.1", &cl, &status);
+                if (ws) ws_destroy(ws);
+            }
+        }
+    }
+}
+
+static void target_deflate(const uint8_t *d, size_t n) {
+    Buffer out = {0};
+    size_t len = n < 4096 ? n : 4096;
+    int lvl = (n ? (int)(d[0] % 9) + 1 : 5);
+    mf_deflate_raw(d, len, &out, lvl);
+    buffer_free(&out);
+}
+
+static void target_address(const uint8_t *d, size_t n) {
+    char buf[256];
+    size_t len = n < 255 ? n : 255;
+    Address a;
+    memcpy(buf, d, len);
+    buf[len] = 0;
+    (void)address_parse(buf, &a);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (!data || size == 0) return 0;
-    switch (data[0] % 8) {
+    switch (data[0] % 12) {
     case 0: target_http(data + 1, size - 1); break;
     case 1: target_hpack(data + 1, size - 1); break;
     case 2: target_http2(data + 1, size - 1); break;
@@ -280,6 +356,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     case 4: target_http3(data + 1, size - 1); break;
     case 5: target_quic(data + 1, size - 1); break;
     case 6: target_recovery(data + 1, size - 1); break;
+    case 7: target_config(data + 1, size - 1); break;
+    case 8: target_ws(data + 1, size - 1); break;
+    case 9: target_deflate(data + 1, size - 1); break;
+    case 10: target_address(data + 1, size - 1); break;
     default: target_gateway(data + 1, size - 1); break;
     }
     return 0;
