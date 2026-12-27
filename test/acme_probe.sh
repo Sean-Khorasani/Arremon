@@ -73,7 +73,7 @@ else
     fail "go toolchain missing (needed to build the ACME client)"
 fi
 
-PEBBLE="$ROOT/third-party/pebble/pebble"
+PEBBLE="/tmp/opencode/pebble-classical"
 PEBBLE_MLDSA="/tmp/opencode/pebble-mldsa"
 if [ -x "$PEBBLE" ]; then pass "pebble (classical CA) present"; else
     (cd "$ROOT/third-party/pebble" && GOTOOLCHAIN=auto go build -o "$PEBBLE" ./cmd/pebble) \
