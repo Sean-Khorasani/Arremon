@@ -1494,7 +1494,9 @@ static int serve_static(Conn *c) {
         if (!strncmp(c->path, prefix, strlen(prefix))) {
             const char *token = c->path + strlen(prefix);
             unsigned i;
-            for (i = 0; i < c->site->acme_challenge_count; i++) {
+            unsigned n_acme = __atomic_load_n(
+                &((Site *)c->site)->acme_challenge_count, __ATOMIC_ACQUIRE);
+            for (i = 0; i < n_acme && i < 8; i++) {
                 if (!strcmp(c->site->acme_challenge_token[i], token)) {
                     const char *ka = c->site->acme_challenge_keyauth[i];
                     size_t klen = strlen(ka);
@@ -1504,7 +1506,8 @@ static int serve_static(Conn *c) {
                     buffer_printf(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
                                   klen, c->req.keep_alive ? "keep-alive" : "close",
                                   is_head ? "" : ka);
-                    ((Site *)c->site)->acme_challenge_used[i] = 1;
+                    __atomic_store_n(&((Site *)c->site)->acme_challenge_used[i],
+                                     1, __ATOMIC_RELAXED);
                     c->ctl_status = 200;
                     conn_update(c);
                     return 1;
@@ -2466,44 +2469,55 @@ static int route_rate_allowed(const Site *site, const Route *r) {
     }
 }
 
-/* Mirroring is best-effort: bound the number of in-flight mirror threads so
- * a slow/blackholed mirror target cannot accumulate threads without limit
- * (each thread's connect() is non-blocking, capping its lifetime at ~500ms). */
+/* Mirroring is best-effort: a bounded job queue drained by a small fixed
+ * worker pool avoids per-request thread creation, and a slow or blackholed
+ * mirror target cannot accumulate threads or delay the primary path. */
 #define MF_MIRROR_MAX_INFLIGHT 128
-static volatile long g_mirror_inflight;
+#define MF_MIRROR_THREADS 4
 
-typedef struct { Address addr; char *data; size_t len; } MirrorCtx;
-static void *mirror_thread(void *arg) {
-    MirrorCtx *mc = (MirrorCtx *)arg;
+typedef struct MirrorJob {
+    Address addr;
+    char *data;
+    size_t len;
+    struct MirrorJob *next;
+} MirrorJob;
+
+static pthread_mutex_t g_mirror_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_mirror_cv = PTHREAD_COND_INITIALIZER;
+static MirrorJob *g_mirror_head, *g_mirror_tail;
+static unsigned g_mirror_queued;
+static unsigned g_mirror_workers;
+
+static void mirror_send(const Address *addr, const char *data, size_t len) {
     int fd;
     struct sockaddr_storage storage;
     socklen_t addrlen;
     memset(&storage, 0, sizeof(storage));
-    if (mc->addr.is_unix) {
+    if ((*addr).is_unix) {
         struct sockaddr_un *un = (struct sockaddr_un *)&storage;
         size_t pl;
         un->sun_family = AF_UNIX;
         /* address_parse() bounds unix paths at config time; copy with an
          * explicit bound (snprintf("%s") would silently truncate). */
-        pl = strlen(mc->addr.path);
+        pl = strlen((*addr).path);
         if (pl + 1 > sizeof(un->sun_path)) pl = sizeof(un->sun_path) - 1;
-        memcpy(un->sun_path, mc->addr.path, pl);
+        memcpy(un->sun_path, (*addr).path, pl);
         un->sun_path[pl] = 0;
         addrlen = sizeof(*un);
-    } else if (mc->addr.ipv6) {
+    } else if ((*addr).ipv6) {
         struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&storage;
         a6->sin6_family = AF_INET6;
-        memcpy(a6->sin6_addr.s6_addr, mc->addr.v6, 16);
-        a6->sin6_port = htons(mc->addr.port);
+        memcpy(a6->sin6_addr.s6_addr, (*addr).v6, 16);
+        a6->sin6_port = htons((*addr).port);
         addrlen = sizeof(*a6);
     } else {
         struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
         a4->sin_family = AF_INET;
-        memcpy(&a4->sin_addr.s_addr, mc->addr.v4, 4);
-        a4->sin_port = htons(mc->addr.port);
+        memcpy(&a4->sin_addr.s_addr, (*addr).v4, 4);
+        a4->sin_port = htons((*addr).port);
         addrlen = sizeof(*a4);
     }
-    fd = socket(mc->addr.is_unix ? AF_UNIX : (mc->addr.ipv6 ? AF_INET6 : AF_INET),
+    fd = socket((*addr).is_unix ? AF_UNIX : ((*addr).ipv6 ? AF_INET6 : AF_INET),
                 SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd >= 0) {
         int connected;
@@ -2523,8 +2537,8 @@ static void *mirror_thread(void *arg) {
         }
         if (connected) {
             size_t off = 0;
-            while (off < mc->len) {
-                ssize_t w = send(fd, mc->data + off, mc->len - off, MSG_NOSIGNAL);
+            while (off < len) {
+                ssize_t w = send(fd, data + off, len - off, MSG_NOSIGNAL);
                 if (w > 0) { off += (size_t)w; continue; }
                 if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
                     struct pollfd pf = { fd, POLLOUT, 0 };
@@ -2536,41 +2550,94 @@ static void *mirror_thread(void *arg) {
         }
         close(fd);
     }
-    __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELEASE);
-    free(mc->data);
-    free(mc);
+}
+
+static void *mirror_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        MirrorJob *job;
+        pthread_mutex_lock(&g_mirror_mu);
+        while (!g_mirror_head)
+            pthread_cond_wait(&g_mirror_cv, &g_mirror_mu);
+        job = g_mirror_head;
+        g_mirror_head = job->next;
+        if (!g_mirror_head) g_mirror_tail = NULL;
+        g_mirror_queued--;
+        pthread_mutex_unlock(&g_mirror_mu);
+        mirror_send(&job->addr, job->data, job->len);
+        free(job->data);
+        free(job);
+    }
     return NULL;
 }
+
 static void mirror_request(const Route *route, const char *data, size_t len) {
-    MirrorCtx *mc;
-    pthread_t tid;
+    MirrorJob *job;
     if (!route || !route->has_mirror || !data || !len) return;
-    if (__atomic_add_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED) >
-        MF_MIRROR_MAX_INFLIGHT) {
-        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_mirror_mu);
+    if (g_mirror_queued >= MF_MIRROR_MAX_INFLIGHT) {
+        pthread_mutex_unlock(&g_mirror_mu);
         return; /* shed: mirroring must never threaten the primary path */
     }
-    mc = calloc(1, sizeof(*mc));
-    if (!mc) {
-        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
-        return;
+    if (g_mirror_workers < MF_MIRROR_THREADS) {
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, mirror_worker, NULL) == 0) {
+            pthread_detach(tid);
+            g_mirror_workers++;
+        } else if (g_mirror_workers == 0) {
+            pthread_mutex_unlock(&g_mirror_mu);
+            return;
+        }
     }
-    mc->addr = route->mirror;
-    mc->data = malloc(len);
-    if (!mc->data) {
-        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
-        free(mc);
-        return;
+    job = calloc(1, sizeof(*job));
+    if (!job) { pthread_mutex_unlock(&g_mirror_mu); return; }
+    job->data = malloc(len);
+    if (!job->data) { free(job); pthread_mutex_unlock(&g_mirror_mu); return; }
+    memcpy(job->data, data, len);
+    job->len = len;
+    job->addr = route->mirror;
+    if (g_mirror_tail) g_mirror_tail->next = job;
+    else g_mirror_head = job;
+    g_mirror_tail = job;
+    g_mirror_queued++;
+    pthread_cond_signal(&g_mirror_cv);
+    pthread_mutex_unlock(&g_mirror_mu);
+}
+
+/* deny_ip matches a peer address against an exact IPv4/IPv6 literal or a
+ * CIDR prefix ("10.0.0.0/8", "2001:db8::/32"). */
+static int deny_ip_matches(const char *client, const char *rule) {
+    char base[64];
+    const char *slash = strchr(rule, '/');
+    size_t blen = slash ? (size_t)(slash - rule) : strlen(rule);
+    unsigned char ca[16], ra[16];
+    int family_bits, prefix, full, rem;
+    if (!client || !rule || !blen || blen >= sizeof(base)) return 0;
+    memcpy(base, rule, blen);
+    base[blen] = 0;
+    if (inet_pton(AF_INET, base, ra) == 1) {
+        if (inet_pton(AF_INET, client, ca) != 1) return 0;
+        family_bits = 32;
+    } else if (inet_pton(AF_INET6, base, ra) == 1) {
+        if (inet_pton(AF_INET6, client, ca) != 1) return 0;
+        family_bits = 128;
+    } else {
+        return 0;
     }
-    memcpy(mc->data, data, len);
-    mc->len = len;
-    if (pthread_create(&tid, NULL, mirror_thread, mc) == 0)
-        pthread_detach(tid);
-    else {
-        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
-        free(mc->data);
-        free(mc);
+    prefix = family_bits;
+    if (slash) {
+        prefix = atoi(slash + 1);
+        if (prefix < 0) prefix = 0;
+        if (prefix > family_bits) prefix = family_bits;
     }
+    full = prefix / 8;
+    rem = prefix % 8;
+    if (full && memcmp(ca, ra, (size_t)full) != 0) return 0;
+    if (rem) {
+        unsigned char mask = (unsigned char)(0xffu << (8 - rem));
+        if ((ca[full] & mask) != (ra[full] & mask)) return 0;
+    }
+    return 1;
 }
 
 static void dispatch_request(Conn *c) {
@@ -2589,7 +2656,7 @@ static void dispatch_request(Conn *c) {
     if (c->site) {
         unsigned wi;
         for (wi = 0; wi < c->site->deny_ip_count; wi++) {
-            if (!strcmp(c->client, c->site->deny_ips[wi])) { send_error(c, 403); conn_update(c); return; }
+            if (deny_ip_matches(c->client, c->site->deny_ips[wi])) { send_error(c, 403); conn_update(c); return; }
         }
         for (wi = 0; wi < c->site->deny_path_count; wi++) {
             if (c->path[0] && strncmp(c->path, c->site->deny_paths[wi], strlen(c->site->deny_paths[wi])) == 0) { send_error(c, 403); conn_update(c); return; }
@@ -3659,6 +3726,9 @@ static void h2_push_configured(Conn *c, CacheEntry *entry) {
     s = c->h2s;
     st = c->h2_stream;
     if (!s->fr || !s->fr->peer_enable_push) return;
+    /* PUSH_PROMISE cannot be sent once the response (e.g. HEAD or an empty
+     * body) has ended the parent stream. */
+    if (st->end_sent) return;
     parent_id = st->id;
     for (i = 0; i < site->http2_push_resource_count; i++) {
         const char *path = site->http2_push_resource[i];
@@ -3686,6 +3756,17 @@ static void h2_push_configured(Conn *c, CacheEntry *entry) {
             if (pe) cache_release(c->cache, pe);
             continue;
         }
+        body_len = (size_t)pe->stat.size;
+        /* Pushed DATA is emitted immediately and the pushed stream is not
+         * tracked separately, so only push a resource that fits entirely
+         * inside both the current connection window and a fresh stream
+         * window. Anything larger is skipped (the client can fetch it). */
+        if (!body_len ||
+            body_len > s->fr->connection_window ||
+            body_len > (size_t)s->fr->peer_initial_window_size) {
+            cache_release(c->cache, pe);
+            continue;
+        }
         /* Server-initiated push streams use EVEN ids (RFC 9113 §8.3).
          * last_stream_id tracks the peer's odd ids and must not be touched
          * here; keep a dedicated counter instead. */
@@ -3699,26 +3780,34 @@ static void h2_push_configured(Conn *c, CacheEntry *entry) {
             fields[n++] = (HpackField){ ":path", 5, path, pl, 0 };
         }
         fields[n++] = h2_mkcstr(":scheme", c->tls ? "https" : "http", 0);
-        fields[n++] = h2_mkcstr(":authority", c->local_addr, 0);
+        {
+            char auth[260];
+            if (c->req.host.p && c->req.host.n &&
+                c->req.host.n < sizeof(auth)) {
+                memcpy(auth, c->req.host.p, c->req.host.n);
+                auth[c->req.host.n] = 0;
+            } else {
+                snprintf(auth, sizeof(auth), "%s", c->local_addr);
+            }
+            fields[n++] = h2_mkcstr(":authority", auth, 0);
+        }
         if (http2_pack_push_promise(&s->fr->hpack_enc, &s->out, parent_id,
                                     promised_id, fields, n,
                                     s->fr->peer_max_frame_size, 1)) {
             cache_release(c->cache, pe);
             continue;
         }
-        body_len = (size_t)pe->stat.size;
         {
             HpackField rfields[16];
             size_t rn = 0;
             rfields[rn++] = h2_mkcstr(":status", "200", 0);
             rfields[rn++] = h2_mkcstr("content-type", http_mime(pe->path), 0);
-            if (body_len == 0) {
-                if (h2_pack_fields(s, promised_id, 1, rfields, rn)) { cache_release(c->cache, pe); continue; }
-            } else {
-                if (h2_pack_fields(s, promised_id, 0, rfields, rn)) { cache_release(c->cache, pe); continue; }
+            if (h2_pack_fields(s, promised_id, 0, rfields, rn)) {
+                cache_release(c->cache, pe);
+                continue;
             }
         }
-        if (body_len > 0) {
+        {
             size_t off = 0;
             while (off < body_len) {
                 size_t chunk = body_len - off;
@@ -3726,8 +3815,13 @@ static void h2_push_configured(Conn *c, CacheEntry *entry) {
                 if (http2_pack_frame(&s->out, H2_FRAME_DATA, 0, promised_id, pe->data + off, chunk)) break;
                 off += chunk;
             }
-            if (off == body_len)
+            if (off == body_len) {
                 http2_pack_frame(&s->out, H2_FRAME_DATA, H2_FLAG_END_STREAM, promised_id, NULL, 0);
+                /* Reserve the flow-control credit for the pushed body; the
+                 * primary response pump honours the reduced window. */
+                if (body_len <= s->fr->connection_window)
+                    s->fr->connection_window -= (uint32_t)body_len;
+            }
         }
         cache_release(c->cache, pe);
         conn_update(c);
@@ -4555,6 +4649,9 @@ static void h2_consume_input(Conn *c) {
                         } else if (st->is_ws) h2_pump_ws_out(c, st);
                     }
                 } else if (f.stream_id > s->last_stream_id) {
+                    if ((f.stream_id & 1u) == 0 &&
+                        f.stream_id < s->server_stream_id)
+                        break; /* already-completed server-push stream */
                     h2_send_goaway_close(c, H2_ERR_PROTOCOL_ERROR);
                     return;
                 }
@@ -4584,6 +4681,9 @@ static void h2_consume_input(Conn *c) {
                 }
                 h2_release_stream(c, st);
             } else if (f.stream_id > s->last_stream_id) {
+                if ((f.stream_id & 1u) == 0 &&
+                    f.stream_id < s->server_stream_id)
+                    break; /* already-completed server-push stream */
                 h2_send_goaway_close(c, H2_ERR_PROTOCOL_ERROR);
                 return;
             }
@@ -5848,7 +5948,17 @@ static void finish_request(Conn *c) {
     c->be_ep_done = 0;
     if (entry) cache_release(c->cache, entry);
 
-    if (keep && active_conns < c->site->max_connections) {
+    {
+        unsigned cur_conns = active_conns;
+        if (mf_ctl)
+            cur_conns = (unsigned)__atomic_load_n(&mf_ctl->conn_count,
+                                                  __ATOMIC_RELAXED);
+        if (keep && cur_conns < cfg.max_connections)
+            keep = 1;
+        else
+            keep = 0;
+    }
+    if (keep) {
         dl_set(c, now_ms() + (uint64_t)c->site->keepalive_timeout * 1000u);
         c->awaiting_request = 1;
         conn_update(c);
@@ -11306,31 +11416,43 @@ static int run_master(void) {
     mf_notify("READY=1\nSTATUS=minnow ready");
     while (!stopping) {
         {
-            static time_t last_cert_mtime = 0;
+            /* Watch the certificate files of every site (classical and
+             * post-quantum) and trigger a reload + renewal hook when any of
+             * them changes. The first observation only records the mtimes. */
+            static time_t cert_mtimes[MF_MAX_SITES][2];
             static uint64_t last_cert_check = 0;
             uint64_t _now = now_ms();
             if (_now - last_cert_check >= 60000) {
+                unsigned ci, field;
+                int changed = 0;
                 last_cert_check = _now;
-                if (cfg.sites[0].tls_cert[0]) {
-                    struct stat _st;
-                    if (stat(cfg.sites[0].tls_cert, &_st) == 0) {
-                        if (last_cert_mtime && _st.st_mtime != last_cert_mtime) {
-                            mf_log(MF_LOG_INFO, "tls cert changed; triggering reload");
-                            if (cfg.acme_renew_hook[0] && hook_pid == 0) {
-                                /* Track the hook child so its exit is reaped
-                                 * here instead of being mistaken for a dead
-                                 * worker by the supervisor's waitpid(-1). */
-                                pid_t hp = fork();
-                                if (hp == 0) {
-                                    execl("/bin/sh", "sh", "-c", cfg.acme_renew_hook, (char *)NULL);
-                                    _exit(127);
-                                }
-                                if (hp > 0) hook_pid = hp;
-                            }
-                            mf_ctl_set_config(mf_config_path());
-                        }
-                        last_cert_mtime = _st.st_mtime;
+                for (ci = 0; ci < cfg.site_count && ci < MF_MAX_SITES; ci++) {
+                    const char *paths[2] = { cfg.sites[ci].tls_cert,
+                                             cfg.sites[ci].tls_cert_pq };
+                    for (field = 0; field < 2; field++) {
+                        struct stat _st;
+                        if (!paths[field][0]) continue;
+                        if (stat(paths[field], &_st) != 0) continue;
+                        if (cert_mtimes[ci][field] &&
+                            _st.st_mtime != cert_mtimes[ci][field])
+                            changed = 1;
+                        cert_mtimes[ci][field] = _st.st_mtime;
                     }
+                }
+                if (changed) {
+                    mf_log(MF_LOG_INFO, "tls cert changed; triggering reload");
+                    if (cfg.acme_renew_hook[0] && hook_pid == 0) {
+                        /* Track the hook child so its exit is reaped here
+                         * instead of being mistaken for a dead worker by the
+                         * supervisor's waitpid(-1). */
+                        pid_t hp = fork();
+                        if (hp == 0) {
+                            execl("/bin/sh", "sh", "-c", cfg.acme_renew_hook, (char *)NULL);
+                            _exit(127);
+                        }
+                        if (hp > 0) hook_pid = hp;
+                    }
+                    mf_ctl_set_config(mf_config_path());
                 }
             }
         }
@@ -11521,7 +11643,9 @@ static void worker_loop(void) {
         }
         if (!shutting_down && stopping) {
             shutting_down = 1;
-            shutdown_deadline = now_ms() + 5000;
+            shutdown_deadline = now_ms() +
+                (uint64_t)(cfg.shutdown_grace ? cfg.shutdown_grace : 10u) *
+                    1000u;
             /* Stop accepting new work and detach listeners from this worker.
              * Close idle connections; give active requests up to 5 s to finish. */
             for (li = 0; li < listener_count; li++) {
@@ -12105,6 +12229,21 @@ static int admin_client_mode(const char *prog, int argc, char **argv) {
         }
         line[n] = 0;
     }
+    {
+        /* MF_ADMIN_TOKEN supplies the admin_token secret without putting it
+         * in argv process listings or shell history. */
+        const char *env_tok = getenv("MF_ADMIN_TOKEN");
+        if (env_tok && env_tok[0] && strncmp(line, "token ", 6) != 0) {
+            char prefixed[512];
+            int pn = snprintf(prefixed, sizeof(prefixed), "token %s %s",
+                              env_tok, line);
+            if (pn > 0 && (size_t)pn < sizeof(prefixed)) {
+                memcpy(line, prefixed, (size_t)pn + 1);
+                n = (size_t)pn;
+            }
+        }
+    }
+    if (n + 1 >= sizeof(line)) n = sizeof(line) - 2;
     line[n++] = '\n';
     line[n] = 0;
     if (mf_admin_request(path, line, &reply)) {
@@ -12465,93 +12604,273 @@ static void config_dump_addr(const Address *a, char *out, size_t cap) {
     }
 }
 
+/* Emit a config value, quoting and escaping it when it contains characters
+ * that the parser would otherwise split on. */
+static void dump_quoted(FILE *out, const char *v) {
+    const char *p;
+    int need_quote = 0;
+    for (p = v; *p; p++)
+        if (*p == ' ' || *p == '\t' || *p == '"' || *p == '#' || *p == '\\') {
+            need_quote = 1;
+            break;
+        }
+    if (!need_quote) {
+        fputs(v, out);
+        return;
+    }
+    fputc('"', out);
+    for (p = v; *p; p++) {
+        if (*p == '"' || *p == '\\') fputc('\\', out);
+        fputc(*p, out);
+    }
+    fputc('"', out);
+}
+
+/* Print the effective configuration in a form that config_load() accepts
+ * again (no semicolons, every value valid, global-only directives at top
+ * level). */
 static void dump_config(FILE *out, const Config *c) {
     unsigned i, k;
-    fprintf(out, "workers %u;\n", c->workers);
-    fprintf(out, "max_connections %u;\n", c->max_connections);
-    if (c->admin_listen)
-        fprintf(out, "admin_listen %s;\n",
-                c->admin_path[0] ? c->admin_path : "(default)");
-    else
-        fprintf(out, "admin_listen none;\n");
-    if (c->log_file[0]) fprintf(out, "log_file %s;\n", c->log_file);
-    if (c->run_user[0]) fprintf(out, "user %s;\n", c->run_user);
-    if (c->run_group[0]) fprintf(out, "group %s;\n", c->run_group);
-    if (c->chroot_dir[0]) fprintf(out, "chroot %s;\n", c->chroot_dir);
-    if (c->pid_file[0]) fprintf(out, "pid_file %s;\n", c->pid_file);
+    fprintf(out, "workers %u\n", c->workers);
+    fprintf(out, "max_connections %u\n", c->max_connections);
+    fprintf(out, "shutdown_grace %u\n", c->shutdown_grace);
+    if (c->admin_listen) {
+        if (c->admin_path[0]) {
+            fputs("admin_listen ", out);
+            dump_quoted(out, c->admin_path);
+            fputc('\n', out);
+        }
+    } else {
+        fputs("admin_listen none\n", out);
+    }
+    if (c->admin_token[0]) {
+        fputs("admin_token ", out);
+        dump_quoted(out, c->admin_token);
+        fputc('\n', out);
+    }
+    if (c->log_file[0]) {
+        fputs("log_file ", out);
+        dump_quoted(out, c->log_file);
+        fputc('\n', out);
+    }
+    fprintf(out, "log_rotate_size %zu\n", c->log_rotate_size);
+    fprintf(out, "log_rotate_count %u\n", c->log_rotate_count);
+    if (c->run_user[0]) fprintf(out, "user %s\n", c->run_user);
+    if (c->run_group[0]) fprintf(out, "group %s\n", c->run_group);
+    if (c->chroot_dir[0]) {
+        fputs("chroot ", out);
+        dump_quoted(out, c->chroot_dir);
+        fputc('\n', out);
+    }
+    if (c->pid_file[0]) {
+        fputs("pid_file ", out);
+        dump_quoted(out, c->pid_file);
+        fputc('\n', out);
+    }
+    if (c->acme_renew_hook[0]) {
+        fputs("acme_renew_hook ", out);
+        dump_quoted(out, c->acme_renew_hook);
+        fputc('\n', out);
+    }
     for (i = 0; i < c->site_count; i++) {
         const Site *s = &c->sites[i];
+        int default_idx = -1;
         fprintf(out, "server {\n");
         for (k = 0; k < s->listen_count; k++) {
             char a[80];
             config_dump_addr(&s->listen[k], a, sizeof(a));
-            fprintf(out, "    listen %s;\n", a);
+            fprintf(out, "    listen %s\n", a);
         }
         for (k = 0; k < s->tls_listen_count; k++) {
             char a[80];
             config_dump_addr(&s->tls_listen[k], a, sizeof(a));
-            fprintf(out, "    tls_listen %s;\n", a);
+            fprintf(out, "    tls_listen %s\n", a);
         }
         for (k = 0; k < s->quic_listen_count; k++) {
             char a[80];
             config_dump_addr(&s->quic_listen[k], a, sizeof(a));
-            fprintf(out, "    quic_listen %s;\n", a);
+            fprintf(out, "    quic_listen %s\n", a);
         }
+        if (s->quic_idle_timeout &&
+            s->quic_idle_timeout != 30)
+            fprintf(out, "    quic_idle_timeout %u\n", s->quic_idle_timeout);
         for (k = 0; k < s->name_count; k++)
-            if (s->names[k].name[0])
-                fprintf(out, "    server_name %s%s;\n", s->names[k].name,
-                        s->names[k].is_default ? " (default_server)" : "");
-        fprintf(out, "    root %s;\n", s->root);
-        fprintf(out, "    index %s;\n", s->index);
-        fprintf(out, "    header_timeout %u;\n", s->header_timeout);
-        fprintf(out, "    body_timeout %u;\n", s->body_timeout);
-        fprintf(out, "    keepalive_timeout %u;\n", s->keepalive_timeout);
-        fprintf(out, "    send_timeout %u;\n", s->send_timeout);
-        fprintf(out, "    backend_timeout %u;\n", s->backend_timeout);
-        fprintf(out, "    max_header %zu;\n", s->max_header);
-        fprintf(out, "    max_body %zu;\n", s->max_body);
-        fprintf(out, "    max_connections %u;\n", s->max_connections);
-        fprintf(out, "    cache_size %zu;\n", s->cache_bytes);
-        fprintf(out, "    cache_file_max %zu;\n", s->cache_file_max);
-        fprintf(out, "    cache_entries %u;\n", s->cache_entries);
-        fprintf(out, "    cache_revalidate %u;\n", s->cache_revalidate);
-        fprintf(out, "    cache_max_age %u;\n", s->cache_max_age);
-        fprintf(out, "    gzip %d;\n", s->gzip ? 1 : 0);
-        fprintf(out, "    gzip_level %u;\n", s->gzip_level);
-        fprintf(out, "    gzip_min_size %zu;\n", s->gzip_min_size);
-        fprintf(out, "    gzip_max_size %zu;\n", s->gzip_max_size);
-        fprintf(out, "    precompressed %d;\n", s->precompressed ? 1 : 0);
-        fprintf(out, "    prefer_precompressed %d;\n",
+            if (s->names[k].is_default && s->names[k].name[0]) {
+                default_idx = (int)k;
+                break;
+            }
+        if (default_idx >= 0)
+            fprintf(out, "    server_name %s\n", s->names[default_idx].name);
+        for (k = 0; k < s->name_count; k++)
+            if ((int)k != default_idx && s->names[k].name[0])
+                fprintf(out, "    server_name %s\n", s->names[k].name);
+        if (default_idx >= 0) fputs("    default_server\n", out);
+        if (s->strict_host) fputs("    strict_host 1\n", out);
+        fputs("    root ", out);
+        dump_quoted(out, s->root);
+        fputc('\n', out);
+        fprintf(out, "    index %s\n", s->index);
+        fprintf(out, "    header_timeout %u\n", s->header_timeout);
+        fprintf(out, "    body_timeout %u\n", s->body_timeout);
+        fprintf(out, "    keepalive_timeout %u\n", s->keepalive_timeout);
+        fprintf(out, "    send_timeout %u\n", s->send_timeout);
+        fprintf(out, "    backend_timeout %u\n", s->backend_timeout);
+        fprintf(out, "    max_header %zu\n", s->max_header);
+        fprintf(out, "    max_body %zu\n", s->max_body);
+        if (s->max_requests_per_conn)
+            fprintf(out, "    max_requests_per_conn %u\n",
+                    s->max_requests_per_conn);
+        for (k = 0; k < s->error_page_count; k++)
+            fprintf(out, "    error_page %d %s\n", s->error_pages[k].status,
+                    s->error_pages[k].path);
+        for (k = 0; k < s->deny_ip_count; k++)
+            fprintf(out, "    deny_ip %s\n", s->deny_ips[k]);
+        for (k = 0; k < s->deny_path_count; k++)
+            fprintf(out, "    deny_path %s\n", s->deny_paths[k]);
+        fprintf(out, "    cache_size %zu\n", s->cache_bytes);
+        fprintf(out, "    cache_file_max %zu\n", s->cache_file_max);
+        fprintf(out, "    cache_entries %u\n", s->cache_entries);
+        fprintf(out, "    cache_revalidate %u\n", s->cache_revalidate);
+        fprintf(out, "    cache_max_age %u\n", s->cache_max_age);
+        fprintf(out, "    gzip %d\n", s->gzip ? 1 : 0);
+        fprintf(out, "    gzip_level %u\n", s->gzip_level);
+        fprintf(out, "    gzip_min_size %zu\n", s->gzip_min_size);
+        fprintf(out, "    gzip_max_size %zu\n", s->gzip_max_size);
+        fprintf(out, "    precompressed %d\n", s->precompressed ? 1 : 0);
+        fprintf(out, "    prefer_precompressed %d\n",
                 s->prefer_precompressed ? 1 : 0);
-        fprintf(out, "    http2 %d;\n", s->http2 ? 1 : 0);
-        fprintf(out, "    http2_max_streams %u;\n", s->http2_max_streams);
-        fprintf(out, "    http2_max_header_list %zu;\n",
-                s->http2_max_header_list);
-        fprintf(out, "    http2_prior_knowledge %d;\n",
+        fprintf(out, "    http2 %d\n", s->http2 ? 1 : 0);
+        if (s->http2_max_streams)
+            fprintf(out, "    http2_max_streams %u\n", s->http2_max_streams);
+        if (s->http2_max_header_list)
+            fprintf(out, "    http2_max_header_list %zu\n",
+                    s->http2_max_header_list);
+        fprintf(out, "    http2_prior_knowledge %d\n",
                 s->http2_prior_knowledge ? 1 : 0);
-        fprintf(out, "    early-hints %u;\n", s->early_hints ? 1 : 0);
+        if (s->http2_push) fputs("    http2_push 1\n", out);
+        for (k = 0; k < s->http2_push_resource_count; k++)
+            fprintf(out, "    http2_push_resource %s\n",
+                    s->http2_push_resource[k]);
+        fprintf(out, "    early-hints %u\n", s->early_hints ? 1 : 0);
+        for (k = 0; k < s->early_hint_count; k++) {
+            fputs("    early_hint ", out);
+            dump_quoted(out, s->early_hint[k]);
+            fputc('\n', out);
+        }
         if (s->redirect_url[0])
-            fprintf(out, "    redirect %s;\n", s->redirect_url);
+            fprintf(out, "    redirect %s\n", s->redirect_url);
         if (s->health_path[0])
-            fprintf(out, "    health_path %s;\n", s->health_path);
+            fprintf(out, "    health_path %s\n", s->health_path);
         if (s->metrics_path[0])
-            fprintf(out, "    metrics_path %s;\n", s->metrics_path);
-        fprintf(out, "    api_auth %d;\n", s->api_auth ? 1 : 0);
-        fprintf(out, "    request_signing %d;\n",
-                s->request_signing ? 1 : 0);
-        fprintf(out, "    log_level %s;\n",
+            fprintf(out, "    metrics_path %s\n", s->metrics_path);
+        if (s->acme_challenge_dir[0]) {
+            fputs("    acme_challenge_dir ", out);
+            dump_quoted(out, s->acme_challenge_dir);
+            fputc('\n', out);
+        }
+        for (k = 0; k < s->acme_challenge_count; k++)
+            fprintf(out, "    acme_challenge %s %s\n",
+                    s->acme_challenge_token[k], s->acme_challenge_keyauth[k]);
+        if (s->api_auth) fputs("    api_auth 1\n", out);
+        for (k = 0; k < s->api_key_count; k++) {
+            fputs("    api_key ", out);
+            dump_quoted(out, s->api_keys[k].id);
+            fputc(' ', out);
+            dump_quoted(out, s->api_keys[k].secret);
+            fputc('\n', out);
+        }
+        if (strcmp(s->api_key_header, "X-API-Key") != 0)
+            fprintf(out, "    api_key_header %s\n", s->api_key_header);
+        for (k = 0; k < s->rate_limit_count; k++) {
+            static const char *const scopes[] = {"ip", "api_key", "client"};
+            unsigned sc = s->rate_limits[k].scope;
+            fprintf(out, "    rate_limit %u %u %s\n",
+                    s->rate_limits[k].limit, s->rate_limits[k].window,
+                    sc < 3 ? scopes[sc] : "ip");
+        }
+        if (s->request_signing) fputs("    request_signing 1\n", out);
+        for (k = 0; k < s->signing_key_count; k++) {
+            fputs("    signing_key ", out);
+            dump_quoted(out, s->signing_keys[k].id);
+            fputc(' ', out);
+            dump_quoted(out, s->signing_keys[k].secret);
+            fputc('\n', out);
+        }
+        if (s->signing_max_skew != 300)
+            fprintf(out, "    signing_max_skew %u\n", s->signing_max_skew);
+        for (k = 0; k < s->req_header_set_count; k++) {
+            fprintf(out, "    request_header_set %s ", s->req_header_set[k].name);
+            dump_quoted(out, s->req_header_set[k].value);
+            fputc('\n', out);
+        }
+        for (k = 0; k < s->req_header_remove_count; k++)
+            fprintf(out, "    request_header_remove %s\n",
+                    s->req_header_remove[k]);
+        for (k = 0; k < s->resp_header_set_count; k++) {
+            fprintf(out, "    response_header_set %s ", s->resp_header_set[k].name);
+            dump_quoted(out, s->resp_header_set[k].value);
+            fputc('\n', out);
+        }
+        for (k = 0; k < s->resp_header_remove_count; k++)
+            fprintf(out, "    response_header_remove %s\n",
+                    s->resp_header_remove[k]);
+        for (k = 0; k < s->resp_body_replace_count; k++) {
+            fputs("    response_body_replace ", out);
+            dump_quoted(out, s->resp_body_replace[k].match);
+            fputc(' ', out);
+            dump_quoted(out, s->resp_body_replace[k].replace);
+            fputc('\n', out);
+        }
+        fprintf(out, "    log_level %s\n",
                 mf_log_level_name((MfLogLevel)s->log_level));
-        fprintf(out, "    log_format %s;\n",
+        fprintf(out, "    log_format %s\n",
                 mf_log_format_name((MfLogFormat)s->log_format));
-        if (s->tls_cert[0]) fprintf(out, "    tls_cert %s;\n", s->tls_cert);
-        if (s->tls_key[0]) fprintf(out, "    tls_key %s;\n", s->tls_key);
-        if (s->tls_crl[0]) fprintf(out, "    tls_crl %s;\n", s->tls_crl);
-        if (s->tls_client_ca[0])
-            fprintf(out, "    tls_client_ca %s;\n", s->tls_client_ca);
+        if (s->tls_listen_count || s->quic_listen_count ||
+            s->tls_cert[0] || s->tls_key[0]) {
+        if (s->tls_cert[0]) {
+            fputs("    tls_cert ", out); dump_quoted(out, s->tls_cert); fputc('\n', out);
+        }
+        if (s->tls_key[0]) {
+            fputs("    tls_key ", out); dump_quoted(out, s->tls_key); fputc('\n', out);
+        }
+        if (s->tls_cert_pq[0]) {
+            fputs("    tls_cert_pq ", out); dump_quoted(out, s->tls_cert_pq); fputc('\n', out);
+        }
+        if (s->tls_key_pq[0]) {
+            fputs("    tls_key_pq ", out); dump_quoted(out, s->tls_key_pq); fputc('\n', out);
+        }
+        if (s->tls_crl[0]) {
+            fputs("    tls_crl ", out); dump_quoted(out, s->tls_crl); fputc('\n', out);
+        }
+        if (s->tls_client_ca[0]) {
+            fputs("    tls_client_ca ", out); dump_quoted(out, s->tls_client_ca); fputc('\n', out);
+        }
+        if (s->tls_ocsp_staple[0]) {
+            fputs("    tls_ocsp_staple ", out); dump_quoted(out, s->tls_ocsp_staple); fputc('\n', out);
+        }
+        if (s->tls_ech_key[0]) {
+            fputs("    tls_ech_key ", out); dump_quoted(out, s->tls_ech_key); fputc('\n', out);
+        }
+        if (s->tls_ech_config[0]) {
+            fputs("    tls_ech_config ", out); dump_quoted(out, s->tls_ech_config); fputc('\n', out);
+        }
         if (s->tls_verify_client)
-            fprintf(out, "    tls_verify_client %u;\n", s->tls_verify_client);
-        fprintf(out, "    tls_min_version 1.%u;\n", s->tls_min_minor);
-        fprintf(out, "    tls_alpn %s;\n", s->tls_alpn);
+            fprintf(out, "    tls_verify_client %u\n", s->tls_verify_client);
+        if (s->tls_cert_compression) fputs("    tls_cert_compression 1\n", out);
+        if (s->tls_early_data) fputs("    tls_early_data 1\n", out);
+        if (!s->tls_tickets) fputs("    tls_tickets 0\n", out);
+        fprintf(out, "    tls_min_version 1.%u\n", s->tls_min_minor);
+        fprintf(out, "    tls_alpn %s\n", s->tls_alpn);
+        }
+        for (k = 0; k < s->dict_rule_count; k++) {
+            fprintf(out, "    use_as_dictionary %s %s", s->dict_rules[k].url,
+                    s->dict_rules[k].match);
+            if (s->dict_rules[k].id[0]) {
+                fputc(' ', out);
+                dump_quoted(out, s->dict_rules[k].id);
+            }
+            fputc('\n', out);
+        }
         for (k = 0; k < s->route_count; k++) {
             const Route *rt = &s->routes[k];
             char a[80];
@@ -12561,7 +12880,15 @@ static void dump_config(FILE *out, const Config *c) {
                     rt->prefix, a);
             if (rt->type == ROUTE_FASTCGI && rt->script[0])
                 fprintf(out, " %s", rt->script);
-            fprintf(out, ";\n");
+            fputc('\n', out);
+            if (rt->rl_enabled)
+                fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,
+                        rt->rl_limit, rt->rl_window);
+            if (rt->has_mirror) {
+                char m[80];
+                config_dump_addr(&rt->mirror, m, sizeof(m));
+                fprintf(out, "    route_mirror %s %s\n", rt->prefix, m);
+            }
         }
         fprintf(out, "}\n");
     }
