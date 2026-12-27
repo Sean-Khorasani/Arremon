@@ -15,7 +15,7 @@
 #define MF_PREFETCH(p) ((void)0)
 #endif
 
-#define MF_VERSION "0.4"
+#define MF_VERSION "0.5"
 #define MF_MAX_ROUTES 64
 #define MF_NAME_LEN 128
 #define MF_PATH_LEN 1024
@@ -41,6 +41,13 @@ typedef struct {
     char prefix[MF_NAME_LEN];
     Address address;
     char script[MF_PATH_LEN]; /* optional fixed FastCGI SCRIPT_FILENAME */
+    /* Per-route rate limit (0 = disabled). */
+    unsigned rl_limit;
+    unsigned rl_window;
+    int rl_enabled;
+    /* Mirroring (shadow traffic). */
+    Address mirror;
+    int has_mirror;
 } Route;
 
 typedef struct {
@@ -126,6 +133,11 @@ typedef struct {
 } DictRule;
 
 typedef struct {
+    int status;
+    char path[MF_PATH_LEN];
+} MfErrorPage;
+
+typedef struct {
     Address listen[8];           /* unique plaintext TCP listen addresses */
     unsigned listen_count;
     int listen_line[8];          /* config line of each listen address */
@@ -174,8 +186,12 @@ typedef struct {
     unsigned http2_max_streams;  /* concurrent stream cap, 0 = unset */
     size_t http2_max_header_list;/* header-list cap in octets, 0 = unset */
     int http2_prior_knowledge;   /* 1 = h2c prior-knowledge (no Upgrade sniffing) */
+    int http2_push;              /* 1 = server push enabled (opt-in) */
+    char http2_push_resource[8][MF_PATH_LEN];
+    unsigned http2_push_resource_count;
     int http2_line;              /* line of the `http2` directive */
     int http2_prior_knowledge_line;
+    int http2_push_line;
     int http2_max_streams_line;
     unsigned early_hints;  /* 1 = enable 103 early hints, 0 = disabled */
     char early_hint[8][256]; /* per-site preload Link header field values */
@@ -184,6 +200,11 @@ typedef struct {
     char redirect_url[MF_PATH_LEN];  /* HTTP->HTTPS redirect target (optional) */
     int redirect_line;
     char health_path[MF_PATH_LEN];   /* built-in /healthz-style endpoint */
+    char acme_challenge_dir[MF_PATH_LEN]; /* ACME http-01 challenge webroot */
+    char acme_challenge_token[8][128];
+    char acme_challenge_keyauth[8][256];
+    int acme_challenge_used[8];
+    unsigned acme_challenge_count;
     char metrics_path[MF_PATH_LEN];  /* built-in Prometheus metrics endpoint */
     int health_path_line, metrics_path_line;
     /* Logging: per-site verbosity and format (inherit from global defaults). */
@@ -201,6 +222,12 @@ typedef struct {
     int prefer_precompressed;    /* prefer .gz sidecar over dynamic gzip */
     DictRule dict_rules[MF_MAX_DICT_RULES];
     unsigned dict_rule_count;      /* number of use_as_dictionary entries */
+    MfErrorPage error_pages[8];
+    unsigned error_page_count;
+    char deny_ips[8][48];
+    unsigned deny_ip_count;
+    char deny_paths[8][MF_NAME_LEN];
+    unsigned deny_path_count;
     size_t cache_bytes;
     size_t cache_file_max;
     unsigned cache_entries;
@@ -210,6 +237,7 @@ typedef struct {
     unsigned header_timeout;
     unsigned backend_timeout;
     unsigned keepalive_timeout;   /* idle keep-alive seconds (HTTP/1 + H2) */
+    unsigned max_requests_per_conn; /* 0 = unlimited */
     unsigned send_timeout;       /* response send timeout seconds */
     unsigned body_timeout;       /* request body receive timeout seconds */
     size_t max_header;
@@ -247,9 +275,14 @@ typedef struct {
 typedef struct {
     unsigned workers;
     unsigned max_connections;
+    unsigned shutdown_grace;   /* seconds to wait for workers on stop */
     int admin_listen;              /* runtime control: 1 enabled (default) */
     char admin_path[MF_PATH_LEN]; /* "" = default /tmp/mfws-admin-<uid>.sock */
     char log_file[MF_PATH_LEN];   /* "" = stderr; O_APPEND log destination */
+    char acme_renew_hook[MF_PATH_LEN]; /* command to run on cert renewal */
+    char admin_token[128];        /* optional admin socket auth token */
+    size_t log_rotate_size;       /* 0 = disabled */
+    unsigned log_rotate_count;   /* number of rotated backups */
     char run_user[MF_NAME_LEN];   /* optional worker uid/name */
     char run_group[MF_NAME_LEN];  /* optional worker gid/name */
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */
