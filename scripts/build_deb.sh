@@ -1,0 +1,31 @@
+#!/bin/bash
+# Build a .deb package for Minnow.
+# Usage: bash scripts/build_deb.sh [TLS_BACKEND] [VERSION]
+set -euo pipefail
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+TLS=${1:-mbedtls}
+VER=${2:-0.5}
+ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+PKG=minnow_${VER}_${ARCH}
+STAGE=/tmp/${PKG}
+rm -rf "$STAGE"
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/etc/minnow" "$STAGE/usr/share/man/man8"
+cd "$ROOT"
+make TLS_BACKEND="$TLS" -j"$(nproc)"
+install -m 755 minnow "$STAGE/usr/bin/minnow"
+install -m 644 minnow.conf "$STAGE/etc/minnow/minnow.conf"
+if [ -f man/minnow.8 ]; then install -m 644 man/minnow.8 "$STAGE/usr/share/man/man8/minnow.8"; fi
+echo "/etc/minnow/minnow.conf" > "$STAGE/DEBIAN/conffiles"
+cat > "$STAGE/DEBIAN/control" <<CTRL
+Package: minnow
+Version: $VER
+Section: web
+Priority: optional
+Architecture: $ARCH
+Maintainer: Minnow <minnow@example.com>
+Description: Fast compact web server for modern protocols
+ Minnow is an event-driven web server supporting HTTP/1.1, HTTP/2,
+ HTTP/3 over QUIC, TLS, reverse proxy, FastCGI, WebSocket, and more.
+CTRL
+dpkg-deb --build "$STAGE" "$ROOT/release/${PKG}.deb"
+echo "built: $ROOT/release/${PKG}.deb"
