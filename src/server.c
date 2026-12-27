@@ -208,6 +208,7 @@ struct Conn {
     int try_files_used;     /* try_files fallback already applied */
     int rewrite_used;       /* rewrite rule already applied */
     unsigned retry_after;   /* seconds; Retry-After for a 429 response */
+    int proxy_cache_candidate; /* response may be stored in the proxy cache */
 };
 
 static MfGateway g_gateway;
@@ -612,6 +613,7 @@ static void gateway_reset_request(Conn *c) {
     c->try_files_used = 0;
     c->rewrite_used = 0;
     c->retry_after = 0;
+    c->proxy_cache_candidate = 0;
 }
 
 static void gateway_make_vars(const Conn *c, MfGatewayVars *v) {
@@ -2711,6 +2713,189 @@ static int route_rate_allowed(const Site *site, const Route *r,
     return 1;
 }
 
+/* ---------- proxy response cache (worker-local, opt-in) ---------- */
+#define MF_PCACHE_MAX 64
+typedef struct {
+    char *key;           /* "<site-index> <target>" */
+    char *data;          /* HTTP/1.1 response head + body */
+    size_t len;
+    uint64_t expires_ms;
+    uint64_t last_used;
+} ProxyCacheEntry;
+static ProxyCacheEntry proxy_cache[MF_PCACHE_MAX];
+
+static char *proxy_cache_key(unsigned site_idx, const char *target) {
+    size_t n = strlen(target) + 24;
+    char *k = malloc(n);
+    if (!k) return NULL;
+    snprintf(k, n, "%u %s", site_idx, target);
+    return k;
+}
+
+static void proxy_cache_entry_clear(ProxyCacheEntry *e) {
+    free(e->key);
+    free(e->data);
+    e->key = NULL;
+    e->data = NULL;
+    e->len = 0;
+    e->expires_ms = 0;
+    e->last_used = 0;
+}
+
+static void proxy_cache_flush_all(void) {
+    unsigned i;
+    for (i = 0; i < MF_PCACHE_MAX; i++) proxy_cache_entry_clear(&proxy_cache[i]);
+}
+
+static void proxy_cache_flush_site(unsigned site_idx) {
+    unsigned i;
+    for (i = 0; i < MF_PCACHE_MAX; i++) {
+        ProxyCacheEntry *e = &proxy_cache[i];
+        if (!e->key) continue;
+        if ((unsigned)strtoul(e->key, NULL, 10) == site_idx)
+            proxy_cache_entry_clear(e);
+    }
+}
+
+static const ProxyCacheEntry *proxy_cache_lookup(unsigned site_idx,
+                                                 const char *target,
+                                                 uint64_t now) {
+    char *key = proxy_cache_key(site_idx, target);
+    unsigned i;
+    if (!key) return NULL;
+    for (i = 0; i < MF_PCACHE_MAX; i++) {
+        ProxyCacheEntry *e = &proxy_cache[i];
+        if (e->key && !strcmp(e->key, key)) {
+            free(key);
+            if (now >= e->expires_ms) {
+                proxy_cache_entry_clear(e);
+                return NULL;
+            }
+            e->last_used = now;
+            return e;
+        }
+    }
+    free(key);
+    return NULL;
+}
+
+static void proxy_cache_store(unsigned site_idx, const char *target,
+                              const char *data, size_t len, unsigned ttl,
+                              uint64_t now) {
+    char *key;
+    unsigned i, victim = UINT32_MAX;
+    uint64_t oldest = UINT64_MAX;
+    if (!ttl || !len) return;
+    key = proxy_cache_key(site_idx, target);
+    if (!key) return;
+    for (i = 0; i < MF_PCACHE_MAX; i++) {
+        ProxyCacheEntry *e = &proxy_cache[i];
+        if (e->key && !strcmp(e->key, key)) { victim = i; break; }
+        if (!e->key) {
+            if (victim == UINT32_MAX) victim = i;
+            continue;
+        }
+        if (now >= e->expires_ms) {
+            proxy_cache_entry_clear(e);
+            if (victim == UINT32_MAX) victim = i;
+            continue;
+        }
+        if (e->last_used < oldest) { oldest = e->last_used; victim = i; }
+    }
+    if (victim == UINT32_MAX) { free(key); return; }
+    proxy_cache_entry_clear(&proxy_cache[victim]);
+    proxy_cache[victim].data = malloc(len);
+    if (!proxy_cache[victim].data) { free(key); return; }
+    memcpy(proxy_cache[victim].data, data, len);
+    proxy_cache[victim].len = len;
+    proxy_cache[victim].key = key;
+    proxy_cache[victim].expires_ms = now + (uint64_t)ttl * 1000u;
+    proxy_cache[victim].last_used = now;
+}
+
+/* Copy the raw request target into a NUL-terminated buffer (cache key). */
+static int request_target_string(const Conn *c, char *out, size_t cap) {
+    if (!c || !c->req.target.p || !c->req.target.n ||
+        c->req.target.n >= cap) return -1;
+    memcpy(out, c->req.target.p, c->req.target.n);
+    out[c->req.target.n] = 0;
+    return 0;
+}
+
+/* Insert X-Request-Id before the blank line ending the response headers. */
+static void response_insert_reqid(Buffer *out, const char *reqid) {
+    size_t hdr_len = out->len;
+    char *sep = NULL;
+    char *p;
+    size_t insert_at;
+    char hdr[64];
+    int hl;
+    if (!out->data) return;
+    for (p = out->data; p + 3 < out->data + out->len; p++) {
+        if (p[0] == '\r' && p[1] == '\n' && p[2] == '\r' && p[3] == '\n') {
+            sep = p;
+            break;
+        }
+    }
+    if (!sep) return;
+    insert_at = (size_t)(sep - out->data) + 2;
+    hl = snprintf(hdr, sizeof(hdr), "X-Request-Id: %s\r\n",
+                  reqid && reqid[0] ? reqid : "-");
+    if (hl <= 0 || hl >= (int)sizeof(hdr)) return;
+    if (buffer_reserve(out, (size_t)hl)) return;
+    memmove(out->data + insert_at + (size_t)hl, out->data + insert_at,
+            hdr_len - insert_at);
+    memcpy(out->data + insert_at, hdr, (size_t)hl);
+    out->len += (size_t)hl;
+}
+
+/* Reply from the proxy cache when a fresh entry exists for this request. */
+static int proxy_cache_send(Conn *c) {
+    unsigned site_idx = (unsigned)(c->site - cfg.sites);
+    char target[MF_PATH_LEN + 512];
+    const ProxyCacheEntry *e;
+    Buffer *out = &c->out;
+    int status = 200;
+    uint64_t body_bytes = 0;
+    const char *sp;
+    const char *hend;
+    if (request_target_string(c, target, sizeof(target))) return 0;
+    e = proxy_cache_lookup(site_idx, target, now_ms());
+    if (!e) return 0;
+    conn_out_reset(c);
+    if (buffer_append(out, e->data, e->len)) {
+        send_error(c, 500);
+        conn_update(c);
+        return 1;
+    }
+    if (out->len >= 12 && !memcmp(out->data, "HTTP/", 5)) {
+        sp = memchr(out->data, ' ', out->len);
+        if (sp && (size_t)(out->data + out->len - sp) >= 4 &&
+            sp[1] >= '1' && sp[1] <= '5' && sp[2] >= '0' && sp[2] <= '9' &&
+            sp[3] >= '0' && sp[3] <= '9')
+            status = (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
+    }
+    hend = NULL;
+    {
+        size_t i;
+        for (i = 0; i + 3 < out->len; i++)
+            if (out->data[i] == '\r' && out->data[i + 1] == '\n' &&
+                out->data[i + 2] == '\r' && out->data[i + 3] == '\n') {
+                hend = out->data + i + 4;
+                break;
+            }
+    }
+    if (hend) body_bytes = (uint64_t)(out->data + out->len - hend);
+    response_insert_reqid(out, c->req_id);
+    c->ctl_status = status;
+    c->ctl_bytes = body_bytes;
+    c->state = 2;
+    dl_clear(c);
+    gateway_filter_response(c);
+    conn_update(c);
+    return 1;
+}
+
 /* Mirroring is best-effort: a bounded job queue drained by a small fixed
  * worker pool avoids per-request thread creation, and a slow or blackholed
  * mirror target cannot accumulate threads or delay the primary path. */
@@ -2889,7 +3074,7 @@ static void dispatch_request(Conn *c) {
     gateway_reset_request(c);
     if (mf_ctl) {
         uint64_t g = __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_ACQUIRE);
-        if (g != cache_gen_seen) { unsigned si; for (si = 0; si < cfg.site_count; si++) cache_flush(&caches[si]); cache_gen_seen = g; }
+        if (g != cache_gen_seen) { unsigned si; for (si = 0; si < cfg.site_count; si++) cache_flush(&caches[si]); proxy_cache_flush_all(); cache_gen_seen = g; }
     }
     ensure_req_id(c);
     Slice query = {NULL, 0};
@@ -3089,6 +3274,12 @@ static void dispatch_request(Conn *c) {
         HttpRequest req2 = c->req;
         if (c->gw_req_headers_active)
             req2.header_len = c->gw_req_headers.len;
+    if (route->type == ROUTE_PROXY && c->site->proxy_cache_ttl > 0 &&
+        !c->is_h2 && !c->fake && c->req.method.n == 3 &&
+        !memcmp(c->req.method.p, "GET", 3) && !c->req.cache_no_cache) {
+        if (proxy_cache_send(c)) return;
+        c->proxy_cache_candidate = 1;
+    }
     if (route->type == ROUTE_WS) {
         int status = 0;
         if (c->is_h2) { send_error(c, 400); conn_update(c); return; }
@@ -6467,6 +6658,16 @@ static void handle_backend_done(Conn *c) {
     if (response) {
         uint64_t body_bytes = 0;
         int resp_status = response_status_body(response, &body_bytes);
+        if (c->proxy_cache_candidate && resp_status == 200 &&
+            c->site->proxy_cache_ttl > 0 && response->data &&
+            response->len > 0 &&
+            response->len <= c->site->proxy_cache_max) {
+            char target[MF_PATH_LEN + 512];
+            if (request_target_string(c, target, sizeof(target)) == 0)
+                proxy_cache_store((unsigned)(c->site - cfg.sites), target,
+                                  response->data, response->len,
+                                  c->site->proxy_cache_ttl, now_ms());
+        }
         backend_ep_detach(c);
         c->fast_valid = 0;
         c->fast_sending = 0;
@@ -6474,41 +6675,7 @@ static void handle_backend_done(Conn *c) {
         buffer_clear(&c->out);
         buffer_append(&c->out, response->data ? response->data : "",
                       response->len);
-        /* Append X-Request-Id before the final blank line. The response
-         * buffer ends with "\r\n\r\n"; insert our header just before it. */
-        {
-            const char *reqid = c->req_id[0] ? c->req_id : "-";
-            size_t hdr_len = c->out.len;
-            /* Find the first "\r\n\r\n" (end of headers, before body). */
-            char *sep = NULL;
-            for (char *p = c->out.data; p + 3 < c->out.data + c->out.len; p++) {
-                if (p[0] == '\r' && p[1] == '\n' && p[2] == '\r' && p[3] == '\n') {
-                    sep = p;
-                    break;
-                }
-            }
-            if (sep) {
-                /* sep points at the "\r\n\r\n" that ends the last
-                 * header line and the blank line. Insert the new
-                 * header line after the last header's CRLF, so the
-                 * result is: ...last-header CRLF, X-Request-Id line,
-                 * blank line, body. */
-                size_t insert_at = (size_t)(sep - c->out.data) + 2;
-                char hdr[64];
-                int hl = snprintf(hdr, sizeof(hdr), "X-Request-Id: %s\r\n", reqid);
-                if (hl > 0) {
-                    if (buffer_reserve(&c->out, (size_t)hl)) {
-                        /* ignore OOM */
-                    } else {
-                        memmove(c->out.data + insert_at + (size_t)hl,
-                                c->out.data + insert_at,
-                                hdr_len - insert_at);
-                        memcpy(c->out.data + insert_at, hdr, (size_t)hl);
-                        c->out.len += (size_t)hl;
-                    }
-                }
-            }
-        }
+        response_insert_reqid(&c->out, c->req_id);
         c->ctl_status = resp_status;
         c->ctl_bytes = body_bytes;
         maybe_gzip_upstream_response(c);
@@ -11640,11 +11807,13 @@ static int cache_global_init(void) {
 void mf_cache_flush_all(void) {
     unsigned s;
     for (s = 0; s < cfg.site_count; s++) cache_flush(&caches[s]);
+    proxy_cache_flush_all();
     if (mf_ctl) __atomic_store_n(&mf_ctl->cache_gen, __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
 }
 
 void mf_cache_flush_site(unsigned idx) {
     if (idx < cfg.site_count) cache_flush(&caches[idx]);
+    proxy_cache_flush_site(idx);
     if (mf_ctl) __atomic_store_n(&mf_ctl->cache_gen, __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
 }
 
@@ -12948,6 +13117,12 @@ static void dump_config(FILE *out, const Config *c) {
     fprintf(out, "health_check_interval %u\n", c->health_interval);
     fprintf(out, "health_check_failures %u\n", c->health_failures);
     fprintf(out, "health_check_cooldown %u\n", c->health_cooldown);
+    if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
+    if (c->proxy_tls_ca[0]) {
+        fputs("proxy_tls_ca ", out);
+        dump_quoted(out, c->proxy_tls_ca);
+        fputc('\n', out);
+    }
     if (c->run_user[0]) fprintf(out, "user %s\n", c->run_user);
     if (c->run_group[0]) fprintf(out, "group %s\n", c->run_group);
     if (c->chroot_dir[0]) {
@@ -13025,6 +13200,10 @@ static void dump_config(FILE *out, const Config *c) {
         fprintf(out, "    cache_entries %u\n", s->cache_entries);
         fprintf(out, "    cache_revalidate %u\n", s->cache_revalidate);
         fprintf(out, "    cache_max_age %u\n", s->cache_max_age);
+        if (s->proxy_cache_ttl) {
+            fprintf(out, "    proxy_cache %u\n", s->proxy_cache_ttl);
+            fprintf(out, "    proxy_cache_max %zu\n", s->proxy_cache_max);
+        }
         fprintf(out, "    gzip %d\n", s->gzip ? 1 : 0);
         fprintf(out, "    gzip_level %u\n", s->gzip_level);
         fprintf(out, "    gzip_min_size %zu\n", s->gzip_min_size);
@@ -13193,9 +13372,9 @@ static void dump_config(FILE *out, const Config *c) {
             const Route *rt = &s->routes[k];
             char a[80];
             config_dump_addr(&rt->address, a, sizeof(a));
-            fprintf(out, "    %s %s %s", rt->type == ROUTE_PROXY ? "proxy" :
+            fprintf(out, "    %s %s %s%s", rt->type == ROUTE_PROXY ? "proxy" :
                     (rt->type == ROUTE_FASTCGI ? "fastcgi" : "ws"),
-                    rt->prefix, a);
+                    rt->prefix, rt->upstream_tls ? "https://" : "", a);
             if (rt->type == ROUTE_FASTCGI && rt->script[0])
                 fprintf(out, " %s", rt->script);
             fputc('\n', out);
@@ -13204,7 +13383,8 @@ static void dump_config(FILE *out, const Config *c) {
                 char pbuf[80];
                 pool_address_to(&rt->pool[pk], &pa);
                 config_dump_addr(&pa, pbuf, sizeof(pbuf));
-                fprintf(out, "    proxy %s %s\n", rt->prefix, pbuf);
+                fprintf(out, "    proxy %s %s%s\n", rt->prefix,
+                        rt->upstream_tls ? "https://" : "", pbuf);
             }
             if (rt->rl_enabled)
                 fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,
