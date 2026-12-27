@@ -935,6 +935,116 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (copy_string(site->redirect_url, sizeof(site->redirect_url), words[1]))
             return parser_fail_at(ps, ps->line_no, "redirect URL is too long");
         site->redirect_line = ps->line_no;
+    } else if (!strcmp(words[0], "return")) {
+        char *end = NULL;
+        long code;
+        if (!site) site = &cfg->sites[0];
+        if (n < 2 || n > 3)
+            return parser_fail_at(ps, ps->line_no,
+                                  "return expects <status> [url|text]");
+        errno = 0;
+        code = strtol(words[1], &end, 10);
+        if (errno || !end || *end || code < 200 || code > 599)
+            return parser_fail_at(ps, ps->line_no,
+                                  "return status must be 200..599");
+        site->return_code = (int)code;
+        site->return_arg[0] = 0;
+        if (n == 3 &&
+            copy_string(site->return_arg, sizeof(site->return_arg), words[2]))
+            return parser_fail_at(ps, ps->line_no, "return value is too long");
+        site->return_line = ps->line_no;
+    } else if (!strcmp(words[0], "expires")) {
+        unsigned long long v;
+        unsigned long long mult = 1;
+        char *end = NULL;
+        if (!site) site = &cfg->sites[0];
+        if (n != 2 || !words[1][0])
+            return parser_fail_at(ps, ps->line_no,
+                                  "expires expects a duration (e.g. 1h, 30d, off)");
+        if (!strcmp(words[1], "off") || !strcmp(words[1], "epoch")) {
+            site->cache_max_age = 0;
+        } else {
+            errno = 0;
+            v = strtoull(words[1], &end, 10);
+            if (errno || end == words[1] || v > 31536000ULL)
+                return parser_fail_at(ps, ps->line_no,
+                                      "expires expects a non-negative duration");
+            if (*end) {
+                if (end[1])
+                    return parser_fail_at(ps, ps->line_no,
+                                          "expires unit must be s, m, h, d or w");
+                switch (*end) {
+                case 's': mult = 1; break;
+                case 'm': mult = 60; break;
+                case 'h': mult = 3600; break;
+                case 'd': mult = 86400; break;
+                case 'w': mult = 604800; break;
+                default:
+                    return parser_fail_at(ps, ps->line_no,
+                                          "expires unit must be s, m, h, d or w");
+                }
+            }
+            if (v > 31536000ULL / mult)
+                return parser_fail_at(ps, ps->line_no,
+                                      "expires duration is too large");
+            site->cache_max_age = (unsigned)(v * mult);
+        }
+    } else if (!strcmp(words[0], "alias")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 3 || words[1][0] != '/' || !words[2][0])
+            return parser_fail_at(ps, ps->line_no,
+                                  "alias expects </url-prefix> <directory>");
+        if (site->alias_count >= 4)
+            return parser_fail_at(ps, ps->line_no,
+                                  "too many alias entries (max 4)");
+        if (copy_string(site->alias_prefix[site->alias_count],
+                        sizeof(site->alias_prefix[0]), words[1]) ||
+            copy_string(site->alias_path[site->alias_count],
+                        sizeof(site->alias_path[0]), words[2]))
+            return parser_fail_at(ps, ps->line_no, "alias value is too long");
+        site->alias_count++;
+    } else if (!strcmp(words[0], "try_files")) {
+        int k;
+        if (!site) site = &cfg->sites[0];
+        if (n < 2)
+            return parser_fail_at(ps, ps->line_no,
+                                  "try_files expects at least one candidate");
+        for (k = 1; k < n; k++) {
+            if (site->try_files_count >= 8)
+                return parser_fail_at(ps, ps->line_no,
+                                      "too many try_files candidates (max 8)");
+            if (words[k][0] == '=') {
+                char *end = NULL;
+                long st;
+                errno = 0;
+                st = strtol(words[k] + 1, &end, 10);
+                if (errno || !end || *end || st < 300 || st > 599)
+                    return parser_fail_at(ps, ps->line_no,
+                                          "try_files fallback must be a URI or =NNN (300..599)");
+            } else if (words[k][0] != '/') {
+                return parser_fail_at(ps, ps->line_no,
+                                      "try_files candidates must start with / or =");
+            }
+            if (copy_string(site->try_files[site->try_files_count],
+                            sizeof(site->try_files[0]), words[k]))
+                return parser_fail_at(ps, ps->line_no,
+                                      "try_files value is too long");
+            site->try_files_count++;
+        }
+    } else if (!strcmp(words[0], "rewrite")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 3 || words[1][0] != '/' || words[2][0] != '/')
+            return parser_fail_at(ps, ps->line_no,
+                                  "rewrite expects </prefix> </replacement>");
+        if (site->rewrite_count >= 4)
+            return parser_fail_at(ps, ps->line_no,
+                                  "too many rewrite rules (max 4)");
+        if (copy_string(site->rewrite_from[site->rewrite_count],
+                        sizeof(site->rewrite_from[0]), words[1]) ||
+            copy_string(site->rewrite_to[site->rewrite_count],
+                        sizeof(site->rewrite_to[0]), words[2]))
+            return parser_fail_at(ps, ps->line_no, "rewrite value is too long");
+        site->rewrite_count++;
     } else if (!strcmp(words[0], "acme_challenge")) {
         if (!site) site = &cfg->sites[0];
         if (n != 3) return parser_fail_at(ps, ps->line_no, "acme_challenge expects <token> <keyauth>");
@@ -2181,6 +2291,16 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                                  sizeof(site->acme_challenge_dir), resolve_path)) {
                 snprintf(error, error_len, "acme_challenge_dir path is too long");
                 return -1;
+            }
+            {
+                unsigned ai;
+                for (ai = 0; ai < site->alias_count; ai++)
+                    if (resolve_relative(site->alias_path[ai],
+                                         sizeof(site->alias_path[ai]),
+                                         resolve_path)) {
+                        snprintf(error, error_len, "alias path is too long");
+                        return -1;
+                    }
             }
             {
                 struct { char *field; size_t cap; int line; const char *name; } tf[7];
