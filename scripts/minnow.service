@@ -1,0 +1,12 @@
+[Unit]
+Description=Minnow web server
+After=network.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/minnow /etc/minnow/minnow.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
