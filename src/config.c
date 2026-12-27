@@ -142,6 +142,9 @@ void config_defaults(Config *cfg) {
     cfg->admin_token[0] = 0;
     cfg->log_rotate_size = 0;
     cfg->log_rotate_count = 5;
+    cfg->health_interval = 5;
+    cfg->health_failures = 8;
+    cfg->health_cooldown = 10;
     site_defaults(&cfg->sites[0]);
     cfg->site_count = 1;
     cfg->site_implicit = 1;
@@ -292,6 +295,41 @@ int address_equal(const Address *a, const Address *b) {
     if (a->port != b->port) return 0;
     if (a->ipv6) return !memcmp(a->v6, b->v6, 16);
     return !memcmp(a->v4, b->v4, 4);
+}
+
+/* Convert between the full config Address and the compact PoolAddress used
+ * for extra proxy upstreams. */
+int pool_address_from(const Address *src, PoolAddress *dst) {
+    if (!src || !dst) return -1;
+    memset(dst, 0, sizeof(*dst));
+    memcpy(dst->v4, src->v4, sizeof(dst->v4));
+    memcpy(dst->v6, src->v6, sizeof(dst->v6));
+    dst->port = src->port;
+    dst->ipv6 = src->ipv6 ? 1 : 0;
+    dst->is_hostname = src->is_hostname ? 1 : 0;
+    dst->is_unix = src->is_unix ? 1 : 0;
+    if (src->is_hostname)
+        snprintf(dst->host, sizeof(dst->host), "%s", src->host);
+    if (src->is_unix) {
+        if (strlen(src->path) >= sizeof(dst->path)) return -1;
+        strcpy(dst->path, src->path);
+    }
+    return 0;
+}
+
+void pool_address_to(const PoolAddress *src, Address *dst) {
+    if (!src || !dst) return;
+    memset(dst, 0, sizeof(*dst));
+    memcpy(dst->v4, src->v4, sizeof(dst->v4));
+    memcpy(dst->v6, src->v6, sizeof(dst->v6));
+    dst->port = src->port;
+    dst->ipv6 = src->ipv6 ? 1 : 0;
+    dst->is_hostname = src->is_hostname ? 1 : 0;
+    dst->is_unix = src->is_unix ? 1 : 0;
+    if (src->is_hostname)
+        snprintf(dst->host, sizeof(dst->host), "%s", src->host);
+    if (src->is_unix)
+        snprintf(dst->path, sizeof(dst->path), "%s", src->path);
 }
 
 static int split_line(char *line, char **words, int max_words) {
@@ -645,6 +683,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
         static const char *const global_only[] = {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
+            "health_check_interval", "health_check_failures",
+            "health_check_cooldown",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -672,6 +712,17 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (parse_uint(words[1], 100, &cfg->log_rotate_count) ||
             !cfg->log_rotate_count) BAD_VALUE();
+    } else if (!strcmp(words[0], "health_check_interval")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 3600, &cfg->health_interval)) BAD_VALUE();
+    } else if (!strcmp(words[0], "health_check_failures")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 100, &cfg->health_failures) ||
+            !cfg->health_failures) BAD_VALUE();
+    } else if (!strcmp(words[0], "health_check_cooldown")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 3600, &cfg->health_cooldown) ||
+            !cfg->health_cooldown) BAD_VALUE();
     } else if (!strcmp(words[0], "admin_token")) {
         REQUIRE(2);
         if (strlen(words[1]) >= sizeof(cfg->admin_token)) BAD_VALUE();
@@ -1600,16 +1651,43 @@ static int apply_directive(Parser *ps, char **words, int n) {
         br->line = ps->line_no;
     } else if (!strcmp(words[0], "proxy") || !strcmp(words[0], "fastcgi") ||
                !strcmp(words[0], "ws")) {
-        Route *route;
+        Route *route = NULL;
+        Address parsed;
         int kind = words[0][0] == 'f' ? 1 : (words[0][0] == 'w' ? 2 : 0);
         REQUIRE(kind == 1 ? 4 : 3);
         if (!site) site = &cfg->sites[0];
+        if (words[1][0] != '/' || address_parse(words[2], &parsed)) BAD_VALUE();
+        if (kind == 0) {
+            /* A repeated proxy prefix adds another upstream to the same
+             * route pool (round-robin, up to 4 extra targets). */
+            unsigned ri;
+            for (ri = 0; ri < site->route_count; ri++)
+                if (site->routes[ri].type == ROUTE_PROXY &&
+                    !strcmp(site->routes[ri].prefix, words[1])) {
+                    route = &site->routes[ri];
+                    break;
+                }
+            if (route) {
+                if (route->pool_count >= 4)
+                    FAIL("too many upstreams for proxy prefix (max 5)");
+                if (pool_address_from(&parsed,
+                                      &route->pool[route->pool_count]) != 0)
+                    BAD_VALUE();
+                if (parsed.is_hostname) {
+                    Address resolved;
+                    if (resolver_warm(parsed.host, parsed.port, &resolved) != 0)
+                        BAD_VALUE();
+                }
+                route->pool_count++;
+                return 0;
+            }
+        }
         if (site->route_count == MF_MAX_ROUTES) FAIL("too many routes for this server block");
         route = &site->routes[site->route_count++];
         route->type = kind == 1 ? ROUTE_FASTCGI
                                 : (kind == 2 ? ROUTE_WS : ROUTE_PROXY);
-        if (words[1][0] != '/' || copy_string(route->prefix, sizeof(route->prefix), words[1]) ||
-            address_parse(words[2], &route->address)) BAD_VALUE();
+        if (copy_string(route->prefix, sizeof(route->prefix), words[1])) BAD_VALUE();
+        route->address = parsed;
         if (route->address.is_hostname) {
             Address resolved;
             if (resolver_warm(route->address.host, route->address.port,
