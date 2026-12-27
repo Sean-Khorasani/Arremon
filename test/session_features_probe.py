@@ -1141,6 +1141,83 @@ server {
         stop(proc)
 
 
+def scenario_compat_features(tmp):
+    """include globbing, add_header, CIDR deny_ip, dump-config round-trip and
+    MF_ADMIN_TOKEN for the admin CLI."""
+    root = os.path.join(tmp, 'compat')
+    os.makedirs(os.path.join(root, 'snippets'), exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('compat-root\n')
+    with open(os.path.join(root, 'snippets', 'site.conf'), 'w') as f:
+        f.write('add_header X-Compat-Test yes\n')
+    p_ok = free_port()
+    p_deny = free_port()
+    main_conf = os.path.join(root, 'main.conf')
+    with open(main_conf, 'w') as f:
+        f.write('''workers 1
+admin_listen none
+server {
+    listen 127.0.0.1:%d
+    root %s
+    include %s/snippets/*.conf
+}
+server {
+    listen 127.0.0.1:%d
+    root %s
+    deny_ip 127.0.0.0/8
+}
+''' % (p_ok, root, root, p_deny, root))
+    proc = start(open(main_conf).read(), name='compat')
+    try:
+        if not all(wait_port(p) for p in (p_ok, p_deny)):
+            bad('compat: server did not start')
+            return
+        r = http1(p_ok, '/index.html')
+        check('include: snippet add_header applied',
+              r.status == 200 and r.headers.get('x-compat-test') == 'yes',
+              'status=%s headers=%r' % (r.status, r.headers))
+        r = http1(p_deny, '/index.html')
+        check('deny_ip CIDR 127.0.0.0/8 blocks loopback', r.status == 403,
+              'got %d' % r.status)
+    finally:
+        stop(proc)
+    # dump-config must round-trip through -t.
+    dump_path = os.path.join(tmp, 'dumped-compat.conf')
+    with open(dump_path, 'w') as f:
+        rc = subprocess.run([WS, '-T', main_conf], stdout=f,
+                            stderr=subprocess.DEVNULL).returncode
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('dump-config output is a valid config', rc == 0 and vrc == 0,
+          'dump_rc=%d validate_rc=%d' % (rc, vrc))
+    # MF_ADMIN_TOKEN supplies the token without argv.
+    sock = os.path.join(tmp, 'compat-admin.sock')
+    p_adm = free_port()
+    conf = '''workers 1
+admin_listen %s
+admin_token compat-tok
+server {
+    listen 127.0.0.1:%d
+    root %s
+}
+''' % (sock, p_adm, root)
+    proc = start(conf, name='compat-adm')
+    try:
+        if not wait_port(p_adm) or not wait_file(sock):
+            bad('compat admin: server did not start')
+            return
+        env = dict(os.environ)
+        env['MF_ADMIN_TOKEN'] = 'compat-tok'
+        out = subprocess.run([WS, '--admin', sock, 'ping'], env=env,
+                             capture_output=True, timeout=5)
+        check('MF_ADMIN_TOKEN authenticates CLI commands',
+              out.returncode == 0 and b'PONG' in out.stdout,
+              'rc=%d out=%r' % (out.returncode, out.stdout[:60]))
+    finally:
+        stop(proc)
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1153,6 +1230,7 @@ def main():
         scenario_config_hardening,
         scenario_proxy_framing,
         scenario_h2_push,
+        scenario_compat_features,
     ]
     try:
         for fn in scenarios:
