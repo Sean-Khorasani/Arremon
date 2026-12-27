@@ -31,6 +31,7 @@
 
 #define MF_CTL_MAGIC 0x4d4643544c3031ULL /* "MFCTL01" */
 #define MF_CTL_MAX_CONNS 4096
+#define MF_LAT_BUCKETS 12
 #define MF_CTL_MAX_WORKERS 256
 #define MF_REPLAY_ENTRIES 512
 #define MF_LOG_OVERRIDE_LEVEL  1u
@@ -86,6 +87,11 @@ typedef struct {
         volatile uint64_t bytes_out;
         volatile uint32_t route_rl_count[MF_MAX_ROUTES];
         volatile uint64_t route_rl_window[MF_MAX_ROUTES];
+        volatile uint64_t route_requests[MF_MAX_ROUTES];
+        volatile uint64_t route_rate_limited[MF_MAX_ROUTES];
+        volatile uint64_t lat_buckets[MF_LAT_BUCKETS]; /* non-cumulative */
+        volatile uint64_t lat_sum_us;
+        volatile uint64_t lat_count;
     } sites[MF_MAX_SITES];
     /* Shared API-gateway rate-limit state (used when workers > 1). */
     volatile uint32_t gateway_lock;               /* protects gateway */
@@ -178,6 +184,7 @@ const char *mf_site_state_name(SiteState st);
 
 /* Stats: attribute one completed request to a site. */
 void mf_stat_request(unsigned idx, int status, uint64_t bytes);
+void mf_stat_latency(unsigned idx, uint64_t us);
 
 /* Connection table: reserve a row for an accepted connection.
  * Returns the slot index, or UINT32_MAX when the table is full. */
