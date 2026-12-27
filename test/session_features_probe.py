@@ -1362,6 +1362,94 @@ server {
           rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
 
 
+def scenario_route_limits_metrics(tmp):
+    # Per-client route_rate_limit buckets with Retry-After, plus latency
+    # histogram and per-route series on metrics_path.
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = b'rl-backend'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    be = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=be.serve_forever, daemon=True).start()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    listen 0.0.0.0:%d
+    root %s
+    metrics_path /metrics
+    proxy /api 127.0.0.1:%d
+    route_rate_limit /api 2 60
+}
+''' % (port, tmp, be.server_port)
+    proc = start(conf, name='rlclient')
+
+    def req_from(src_ip, path):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.bind((src_ip, 0))
+        s.connect(('127.0.0.1', port))
+        s.sendall(('GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' % path).encode())
+        data = b''
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            data += b
+        s.close()
+        head, _, body = data.partition(b'\r\n\r\n')
+        status = int(head.split(b' ')[1]) if head.startswith(b'HTTP/') else 0
+        return status, head.decode('latin1'), body
+
+    try:
+        if not wait_port(port):
+            bad('route limit metrics: server did not start')
+            return
+        s1, _, _ = req_from('127.0.0.1', '/api/a')
+        s2, _, _ = req_from('127.0.0.1', '/api/b')
+        s3, h3, b3 = req_from('127.0.0.1', '/api/c')
+        check('route_rate_limit allows up to limit per client',
+              s1 == 200 and s2 == 200, 'got %s,%s' % (s1, s2))
+        check('route_rate_limit returns 429 with Retry-After',
+              s3 == 429 and 'retry-after:' in h3.lower(),
+              'status=%s head=%r' % (s3, h3[:120]))
+        sb, _, _ = req_from('127.0.0.2', '/api/d')
+        check('route_rate_limit tracks clients independently',
+              sb == 200, 'other client got %s' % sb)
+        _, _, mb = req_from('127.0.0.1', '/metrics')
+        mt = mb.decode('latin1', 'replace')
+        check('metrics expose request duration histogram',
+              'minnow_request_duration_seconds_bucket{' in mt and
+              'minnow_request_duration_seconds_count{' in mt and
+              'minnow_request_duration_seconds_sum{' in mt)
+        ok_route = False
+        ok_rl = False
+        for line in mt.splitlines():
+            if line.startswith('minnow_route_requests_total{') and 'route="/api"' in line:
+                try:
+                    ok_route = int(line.rsplit(' ', 1)[1]) >= 3
+                except ValueError:
+                    pass
+            if line.startswith('minnow_route_rate_limited_total{') and 'route="/api"' in line:
+                try:
+                    ok_rl = int(line.rsplit(' ', 1)[1]) == 1
+                except ValueError:
+                    pass
+        check('metrics expose per-route request counter', ok_route)
+        check('metrics expose per-route rate-limited counter', ok_rl)
+    finally:
+        stop(proc)
+        be.shutdown()
+        be.server_close()
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1377,6 +1465,7 @@ def main():
         scenario_compat_features,
         scenario_config_language,
         scenario_upstream_pool,
+        scenario_route_limits_metrics,
     ]
     try:
         for fn in scenarios:
