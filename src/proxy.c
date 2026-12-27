@@ -6,6 +6,7 @@
  * an accurate Content-Length; large/SSE responses stream straight through.
  */
 #include "backend.h"
+#include "tls_api.h"
 #include <pthread.h>
 
 /* Global runtime configuration (health-check tunables). */
@@ -353,11 +354,19 @@ typedef struct Proxy {
     int upstream_close;/* upstream asked for Connection: close */
     int pool_ok;       /* response ended cleanly; fd may be returned to pool */
     Buffer trailers;   /* HTTP/1-style upstream response trailers */
+    /* Upstream TLS (https:// proxy routes). */
+    int tls;
+    int tls_ready;
+    int tls_verify;
+    char tls_host[MF_NAME_LEN];
+    char tls_ca[MF_PATH_LEN];
+    MfTlsClient *tc;
 } Proxy;
 
 static void proxy_destroy(Proxy *p) {
+    if (p->tc) { mf_tls_client_free(p->tc); p->tc = NULL; }
     if (p->fd >= 0) {
-        if (p->pool_ok && !p->upstream_close)
+        if (p->pool_ok && !p->upstream_close && !p->tls)
             proxy_pool_put(p->fd, &p->address);
         else
             close(p->fd);
@@ -917,6 +926,11 @@ Backend *backend_create_proxy(const Route *route,
         }
         if (!found) { free(p); return NULL; }
     }
+    p->tls = route->upstream_tls;
+    p->tls_ready = 0;
+    p->tls_verify = cfg.proxy_tls_verify;
+    snprintf(p->tls_host, sizeof(p->tls_host), "%s", route->upstream_sni);
+    snprintf(p->tls_ca, sizeof(p->tls_ca), "%s", cfg.proxy_tls_ca);
     proxy_probe_start_once();
     if (proxy_health_is_down(&p->address)) {
         free(p);
@@ -1045,7 +1059,7 @@ Backend *backend_create_proxy(const Route *route,
         proxy_destroy(p);
         return NULL;
     }
-    p->fd = proxy_pool_get(&p->address);
+    p->fd = p->tls ? -1 : proxy_pool_get(&p->address);
     if (p->fd >= 0) {
         p->from_pool = 1;
         p->connected = 1;
@@ -1063,6 +1077,8 @@ Backend *backend_create_proxy(const Route *route,
 static int proxy_try_retry(Proxy *p) {
     if (p->retried || !p->from_pool || p->streaming) return -1;
     p->retried = 1;
+    if (p->tc) { mf_tls_client_free(p->tc); p->tc = NULL; }
+    p->tls_ready = 0;
     if (p->fd >= 0) close(p->fd);
     p->fd = connect_backend(&p->address);
     if (p->fd < 0) { proxy_health_fail(&p->address); p->fd = -1; return -1; }
@@ -1094,9 +1110,44 @@ static int proxy_try_retry(Proxy *p) {
     return 0;
 }
 
+/* Drive the upstream TLS handshake. Returns 0 = ready/continue,
+ * 1 = waiting for socket readiness (want flags set), -1 = error. */
+static int proxy_tls_advance(Proxy *p) {
+    int hr;
+    if (!p->tls || p->tls_ready) return 0;
+    if (!p->tc) {
+        char terr[128];
+        p->tc = mf_tls_client_new(p->fd,
+                                  p->tls_host[0] ? p->tls_host : NULL,
+                                  p->tls_verify,
+                                  p->tls_ca[0] ? p->tls_ca : NULL,
+                                  terr, sizeof(terr));
+        if (!p->tc) return -1;
+    }
+    hr = mf_tls_client_handshake(p->tc);
+    if (hr > 0) return 1;
+    if (hr < 0) return -1;
+    p->tls_ready = 1;
+    return 0;
+}
+
+static ssize_t proxy_write_upstream(Proxy *p, const char *data, size_t len) {
+    if (p->tls) return mf_tls_client_write(p->tc, data, len);
+    return write(p->fd, data, len);
+}
+
 static int proxy_want(const Backend *b) {
     const Proxy *p = (const Proxy *)b;
     if (p->done) return 0;
+    if (p->tls && !p->tls_ready) {
+        if (p->connected && p->tc) {
+            int w = 0;
+            if (mf_tls_client_want_read(p->tc)) w |= BEV_READ;
+            if (mf_tls_client_want_write(p->tc)) w |= BEV_WRITE;
+            if (w) return w;
+        }
+        return BEV_WRITE;
+    }
     if (p->send.len) return BEV_WRITE;
     /* Streaming backpressure: hold off reading the backend while the
      * client socket still owes us a flush. */
@@ -1161,11 +1212,28 @@ static int proxy_event(Backend *b, int event) {
             }
             p->connected = 1;
         }
+        if (p->tls && !p->tls_ready) {
+            int tr = proxy_tls_advance(p);
+            if (tr < 0) {
+                if (!p->headers_done && proxy_try_retry(p) == 0)
+                    return BEV_RECONNECT;
+                finish(p, 502);
+                return proxy_result(p);
+            }
+            if (tr > 0) return 0; /* handshake needs an event */
+        }
         while (p->send.len) {
-            ssize_t n = write(p->fd, p->send.data, p->send.len);
+            ssize_t n = proxy_write_upstream(p, p->send.data, p->send.len);
             if (n > 0) {
                 memmove(p->send.data, p->send.data + n, p->send.len - (size_t)n);
                 p->send.len -= (size_t)n;
+            } else if (n == 0) {
+                return 0; /* TLS wants read/write readiness */
+            } else if (n < 0 && p->tls) {
+                if (!p->headers_done && proxy_try_retry(p) == 0)
+                    return BEV_RECONNECT;
+                finish(p, 502);
+                return proxy_result(p);
             } else if (n < 0 && errno == EINTR) {
                 continue;
             } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -1183,13 +1251,37 @@ static int proxy_event(Backend *b, int event) {
      * Streaming responses stop reading while the client sink is blocked,
      * so backpressure reaches the backend and memory stays bounded. */
     if (p->streaming && p->pending.len) return 0;
+    if (p->tls && !p->tls_ready) {
+        int tr = proxy_tls_advance(p);
+        if (tr < 0) {
+            if (!p->headers_done && proxy_try_retry(p) == 0)
+                return BEV_RECONNECT;
+            finish(p, 502);
+            return proxy_result(p);
+        }
+        return 0; /* wait for the next event / send the request next */
+    }
     for (;;) {
         ssize_t n;
         if (buffer_reserve(&p->recv, 16384)) {
             finish(p, 502);
             return proxy_result(p);
         }
-        n = read(p->fd, p->recv.data + p->recv.len, p->recv.cap - p->recv.len - 1);
+        if (p->tls) {
+            n = mf_tls_client_read(p->tc, p->recv.data + p->recv.len,
+                                   p->recv.cap - p->recv.len - 1);
+            if (n == 0) break;  /* would block */
+            if (n == -2) n = 0; /* clean EOF */
+            if (n < 0) {
+                if (!p->headers_done && proxy_try_retry(p) == 0)
+                    return BEV_RECONNECT;
+                finish(p, 502);
+                return proxy_result(p);
+            }
+        } else {
+            n = read(p->fd, p->recv.data + p->recv.len,
+                     p->recv.cap - p->recv.len - 1);
+        }
         if (n > 0) {
             p->recv.len += (size_t)n;
             p->recv.data[p->recv.len] = 0;
