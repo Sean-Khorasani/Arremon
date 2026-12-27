@@ -38,6 +38,9 @@ install -m 644 $TOPDIR/SOURCES/minnow-$VER/man/minnow.8 %{buildroot}/usr/share/m
 %config(noreplace) /etc/minnow/minnow.conf
 /usr/share/man/man8/minnow.8*
 SPEC
+PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+OUT="$ROOT/release/$PLATFORM/packages"
+mkdir -p "$OUT"
 rpmbuild --define "_topdir $TOPDIR" -bb "$TOPDIR/SPECS/minnow.spec"
-cp "$TOPDIR"/RPMS/*/*.rpm "$ROOT/release/" 2>/dev/null || true
-echo "rpm build done (see $TOPDIR/RPMS)"
+cp "$TOPDIR"/RPMS/*/*.rpm "$OUT/" 2>/dev/null || true
+echo "rpm build done: $(ls -1 "$OUT"/*.rpm 2>/dev/null | tail -1)"
