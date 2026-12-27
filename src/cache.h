@@ -55,6 +55,7 @@ typedef struct {
 
 int cache_init(Cache *cache, const Site *site);
 void cache_destroy(Cache *cache);
+void cache_flush(Cache *cache);
 /* Preload regular files under site->root (bounded by cache entries/bytes and
  * a traversal limit; no symlinks) so forked workers can share the cached
  * pages copy-on-write. Returns number of entries loaded. */
