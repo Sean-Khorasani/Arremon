@@ -26,10 +26,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/socket.h>
 
 #include "mbedtls/build_info.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
+#include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_ticket.h"
@@ -1055,3 +1057,140 @@ int mf_quic_tls_feed(MfQuicTls *qt, int level,
 int mf_quic_tls_handshake(MfQuicTls *qt) { (void)qt; return -1; }
 int mf_quic_tls_done(const MfQuicTls *qt) { (void)qt; return 0; }
 const char *mf_quic_tls_alpn(const MfQuicTls *qt) { (void)qt; return NULL; }
+
+/* ---------- Client-side TLS (upstream proxy connections) ---------- */
+struct MfTlsClient {
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    mbedtls_x509_crt cacert;
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context drbg;
+    int fd;
+    int want_read;
+    int want_write;
+    int handshake_done;
+};
+
+static int mtls_cli_send(void *ctx, const unsigned char *buf, size_t len) {
+    MfTlsClient *c = (MfTlsClient *)ctx;
+    ssize_t n = send(c->fd, buf, len, MSG_NOSIGNAL);
+    if (n >= 0) return (int)n;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        c->want_write = 1;
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+static int mtls_cli_recv(void *ctx, unsigned char *buf, size_t len) {
+    MfTlsClient *c = (MfTlsClient *)ctx;
+    ssize_t n = recv(c->fd, buf, len, 0);
+    if (n > 0) return (int)n;
+    if (n == 0) return 0; /* EOF */
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        c->want_read = 1;
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+void mf_tls_client_free(MfTlsClient *c) {
+    if (!c) return;
+    mbedtls_ssl_free(&c->ssl);
+    mbedtls_ssl_config_free(&c->conf);
+    mbedtls_x509_crt_free(&c->cacert);
+    mbedtls_ctr_drbg_free(&c->drbg);
+    mbedtls_entropy_free(&c->entropy);
+    free(c);
+}
+
+MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
+                               const char *ca_file, char *err, size_t err_len) {
+    MfTlsClient *c = calloc(1, sizeof(*c));
+    int rc;
+    if (!c) return NULL;
+    c->fd = fd;
+    mbedtls_ssl_init(&c->ssl);
+    mbedtls_ssl_config_init(&c->conf);
+    mbedtls_x509_crt_init(&c->cacert);
+    mbedtls_entropy_init(&c->entropy);
+    mbedtls_ctr_drbg_init(&c->drbg);
+    rc = mbedtls_ctr_drbg_seed(&c->drbg, mbedtls_entropy_func, &c->entropy,
+                               (const unsigned char *)"mfws-tls-cli", 12);
+    if (rc) goto fail;
+    rc = mbedtls_ssl_config_defaults(&c->conf, MBEDTLS_SSL_IS_CLIENT,
+                                     MBEDTLS_SSL_TRANSPORT_STREAM,
+                                     MBEDTLS_SSL_PRESET_DEFAULT);
+    if (rc) goto fail;
+    mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &c->drbg);
+    mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    if (verify) {
+        if (ca_file && ca_file[0]) {
+            rc = mbedtls_x509_crt_parse_file(&c->cacert, ca_file);
+            if (rc) goto fail;
+        } else {
+            rc = mbedtls_x509_crt_parse_path(&c->cacert, "/etc/ssl/certs");
+            if (rc) rc = mbedtls_x509_crt_parse_file(&c->cacert,
+                                                    "/etc/ssl/certs/ca-certificates.crt");
+            if (rc) goto fail;
+        }
+        mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_ca_chain(&c->conf, &c->cacert, NULL);
+    } else {
+        mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
+    }
+    rc = mbedtls_ssl_setup(&c->ssl, &c->conf);
+    if (rc) goto fail;
+    if (host && host[0] && mbedtls_ssl_set_hostname(&c->ssl, host) != 0) {
+        rc = -1;
+        goto fail;
+    }
+    mbedtls_ssl_set_bio(&c->ssl, c, mtls_cli_send, mtls_cli_recv, NULL);
+    return c;
+fail:
+    if (err && err_len) snprintf(err, err_len, "tls client setup failed (%d)", rc);
+    mf_tls_client_free(c);
+    return NULL;
+}
+
+int mf_tls_client_handshake(MfTlsClient *c) {
+    int rc;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    rc = mbedtls_ssl_handshake(&c->ssl);
+    if (rc == 0) { c->handshake_done = 1; return 0; }
+    if (rc == MBEDTLS_ERR_SSL_WANT_READ) { c->want_read = 1; return 1; }
+    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) { c->want_write = 1; return 1; }
+    return -1;
+}
+
+int mf_tls_client_want_read(const MfTlsClient *c) {
+    return c ? c->want_read : 0;
+}
+
+int mf_tls_client_want_write(const MfTlsClient *c) {
+    return c ? c->want_write : 0;
+}
+
+ssize_t mf_tls_client_write(MfTlsClient *c, const void *data, size_t len) {
+    int rc;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    rc = mbedtls_ssl_write(&c->ssl, data, len);
+    if (rc >= 0) return rc;
+    if (rc == MBEDTLS_ERR_SSL_WANT_READ) { c->want_read = 1; return 0; }
+    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) { c->want_write = 1; return 0; }
+    return -1;
+}
+
+ssize_t mf_tls_client_read(MfTlsClient *c, void *buf, size_t len) {
+    int rc;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    rc = mbedtls_ssl_read(&c->ssl, buf, len);
+    if (rc > 0) return rc;
+    if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return -2;
+    if (rc == MBEDTLS_ERR_SSL_WANT_READ) { c->want_read = 1; return 0; }
+    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) { c->want_write = 1; return 0; }
+    return -1;
+}
