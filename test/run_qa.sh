@@ -69,6 +69,7 @@ else
 fi
 run_step valgrind-leaks "" python3 test/leak_probe.py "$WS"
 run_step asan-live-server "" sh test/asan_probe.sh
+run_step acme-simulation go bash test/acme_probe.sh
 run_step static-analysis "" sh test/static_analysis.sh
 run_step dependency-osv "" python3 test/dependency_scan.py
 
