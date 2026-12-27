@@ -12804,6 +12804,9 @@ static void dump_config(FILE *out, const Config *c) {
     }
     fprintf(out, "log_rotate_size %zu\n", c->log_rotate_size);
     fprintf(out, "log_rotate_count %u\n", c->log_rotate_count);
+    fprintf(out, "health_check_interval %u\n", c->health_interval);
+    fprintf(out, "health_check_failures %u\n", c->health_failures);
+    fprintf(out, "health_check_cooldown %u\n", c->health_cooldown);
     if (c->run_user[0]) fprintf(out, "user %s\n", c->run_user);
     if (c->run_group[0]) fprintf(out, "group %s\n", c->run_group);
     if (c->chroot_dir[0]) {
@@ -13055,6 +13058,13 @@ static void dump_config(FILE *out, const Config *c) {
             if (rt->type == ROUTE_FASTCGI && rt->script[0])
                 fprintf(out, " %s", rt->script);
             fputc('\n', out);
+            for (unsigned pk = 0; pk < rt->pool_count && rt->type == ROUTE_PROXY; pk++) {
+                Address pa;
+                char pbuf[80];
+                pool_address_to(&rt->pool[pk], &pa);
+                config_dump_addr(&pa, pbuf, sizeof(pbuf));
+                fprintf(out, "    proxy %s %s\n", rt->prefix, pbuf);
+            }
             if (rt->rl_enabled)
                 fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,
                         rt->rl_limit, rt->rl_window);
