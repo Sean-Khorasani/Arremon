@@ -31,6 +31,19 @@
 - Vendored ACME reference sources (`third-party/pebble`, `lego`, `acme.sh`,
   `step-ca`) are included in the repository so the ACME simulation can be
   rebuilt from a clone.
+- Review fixes: HTTP/2 push now respects connection/stream flow-control
+  windows, never pushes on HEAD or after END_STREAM and uses the request
+  authority; `shutdown_grace` now controls the worker drain deadline;
+  keep-alive continuations use the shared global `max_connections` limit;
+  fixed a Priority-header parser over-read; synchronized proxy health state;
+  `--dump-config` now emits a config that validates again; the cert-mtime
+  watcher covers every site and `tls_cert_pq`; ACME challenge state is
+  atomically shared with the admin thread; generated `traceparent` IDs use a
+  CSPRNG; route mirroring uses a bounded worker pool; `log_rotate_count`
+  requires 1..100; non-x86_64 builds omit the x86 assembly scanner.
+- Config additions: `include <path|glob>`, `add_header` alias for
+  `response_header_set`, CIDR prefixes in `deny_ip`, and `MF_ADMIN_TOKEN`
+  for the admin CLI.
 - Docs: `README.md`, `docs/CONFIG.md`, `docs/ACME.md`, `docs/TESTING.md`,
   `CHANGELOG.md`.
 
