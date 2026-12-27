@@ -44,6 +44,8 @@
 - Config additions: `include <path|glob>`, `add_header` alias for
   `response_header_set`, CIDR prefixes in `deny_ip`, and `MF_ADMIN_TOKEN`
   for the admin CLI.
+- Configuration language: `try_files`, `alias`, `rewrite`, `return` and
+  `expires` directives with dump-config round-trip and probe coverage.
 - Docs: `README.md`, `docs/CONFIG.md`, `docs/ACME.md`, `docs/TESTING.md`,
   `CHANGELOG.md`.
 
