@@ -110,7 +110,8 @@ without contacting any public ACME server. It uses:
   ML-DSA CA build uses `GOTOOLCHAIN=go1.27.0` and is skipped if unavailable).
 - OpenSSL ≥ 3.5 for the post-quantum serving phase, looked up at
   `$OPENSSL_PREFIX` or `$HOME/.local/openssl-4.1.1` (the probe builds an
-  OpenSSL-backend Minnow at `/tmp/opencode/minnow-openssl`).
+  OpenSSL-backend Minnow at `<repo>/local/minnow-openssl`; `local/` is the
+  git-ignored local build/tool cache, overridable with `MF_LOCAL_DIR`).
 - `127.0.0.1 acme.test` in `/etc/hosts` (the probe adds it when it can; if
   not, it falls back to the IP identifier `127.0.0.1` and skips that note).
 - Local ports 5002, 8443, 9443, 14000–14001 and 15000–15001 free.
@@ -167,6 +168,7 @@ CA uses a self-signed management endpoint (`-root` fetches the root PEM).
 
 The vendored source snapshots (`third-party/pebble`, `lego`, `acme.sh`,
 `step-ca`) live in this repository; see `third-party/README.md` for pinned
-versions and build notes. Build outputs go to `/tmp/opencode`. ML-DSA account
+versions and build notes. Probe build outputs go to the git-ignored
+`<repo>/local/` directory. ML-DSA account
 keys are supported by `lego` 5.10.x / `step-ca` and are useful for
 cross-checking CA behavior, but are not needed by Minnow itself.
