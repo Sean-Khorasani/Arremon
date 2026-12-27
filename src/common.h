@@ -199,6 +199,18 @@ typedef struct {
     int early_hint_line;      /* own-scope early_hint line (0 if none) */
     char redirect_url[MF_PATH_LEN];  /* HTTP->HTTPS redirect target (optional) */
     int redirect_line;
+    /* Config-language extras (site level; no nested locations). */
+    int return_code;                 /* 0 = disabled; else status code */
+    char return_arg[MF_PATH_LEN];    /* redirect target or body text */
+    int return_line;
+    char alias_prefix[4][MF_PATH_LEN];
+    char alias_path[4][MF_PATH_LEN];
+    unsigned alias_count;            /* alias <url-prefix> <dir> */
+    char try_files[8][MF_PATH_LEN];  /* try_files <uri>... <uri|"=NNN"> */
+    unsigned try_files_count;
+    char rewrite_from[4][MF_PATH_LEN];
+    char rewrite_to[4][MF_PATH_LEN];
+    unsigned rewrite_count;
     char health_path[MF_PATH_LEN];   /* built-in /healthz-style endpoint */
     char acme_challenge_dir[MF_PATH_LEN]; /* ACME http-01 challenge webroot */
     char acme_challenge_token[8][128];
