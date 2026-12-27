@@ -72,6 +72,19 @@ directory.
   Addresses are validated, canonicalized and range-checked at config load
 - `deny_path <prefix>` — block a decoded path prefix with `403`; repeatable,
   up to 8 (plain string-prefix match, so `/admin` also blocks `/administrator`)
+- `alias </url-prefix> <directory>` — serve static URLs starting with the
+  prefix from `<directory>` instead of `root` (repeatable, up to 4, first
+  match wins)
+- `try_files <uri> ... <uri>|=NNN` — when a static file is missing, try the
+  listed URIs (relative to `root`); intermediate candidates are used only if
+  they exist, and the last value is either a URI fallback or a `=NNN` status
+- `rewrite </prefix> </replacement>` — replace a decoded path prefix before
+  routing (repeatable, up to 4, first match wins, applied once per request)
+- `return <status> [url|text]` — answer every request directly (`200..599`);
+  for 3xx the value is the `Location` (`$uri` and `$request_uri` are
+  expanded), otherwise it is the response body
+- `expires <duration>|off` — convenience form for static `cache_max_age`
+  using `s`, `m`, `h`, `d` or `w` suffixes (for example `1h`, `30d`)
 
 ### Static files, caching and limits
 
