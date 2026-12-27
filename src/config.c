@@ -125,6 +125,8 @@ static void site_defaults(Site *site) {
     site->log_format = MF_LOG_FORMAT_COMMON;
     strcpy(site->api_key_header, "X-API-Key");
     site->signing_max_skew = 300;
+    site->proxy_cache_ttl = 0;
+    site->proxy_cache_max = 256u * 1024u;
 }
 
 void config_defaults(Config *cfg) {
@@ -145,6 +147,8 @@ void config_defaults(Config *cfg) {
     cfg->health_interval = 5;
     cfg->health_failures = 8;
     cfg->health_cooldown = 10;
+    cfg->proxy_tls_verify = 1;
+    cfg->proxy_tls_ca[0] = 0;
     site_defaults(&cfg->sites[0]);
     cfg->site_count = 1;
     cfg->site_implicit = 1;
@@ -684,7 +688,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
-            "health_check_cooldown",
+            "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -723,6 +727,16 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (parse_uint(words[1], 3600, &cfg->health_cooldown) ||
             !cfg->health_cooldown) BAD_VALUE();
+    } else if (!strcmp(words[0], "proxy_tls_verify")) {
+        unsigned v;
+        REQUIRE(2);
+        if (parse_uint(words[1], 1, &v)) BAD_VALUE();
+        cfg->proxy_tls_verify = (int)v;
+    } else if (!strcmp(words[0], "proxy_tls_ca")) {
+        REQUIRE(2);
+        if (!words[1][0] ||
+            copy_string(cfg->proxy_tls_ca, sizeof(cfg->proxy_tls_ca), words[1]))
+            BAD_VALUE();
     } else if (!strcmp(words[0], "admin_token")) {
         REQUIRE(2);
         if (strlen(words[1]) >= sizeof(cfg->admin_token)) BAD_VALUE();
@@ -1096,6 +1110,15 @@ static int apply_directive(Parser *ps, char **words, int n) {
                         sizeof(site->rewrite_to[0]), words[2]))
             return parser_fail_at(ps, ps->line_no, "rewrite value is too long");
         site->rewrite_count++;
+    } else if (!strcmp(words[0], "proxy_cache")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2) return parser_fail_at(ps, ps->line_no,
+                                          "proxy_cache expects <ttl-seconds> (0 disables)");
+        if (parse_uint(words[1], 86400, &site->proxy_cache_ttl)) BAD_VALUE();
+    } else if (!strcmp(words[0], "proxy_cache_max")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2 || parse_size(words[1], &site->proxy_cache_max) ||
+            site->proxy_cache_max < 1024) BAD_VALUE();
     } else if (!strcmp(words[0], "acme_challenge")) {
         if (!site) site = &cfg->sites[0];
         if (n != 3) return parser_fail_at(ps, ps->line_no, "acme_challenge expects <token> <keyauth>");
@@ -1653,10 +1676,19 @@ static int apply_directive(Parser *ps, char **words, int n) {
                !strcmp(words[0], "ws")) {
         Route *route = NULL;
         Address parsed;
+        char addr_text[MF_PATH_LEN];
+        int is_https = 0;
         int kind = words[0][0] == 'f' ? 1 : (words[0][0] == 'w' ? 2 : 0);
         REQUIRE(kind == 1 ? 4 : 3);
         if (!site) site = &cfg->sites[0];
-        if (words[1][0] != '/' || address_parse(words[2], &parsed)) BAD_VALUE();
+        if (!strncmp(words[2], "https://", 8)) {
+            if (kind != 0) BAD_VALUE(); /* TLS scheme only valid for proxy */
+            is_https = 1;
+            snprintf(addr_text, sizeof(addr_text), "%s", words[2] + 8);
+        } else {
+            snprintf(addr_text, sizeof(addr_text), "%s", words[2]);
+        }
+        if (words[1][0] != '/' || address_parse(addr_text, &parsed)) BAD_VALUE();
         if (kind == 0) {
             /* A repeated proxy prefix adds another upstream to the same
              * route pool (round-robin, up to 4 extra targets). */
@@ -1668,6 +1700,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
                     break;
                 }
             if (route) {
+                if (route->upstream_tls != is_https)
+                    FAIL("conflicting upstream scheme for proxy prefix");
                 if (route->pool_count >= 4)
                     FAIL("too many upstreams for proxy prefix (max 5)");
                 if (pool_address_from(&parsed,
@@ -1688,6 +1722,10 @@ static int apply_directive(Parser *ps, char **words, int n) {
                                 : (kind == 2 ? ROUTE_WS : ROUTE_PROXY);
         if (copy_string(route->prefix, sizeof(route->prefix), words[1])) BAD_VALUE();
         route->address = parsed;
+        route->upstream_tls = is_https;
+        if (is_https && parsed.is_hostname)
+            snprintf(route->upstream_sni, sizeof(route->upstream_sni), "%s",
+                     parsed.host);
         if (route->address.is_hostname) {
             Address resolved;
             if (resolver_warm(route->address.host, route->address.port,
@@ -2344,6 +2382,12 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
             resolve_relative(cfg->log_file, sizeof(cfg->log_file),
                              resolve_path)) {
             snprintf(error, error_len, "log_file path is too long");
+            return -1;
+        }
+        if (cfg->proxy_tls_ca[0] &&
+            resolve_relative(cfg->proxy_tls_ca, sizeof(cfg->proxy_tls_ca),
+                             resolve_path)) {
+            snprintf(error, error_len, "proxy_tls_ca path is too long");
             return -1;
         }
         if (cfg->chroot_dir[0] &&
