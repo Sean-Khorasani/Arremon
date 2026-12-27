@@ -6,6 +6,8 @@
  * an accurate Content-Length; large/SSE responses stream straight through.
  */
 #include "backend.h"
+#include <pthread.h>
+#include <poll.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -36,6 +38,145 @@ typedef struct {
     Address addr;
     uint64_t last_ms;
 } ProxyPoolEntry;
+
+static uint64_t proxy_now_ms(void);
+/* Backend health tracking: consecutive failures mark an upstream as down
+ * for a cooldown window so we fail fast instead of hammering a dead backend. */
+#define PROXY_HEALTH_MAX 64
+#define PROXY_HEALTH_FAIL_THRESHOLD 8
+#define PROXY_HEALTH_COOLDOWN_MS 10000ull
+typedef struct { Address addr; int failures; uint64_t down_until; int used; } ProxyHealth;
+static ProxyHealth proxy_health[PROXY_HEALTH_MAX];
+
+static ProxyHealth *proxy_health_of(const Address *a) {
+    unsigned i;
+    for (i = 0; i < PROXY_HEALTH_MAX; i++)
+        if (proxy_health[i].used && address_equal(&proxy_health[i].addr, a))
+            return &proxy_health[i];
+    for (i = 0; i < PROXY_HEALTH_MAX; i++)
+        if (!proxy_health[i].used) {
+            proxy_health[i].used = 1;
+            proxy_health[i].addr = *a;
+            proxy_health[i].failures = 0;
+            proxy_health[i].down_until = 0;
+            return &proxy_health[i];
+        }
+    return NULL;
+}
+
+static int proxy_health_is_down(const Address *a) {
+    ProxyHealth *h = proxy_health_of(a);
+    if (!h) return 0;
+    if (h->down_until && proxy_now_ms() < h->down_until) return 1;
+    if (h->down_until && proxy_now_ms() >= h->down_until) {
+        h->down_until = 0;
+        h->failures = 0;
+    }
+    return 0;
+}
+
+static void proxy_health_fail(const Address *a) {
+    ProxyHealth *h = proxy_health_of(a);
+    if (!h) return;
+    if (++h->failures >= PROXY_HEALTH_FAIL_THRESHOLD) {
+        h->down_until = proxy_now_ms() + PROXY_HEALTH_COOLDOWN_MS;
+        h->failures = 0;
+    }
+}
+
+static void proxy_health_ok(const Address *a) {
+    ProxyHealth *h = proxy_health_of(a);
+    if (h) { h->failures = 0; h->down_until = 0; }
+}
+
+#define PROXY_PROBE_INTERVAL_MS 5000
+#define PROXY_PROBE_TIMEOUT_MS  1000
+
+static int probe_connect(const Address *a, int timeout_ms) {
+    int fd, rc;
+    struct pollfd pfd;
+    struct sockaddr_storage storage;
+    socklen_t addrlen;
+    memset(&storage, 0, sizeof(storage));
+    if (a->is_unix) {
+        /* unix socket: address_parse() bounds a->path at config time */
+        struct sockaddr_un *un = (struct sockaddr_un *)&storage;
+        size_t pl = strlen(a->path);
+        if (pl + 1 > sizeof(un->sun_path)) pl = sizeof(un->sun_path) - 1;
+        un->sun_family = AF_UNIX;
+        memcpy(un->sun_path, a->path, pl);
+        un->sun_path[pl] = 0;
+        addrlen = sizeof(*un);
+    } else if (a->ipv6) {
+        struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&storage;
+        a6->sin6_family = AF_INET6;
+        memcpy(a6->sin6_addr.s6_addr, a->v6, 16);
+        a6->sin6_port = htons(a->port);
+        addrlen = sizeof(*a6);
+    } else {
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+        a4->sin_family = AF_INET;
+        memcpy(&a4->sin_addr.s_addr, a->v4, 4);
+        a4->sin_port = htons(a->port);
+        addrlen = sizeof(*a4);
+    }
+    fd = socket(a->is_unix ? AF_UNIX : (a->ipv6 ? AF_INET6 : AF_INET),
+                SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&storage, addrlen) != 0 &&
+        errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    rc = poll(&pfd, 1, timeout_ms);
+    if (rc <= 0) { close(fd); return -1; }
+    {
+        int err = 0;
+        socklen_t elen = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    close(fd);
+    return 0;
+}
+
+static void *proxy_probe_thread(void *arg);
+static pthread_once_t probe_once = PTHREAD_ONCE_INIT;
+static void proxy_probe_run(void) {
+    pthread_t tid;
+    pthread_create(&tid, NULL, proxy_probe_thread, NULL);
+    pthread_detach(tid);
+}
+
+static void *proxy_probe_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        unsigned i;
+        /* sleep in small chunks to allow process exit */
+        for (int w = 0; w < PROXY_PROBE_INTERVAL_MS / 100; w++) {
+            usleep(100000);
+        }
+        for (i = 0; i < PROXY_HEALTH_MAX; i++) {
+            if (!proxy_health[i].used) continue;
+            if (probe_connect(&proxy_health[i].addr, PROXY_PROBE_TIMEOUT_MS) == 0) {
+                proxy_health[i].failures = 0;
+                proxy_health[i].down_until = 0;
+            } else {
+                proxy_health_fail(&proxy_health[i].addr);
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Start the probe thread lazily on first backend creation. */
+static void proxy_probe_start_once(void) {
+    pthread_once(&probe_once, proxy_probe_run);
+}
 
 static ProxyPoolEntry proxy_pool[PROXY_POOL_MAX];
 static unsigned proxy_pool_count;
@@ -229,6 +370,7 @@ static void finish(Proxy *p, int status) {
         return;
     }
     p->status = 0;
+    proxy_health_ok(&p->address);
     if (p->streaming) return; /* head and body were sent straight to client */
     /* Re-frame for the client: accurate Content-Length (the body is fully
      * buffered) plus the connection policy the client requested, then the
@@ -336,6 +478,7 @@ static void parse_headers(Proxy *p) {
         HttpRequest probe;
         HttpHeaderIter iter;
         Slice name, value;
+        int cl_seen = 0, te_chunked = 0, bad_framing = 0;
         memset(&probe, 0, sizeof(probe));
         probe.header_len = (size_t)end;
         p->content_length = 0;
@@ -354,20 +497,40 @@ static void parse_headers(Proxy *p) {
             } else if (slice_ieq(name, "content-length")) {
                 uint64_t n = 0;
                 size_t i;
+                int malformed = 0;
+                cl_seen++;
                 for (i = 0; i < value.n; i++) {
-                    if (value.p[i] < '0' || value.p[i] > '9') { n = 0; break; }
+                    if (value.p[i] < '0' || value.p[i] > '9') { malformed = 1; break; }
+                    if (n > (UINT64_MAX - 9) / 10) { malformed = 1; break; }
                     n = n * 10 + (uint64_t)(value.p[i] - '0');
                 }
-                p->content_length = n;
-                p->body_mode = 0;
+                if (malformed || cl_seen > 1) bad_framing = 1;
+                else {
+                    p->content_length = n;
+                    p->body_mode = 0;
+                }
             } else if (slice_ieq(name, "transfer-encoding") &&
                        slice_ieq(value, "chunked")) {
+                te_chunked = 1;
                 p->body_mode = 1;
             } else if (slice_ieq(name, "content-type") &&
                        value.n >= 17 &&
                        !strncasecmp(value.p, "text/event-stream", 17)) {
                 p->streaming = 1; /* LLM token stream: pass it through live */
+            } else if (slice_ieq(name, "content-type") &&
+                       value.n >= 10 &&
+                       (!strncasecmp(value.p, "application/grpc", 16) ||
+                        !strncasecmp(value.p, "application/grpc-web", 20))) {
+                p->streaming = 1; /* gRPC/gRPC-Web: stream, don't buffer */
             }
+        }
+        /* Malformed, duplicated or conflicting Content-Length / TE framing
+         * from the backend is a protocol violation: fail with 502 instead
+         * of silently serving a truncated/empty body (or accepting a
+         * request-smuggling framing). */
+        if (bad_framing || (cl_seen && te_chunked)) {
+            finish(p, 502);
+            return;
         }
     }
     if (!p->streaming && p->body_mode == 0 &&
@@ -673,11 +836,16 @@ Backend *backend_create_proxy(const Route *route,
     p->status = 502;
     p->client_keep_alive = request->keep_alive;
     p->address = route->address;
+    proxy_probe_start_once();
+    if (proxy_health_is_down(&p->address)) {
+        free(p);
+        return NULL;
+    }
 
     /* Request line + filtered headers + body (with chunked framing when
      * trailers must be forwarded to the upstream HTTP/1.1 backend). */
     int fwd_trailers = (request->trailers.n > 0 && request->trailers.p != NULL);
-    int saw_cl = 0;
+    int saw_cl = 0, saw_tp = 0;
     proxy_upstream_host(&route->address, upstream_host, sizeof(upstream_host));
     buffer_printf(&p->send, "%.*s %.*s HTTP/1.1\r\n",
                   (int)request->method.n, request->method.p,
@@ -697,6 +865,7 @@ Backend *backend_create_proxy(const Route *route,
         if (slice_ieq(name, "x-forwarded-host") ||
             slice_ieq(name, "x-real-ip") ||
             slice_ieq(name, "x-forwarded-for-server")) continue;
+        if (slice_ieq(name, "traceparent")) saw_tp = 1;
         if (fwd_trailers && (slice_ieq(name, "content-length") ||
                              slice_ieq(name, "trailer"))) continue;
         if (slice_ieq(name, "content-length")) saw_cl = 1;
@@ -748,6 +917,15 @@ Backend *backend_create_proxy(const Route *route,
     }
     if (!fwd_trailers && !saw_cl && (request->body_len || request->chunked))
         buffer_printf(&p->send, "Content-Length: %zu\r\n", request->body_len);
+    if (!saw_tp) {
+        char tp[128];
+        /* Generate a W3C traceparent (trace-id 16 bytes, span-id 8 bytes). */
+        snprintf(tp, sizeof(tp),
+                 "traceparent: 00-%016llx%016llx-%016llx-01\r\n",
+                 (unsigned long long)proxy_now_ms(), (unsigned long long)(proxy_now_ms() ^ 0x9e3779b97f4a7c15ULL),
+                 (unsigned long long)(proxy_now_ms() * 31 + 7));
+        buffer_puts(&p->send, tp);
+    }
     buffer_puts(&p->send, "Connection: keep-alive\r\n\r\n");
     if (fwd_trailers) {
         if (request->body_len) {
@@ -773,6 +951,7 @@ Backend *backend_create_proxy(const Route *route,
     } else {
         p->fd = connect_backend(&route->address);
         if (p->fd < 0) {
+            proxy_health_fail(&route->address);
             proxy_destroy(p);
             return NULL;
         }
@@ -785,7 +964,7 @@ static int proxy_try_retry(Proxy *p) {
     p->retried = 1;
     if (p->fd >= 0) close(p->fd);
     p->fd = connect_backend(&p->address);
-    if (p->fd < 0) { p->fd = -1; return -1; }
+    if (p->fd < 0) { proxy_health_fail(&p->address); p->fd = -1; return -1; }
     p->connected = 0;
     p->headers_done = 0;
     p->parsed = 0;
