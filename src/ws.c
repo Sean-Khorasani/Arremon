@@ -174,7 +174,7 @@ WsTunnel *ws_create(const Route *route, const HttpRequest *request,
     WsTunnel *ws;
     HttpHeaderIter iter;
     Slice name, value, key = {0}, version = {0}, upgrade = {0},
-                    connection = {0};
+                    connection = {0}, protocol = {0};
     unsigned char key_bytes[32], digest[20];
     char accept[40];
     char combined[256];
@@ -190,6 +190,7 @@ WsTunnel *ws_create(const Route *route, const HttpRequest *request,
         else if (slice_ieq(name, "sec-websocket-version")) version = value;
         else if (slice_ieq(name, "upgrade")) upgrade = value;
         else if (slice_ieq(name, "connection")) connection = value;
+        else if (slice_ieq(name, "sec-websocket-protocol")) protocol = value;
     }
     if (!contains_token(upgrade, "websocket") ||
         !contains_token(connection, "upgrade")) {
@@ -243,8 +244,17 @@ WsTunnel *ws_create(const Route *route, const HttpRequest *request,
                   "HTTP/1.1 101 Switching Protocols\r\n"
                   "Upgrade: websocket\r\n"
                   "Connection: Upgrade\r\n"
-                  "Sec-WebSocket-Accept: %s\r\n\r\n",
+                  "Sec-WebSocket-Accept: %s\r\n",
                   accept);
+    /* Never echo Sec-WebSocket-Extensions: this proxy does not implement any
+     * extension (no permessage-deflate framing), so agreeing to one would
+     * desynchronize frame parsing between client and backend. Offering
+     * extensions is optional for the server per RFC 6455 §4.2.2. */
+    if (protocol.n) {
+        buffer_printf(&ws->head, "Sec-WebSocket-Protocol: %.*s\r\n",
+                      (int)protocol.n, protocol.p);
+    }
+    buffer_puts(&ws->head, "\r\n");
     buffer_printf(&ws->preamble, "MFWS/1 %.*s %s\n",
                   (int)request->target.n, request->target.p,
                   client_addr ? client_addr : "-");
@@ -408,10 +418,28 @@ static int flush_b2c(WsTunnel *ws) {
 static int read_backend(WsTunnel *ws) {
     char tmp[16384];
     while (!ws->finished) {
-        ssize_t n = read(ws->bfd, tmp, sizeof(tmp));
+        size_t want = sizeof(tmp);
+        ssize_t n;
+        /* Bound the backend->client backlog: a slow WebSocket client must
+         * not let one readable event grow b2c without bound. Read at most
+         * the room left so no bytes are lost (the rest stays in the kernel
+         * receive buffer until b2c drains and wants-read is re-armed). */
+        if (ws->b2c.len) {
+            size_t room = WS_MAX_PENDING - ws->b2c.len;
+            if (!room) break;
+            if (want > room) want = room;
+        }
+        n = read(ws->bfd, tmp, want);
         if (n > 0) {
-            if (ws->b2c.len) buffer_append(&ws->b2c, tmp, (size_t)n);
-            else if (write_to_client(ws, tmp, (size_t)n)) ws->finished = 1;
+            if (ws->b2c.len) {
+                if (buffer_append(&ws->b2c, tmp, (size_t)n)) {
+                    ws->finished = 1;
+                    break;
+                }
+            } else if (write_to_client(ws, tmp, (size_t)n)) {
+                ws->finished = 1;
+                break;
+            }
             continue;
         }
         if (n == 0) {
