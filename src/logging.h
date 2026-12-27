@@ -38,6 +38,8 @@ void mf_log_init(MfLogLevel level, MfLogFormat format, int to_stderr);
 /* Set (or clear with ""/NULL) the process log file path, opening it with
  * O_APPEND. Returns 0 on success, -1 with errno set on failure. */
 int mf_log_set_file(const char *path);
+/* Configure size-based log rotation (0 disables). */
+void mf_log_set_rotate(size_t size, unsigned count);
 
 /* Enable the bounded asynchronous logger after fork. Worker processes call
  * this once; log writes are then enqueued and drained by a detached thread
