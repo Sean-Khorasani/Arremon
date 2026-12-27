@@ -41,6 +41,8 @@ directory.
 | `health_check_interval S` | `5` | Seconds between TCP health probes for proxy upstreams (`0` disables active probing) |
 | `health_check_failures N` | `8` | Consecutive connect failures before an upstream is marked down (`1..100`) |
 | `health_check_cooldown S` | `10` | Seconds a failed upstream stays marked down (`1..3600`) |
+| `proxy_tls_verify 0|1` | `1` | Verify peer certificates and hostnames for `https://` proxy upstreams |
+| `proxy_tls_ca path` | system store | PEM CA bundle used for upstream TLS verification |
 
 ## Server block
 
@@ -174,9 +176,16 @@ and the local Pebble-based ACME/PKI simulation.
 
 ### Upstreams and routes
 
-- `proxy <prefix> <address>` — repeat with the same prefix to add more
-  upstreams to a round-robin pool (up to 5 targets); unhealthy targets are
-  skipped using the global `health_check_*` settings
+- `proxy <prefix> <address|https://address>` — repeat with the same prefix
+  to add more upstreams to a round-robin pool (up to 5 targets); unhealthy
+  targets are skipped using the global `health_check_*` settings. Prefix the
+  address with `https://` to use TLS (verified against the system trust store
+  or `proxy_tls_ca`, controllable with `proxy_tls_verify`)
+- `proxy_cache <seconds>` — cache successful buffered GET proxy responses
+  for this many seconds (`0` disables; default `0`); `cache flush` (admin)
+  purges both the static and proxy caches
+- `proxy_cache_max <size>` — largest proxy response that may be cached
+  (default `256k`; up to 64 entries per worker with LRU eviction)
 - `fastcgi <prefix> <address> <script>`
 - `ws <prefix> <address>`
 - `route_rate_limit <prefix> <limit> <window>` — per-client (client IP),
