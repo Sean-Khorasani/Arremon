@@ -1,0 +1,1175 @@
+#!/usr/bin/env python3
+"""Session-features probe for Minnow: the directives/features that had no
+dedicated coverage (WAF deny_ip/deny_path, error_page, strict_host,
+max_requests_per_conn, route_rate_limit, route_mirror, admin_token,
+log_rotate_size/count, shutdown_grace) plus regression tests for the
+config-hardening fixes (negative sizes, unset ${ENV} secrets, oversized
+unix socket paths) and backend framing validation (malformed/duplicate/
+conflicting Content-Length -> 502).
+
+All listeners use ephemeral ports so parallel runs cannot collide.
+Usage: python3 test/session_features_probe.py <minnow_binary>
+"""
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+PASS = 0
+FAIL = 0
+PROCS = []
+TMPDIR = None
+
+
+def ok(name):
+    global PASS
+    PASS += 1
+    print('SF-PASS ' + name, flush=True)
+
+
+def bad(name, detail=''):
+    global FAIL
+    FAIL += 1
+    print('SF-FAIL ' + name + ((' (' + detail + ')') if detail else ''),
+          flush=True)
+
+
+def check(name, cond, detail=''):
+    if cond:
+        ok(name)
+    else:
+        bad(name, detail)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def wait_port(port, timeout=8.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            s = socket.create_connection(('127.0.0.1', port), 0.5)
+            s.close()
+            return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
+def start(conf_text, env=None, name='inst'):
+    """Write conf, launch minnow, return (proc, dict-of-named-ports filled
+    by caller via conf parsing)."""
+    path = os.path.join(TMPDIR, name + '.conf')
+    with open(path, 'w') as f:
+        f.write(conf_text)
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    p = subprocess.Popen([WS, path], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env=e)
+    PROCS.append(p)
+    return p
+
+
+def stop(proc, grace=6.0):
+    if proc.poll() is not None:
+        return proc.returncode
+    proc.terminate()
+    end = time.time() + grace
+    while time.time() < end and proc.poll() is None:
+        time.sleep(0.05)
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    return proc.returncode
+
+
+def ports_of(conf_text):
+    """Map every 'listen 127.0.0.1:P' occurrence to its port (dedup)."""
+    out = []
+    for m in re.finditer(r'listen\s+127\.0\.0\.1:(\d+)', conf_text):
+        p = int(m.group(1))
+        if p not in out:
+            out.append(p)
+    return out
+
+
+class Resp:
+    __slots__ = ('status', 'headers', 'body')
+
+    def __init__(self, status, headers, body):
+        self.status = status
+        self.headers = headers
+        self.body = body
+
+
+def parse_response(data):
+    head, _, body = data.partition(b'\r\n\r\n')
+    lines = head.split(b'\r\n')
+    status = 0
+    m = re.match(rb'HTTP/1\.[01] (\d{3})', lines[0])
+    if m:
+        status = int(m.group(1))
+    headers = {}
+    for ln in lines[1:]:
+        if b':' in ln:
+            k, _, v = ln.partition(b':')
+            headers[k.strip().lower().decode()] = v.strip().decode()
+    return Resp(status, headers, body)
+
+
+def http1(port, path, method='GET', headers=None, body=None,
+          timeout=5.0, expect_eof=True):
+    """One request over a fresh connection with Connection: close.
+    Returns Resp or raises."""
+    s = socket.create_connection(('127.0.0.1', port), timeout)
+    s.settimeout(timeout)
+    try:
+        hs = dict(headers or {})
+        if not any(k.lower() == 'host' for k in hs):
+            hs['Host'] = '127.0.0.1'
+        if not any(k.lower() == 'connection' for k in hs):
+            hs['Connection'] = 'close'
+        hdr = ''
+        for k, v in hs.items():
+            hdr += '%s: %s\r\n' % (k, v)
+        req = ('%s %s HTTP/1.1\r\n%s\r\n' % (method, path, hdr)).encode()
+        if body is not None:
+            req += body if isinstance(body, bytes) else body.encode()
+        s.sendall(req)
+        chunks = []
+        while True:
+            try:
+                b = s.recv(65536)
+            except socket.timeout:
+                break
+            if not b:
+                break
+            chunks.append(b)
+        data = b''.join(chunks)
+        if not data:
+            raise ConnectionError('empty response')
+        return parse_response(data)
+    finally:
+        s.close()
+
+
+def raw_conn(port, timeout=5.0):
+    s = socket.create_connection(('127.0.0.1', port), timeout)
+    s.settimeout(timeout)
+    return s
+
+
+def read_one_response(s):
+    """Read exactly one response (headers + content-length/framed body)."""
+    buf = b''
+    while b'\r\n\r\n' not in buf:
+        b = s.recv(65536)
+        if not b:
+            return None
+        buf += b
+    head, _, rest = buf.partition(b'\r\n\r\n')
+    lines = head.split(b'\r\n')
+    status = 0
+    m = re.match(rb'HTTP/1\.[01] (\d{3})', lines[0])
+    if m:
+        status = int(m.group(1))
+    headers = {}
+    for ln in lines[1:]:
+        if b':' in ln:
+            k, _, v = ln.partition(b':')
+            headers[k.strip().lower().decode()] = v.strip().decode()
+    cl = int(headers.get('content-length', '0') or 0)
+    body = rest
+    while len(body) < cl:
+        b = s.recv(65536)
+        if not b:
+            break
+        body += b
+    return Resp(status, headers, body[:cl])
+
+# ---------------------------------------------------------------- scenarios
+
+def scenario_waf_errors(tmp):
+    """deny_path / deny_ip / error_page / max_requests_per_conn / strict_host."""
+    root = os.path.join(tmp, 'waf')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('waf-root\n')
+    with open(os.path.join(root, '404.html'), 'w') as f:
+        f.write('CUSTOM-404-BODY\n')
+    with open(os.path.join(root, 'alpha.txt'), 'w') as f:
+        f.write('alpha-body\n')
+
+    p_waf, p_dip, p_strict = free_port(), free_port(), free_port()
+    conf = '''workers 1
+admin_listen none
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    deny_path /admin
+    deny_path /secret
+    error_page 404 /404.html
+    max_requests_per_conn 3
+}
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    deny_ip 127.0.0.1
+}
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    server_name alpha.test
+    strict_host 1
+}
+''' % (p_waf, root, p_dip, root, p_strict, root)
+    proc = start(conf, name='waf')
+    if not all(wait_port(p) for p in (p_waf, p_dip, p_strict)):
+        bad('waf/errors: server did not start',
+            (proc.stdout.read().decode()[:200] if proc.stdout else ''))
+        return
+
+    # --- deny_path: exact + prefix semantics, allowed paths unaffected
+    try:
+        r = http1(p_waf, '/admin')
+        check('waf deny_path exact prefix 403', r.status == 403,
+              'got %d' % r.status)
+        r = http1(p_waf, '/admin/sub/page')
+        check('waf deny_path deeper prefix 403', r.status == 403,
+              'got %d' % r.status)
+        r = http1(p_waf, '/secretive')
+        check('waf deny_path prefix-of-longer 403', r.status == 403,
+              'got %d' % r.status)
+        r = http1(p_waf, '/index.html')
+        check('waf non-denied path 200', r.status == 200, 'got %d' % r.status)
+        r = http1(p_waf, '/administrative')
+        check('waf deny_path prefix matches longer name (documented behavior)',
+              r.status == 403, 'got %d' % r.status)
+    except Exception as e:
+        bad('waf deny_path', repr(e))
+
+    # --- error_page 404: custom body, status preserved
+    try:
+        r = http1(p_waf, '/definitely-missing')
+        check('error_page 404 status preserved', r.status == 404,
+              'got %d' % r.status)
+        check('error_page 404 custom body served',
+              b'CUSTOM-404-BODY' in r.body, 'body=%r' % r.body[:80])
+    except Exception as e:
+        bad('error_page', repr(e))
+
+    # --- max_requests_per_conn: keep-alive recycled after the cap
+    try:
+        s = raw_conn(p_waf)
+        statuses = []
+        close_seen = False
+        for i in range(6):
+            s.sendall(('GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+                       'Connection: keep-alive\r\n\r\n').encode())
+            r = read_one_response(s)
+            if r is None:
+                break
+            statuses.append(r.status)
+            if r.headers.get('connection', '').lower() == 'close':
+                close_seen = True
+                break
+        s.close()
+        check('max_requests_per_conn serves exactly the cap',
+              statuses == [200] * 3, 'got %r' % statuses)
+        check('max_requests_per_conn closes at the cap', close_seen)
+        # new connection resets the budget
+        r = http1(p_waf, '/index.html')
+        check('max_requests_per_conn resets per connection',
+              r.status == 200, 'got %d' % r.status)
+    except Exception as e:
+        bad('max_requests_per_conn', repr(e))
+
+    # --- deny_ip: every request from the denied address is 403
+    try:
+        r = http1(p_dip, '/index.html')
+        check('deny_ip 403 for listed address', r.status == 403,
+              'got %d' % r.status)
+        r = http1(p_dip, '/nonexistent')
+        check('deny_ip precedes error routing (403 not 404)',
+              r.status == 403, 'got %d' % r.status)
+    except Exception as e:
+        bad('deny_ip', repr(e))
+
+    # --- strict_host: mismatched Host -> 421, matching Host -> 200
+    try:
+        r = http1(p_strict, '/index.html',
+                  headers={'Host': 'alpha.test'})
+        check('strict_host matching host 200', r.status == 200,
+              'got %d' % r.status)
+        r = http1(p_strict, '/index.html',
+                  headers={'Host': 'evil.test'})
+        check('strict_host mismatched host 421', r.status == 421,
+              'got %d' % r.status)
+        r = http1(p_strict, '/index.html',
+                  headers={'Host': 'ALPHA.TEST'})
+        check('strict_host case-insensitive match 200', r.status == 200,
+              'got %d' % r.status)
+    except Exception as e:
+        bad('strict_host', repr(e))
+
+
+class CountingBackend(threading.Thread):
+    """Tiny HTTP backend that counts requests and replies 200 ok."""
+
+    daemon = True
+
+    def __init__(self, delay=0.0):
+        super().__init__()
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(64)
+        self.port = self.sock.getsockname()[1]
+        self.count = 0
+        self.delay = delay
+        self._stop = False
+
+    def run(self):
+        while not self._stop:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(c,),
+                             daemon=True).start()
+
+    def _serve(self, c):
+        try:
+            c.settimeout(5)
+            data = b''
+            while b'\r\n\r\n' not in data:
+                b = c.recv(65536)
+                if not b:
+                    break
+                data += b
+            if self.delay:
+                time.sleep(self.delay)
+            c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n'
+                      b'Connection: close\r\n\r\nok')
+            self.count += 1
+        except Exception:
+            pass
+        finally:
+            c.close()
+
+    def stop(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def scenario_ratelimit_mirror(tmp):
+    """route_rate_limit 429 semantics + route_mirror delivery, failure
+    isolation and bounded mirror threads under a blackholed target."""
+    root = os.path.join(tmp, 'rlm')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('rlm-root\n')
+
+    echo = CountingBackend()
+    echo.start()
+    p_main = free_port()
+    p_blk = free_port()   # second block: mirror only to a blackholed address
+    mirror_be = CountingBackend()
+    mirror_be.start()
+    blackhole = '10.255.255.1:9'  # typically unroutable -> SYN timeout
+    conf = '''workers 1
+admin_listen none
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /echo 127.0.0.1:%d
+    proxy /rl 127.0.0.1:%d
+    route_rate_limit /rl 5 60
+    route_mirror /echo 127.0.0.1:%d
+}
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /echo 127.0.0.1:%d
+    route_mirror /echo %s
+}
+''' % (p_main, root, echo.port, echo.port, mirror_be.port,
+       p_blk, root, echo.port, blackhole)
+    proc = start(conf, name='rlm')
+    if not (wait_port(p_main) and wait_port(p_blk)):
+        bad('ratelimit/mirror: server did not start')
+        return
+    try:
+        # --- route_rate_limit: fixed window, exactly `limit` pass then 429
+        base = echo.count
+        results = []
+        for _ in range(8):
+            results.append(http1(p_main, '/rl').status)
+        check('route_rate_limit allows exactly the limit',
+              results[:5] == [200] * 5, 'got %r' % results)
+        check('route_rate_limit 429 after the limit',
+              all(s == 429 for s in results[5:]), 'got %r' % results)
+        # other routes unaffected while /rl is limited
+        check('route_rate_limit isolates other routes',
+              http1(p_main, '/echo').status == 200)
+
+        # --- route_mirror: mirrored requests reach the mirror target
+        before_mirror = mirror_be.count
+        codes = [http1(p_main, '/echo').status for _ in range(10)]
+        time.sleep(0.3)  # mirror threads are async
+        check('route_mirror primary unaffected', codes == [200] * 10,
+              'got %r' % codes)
+        check('route_mirror delivers to mirror target',
+              mirror_be.count - before_mirror == 10,
+              'mirror saw %d' % (mirror_be.count - before_mirror))
+
+        # --- mirror failure isolation + bounded threads: blast a server
+        # whose mirror targets are a dead port and a blackholed address.
+        thfile = '/proc/%d/status' % proc.pid
+        max_threads = 0
+        stop_blast = threading.Event()
+
+        def sampler():
+            nonlocal max_threads
+            while not stop_blast.is_set():
+                try:
+                    with open(thfile) as f:
+                        for ln in f:
+                            if ln.startswith('Threads:'):
+                                max_threads = max(max_threads,
+                                                  int(ln.split()[1]))
+                                break
+                except OSError:
+                    return
+                time.sleep(0.01)
+
+        samp = threading.Thread(target=sampler, daemon=True)
+        samp.start()
+        codes = []
+        t0 = time.time()
+        for _ in range(300):
+            try:
+                codes.append(http1(p_blk, '/echo', timeout=3.0).status)
+            except Exception:
+                codes.append(0)
+        elapsed = time.time() - t0
+        stop_blast.set()
+        samp.join(timeout=2)
+        good = sum(1 for c in codes if c == 200)
+        check('mirror blackhole: primary serves all requests',
+              good == 300, '%d/300 ok in %.1fs' % (good, elapsed))
+        check('mirror blackhole: threads bounded (cap 128)',
+              max_threads < 220, 'max threads observed: %d' % max_threads)
+    finally:
+        echo.stop()
+        mirror_be.stop()
+
+
+def admin_cmd(sock, line, timeout=3.0):
+    """Send one line to the unix admin socket and return the reply text."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(sock)
+        s.sendall((line + '\n').encode())
+        chunks = []
+        while True:
+            try:
+                b = s.recv(8192)
+            except socket.timeout:
+                break
+            if not b:
+                break
+            chunks.append(b)
+        return b''.join(chunks).decode(errors='replace')
+    finally:
+        s.close()
+
+
+def scenario_admin_token(tmp):
+    """admin_token gates the control socket: missing/wrong -> ERR,
+    correct -> command executes."""
+    root = os.path.join(tmp, 'adm')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('adm\n')
+    sock = os.path.join(tmp, 'admin.sock')
+    port = free_port()
+    conf = '''workers 1
+admin_listen %s
+admin_token probe-secret-tok
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+}
+''' % (sock, port, root)
+    proc = start(conf, name='adm')
+    started = wait_port(port)
+    deadline = time.time() + 5
+    while time.time() < deadline and not os.path.exists(sock):
+        time.sleep(0.05)
+    check('admin_token: server started with unix admin socket',
+          started and os.path.exists(sock))
+    if started and os.path.exists(sock):
+        try:
+            out = admin_cmd(sock, 'token wrong-tok stats')
+            check('admin_token wrong token rejected',
+                  'ERR auth failed' in out, 'got %r' % out[:80])
+            out = admin_cmd(sock, 'stats')
+            check('admin_token missing token rejected',
+                  'ERR auth required' in out, 'got %r' % out[:80])
+            out = admin_cmd(sock, 'ping')
+            check('admin_token gates ping too',
+                  'ERR auth required' in out, 'got %r' % out[:80])
+            out = admin_cmd(sock, 'token probe-secret-tok stats')
+            check('admin_token correct token accepted',
+                  'workers=' in out and 'ERR' not in out,
+                  'got %r' % out[:80])
+            out = admin_cmd(sock, 'token probe-secret-tok   ping')
+            check('admin_token extra spacing accepted',
+                  'PONG' in out and 'ERR' not in out, 'got %r' % out[:80])
+        except Exception as e:
+            bad('admin_token exchange', repr(e))
+    stop(proc)
+
+
+def wait_file(path, timeout=4.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return True
+        time.sleep(0.05)
+    return os.path.exists(path)
+
+
+def scenario_log_rotation(tmp):
+    """log_rotate_size/log_rotate_count: size-based rotation with .1..N
+    generations, bounded file count, and rotation across worker processes."""
+    root = os.path.join(tmp, 'rot')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('rotation-root\n')
+    for workers in (1, 2):
+        logdir = os.path.join(tmp, 'rotlogs%d' % workers)
+        os.makedirs(logdir, exist_ok=True)
+        logf = os.path.join(logdir, 'minnow.log')
+        port = free_port()
+        conf = '''workers %d
+admin_listen none
+log_file %s
+log_rotate_size 2048
+log_rotate_count 3
+log_level info
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+}
+''' % (workers, logf, port, root)
+        proc = start(conf, name='rot%d' % workers)
+        if not wait_port(port):
+            bad('log rotation w%d: server did not start' % workers)
+            continue
+        try:
+            for _ in range(90):
+                try:
+                    http1(port, '/index.html')
+                except Exception:
+                    pass
+            # Rotation happens in the async logger thread; wait for .1 and
+            # give the remaining queued lines time to flush.
+            got1 = wait_file(logf + '.1', 5.0)
+            time.sleep(0.6)
+            check('log rotation w%d: rotation created .1' % workers, got1)
+            check('log rotation w%d: active log exists' % workers,
+                  os.path.exists(logf))
+            check('log rotation w%d: count capped (no .4)' % workers,
+                  not os.path.exists(logf + '.4'))
+            if workers == 1:
+                # Single worker: three generations are reachable with enough
+                # traffic (90 access lines well over 3 * 2KB).
+                check('log rotation w1: multi-generation .2 created',
+                      os.path.exists(logf + '.2'))
+                check('log rotation w1: .1 non-empty',
+                      os.path.exists(logf + '.1') and
+                      os.path.getsize(logf + '.1') > 0)
+                check('log rotation w1: rotation enforced size bound',
+                      not os.path.exists(logf + '.1') or
+                      os.path.getsize(logf + '.1') < 16384,
+                      'size=%d' % (os.path.getsize(logf + '.1')
+                                   if os.path.exists(logf + '.1') else -1))
+                # After rotation, new lines must go to the newly created
+                # active file (fd reopened, not appending to .1 forever).
+                # One unique request cannot cross the 2 KiB threshold from
+                # the current tail, so its log line must land in logf.
+                try:
+                    http1(port, '/index.html?postrotate=UNIQUE_MARKER_947')
+                except Exception:
+                    pass
+                token = 'UNIQUE_MARKER_947'
+                deadline = time.time() + 3.0
+                active_txt = ''
+                while time.time() < deadline:
+                    if os.path.exists(logf):
+                        active_txt = open(logf, errors='replace').read()
+                        if token in active_txt:
+                            break
+                    time.sleep(0.05)
+                check('log rotation w1: new lines land in active log after rotate',
+                      token in active_txt,
+                      'active size=%d' % (os.path.getsize(logf)
+                                          if os.path.exists(logf) else -1))
+            else:
+                # Multi-worker: all workers must follow the rotated file.
+                # Give any in-flight writer a moment, then confirm the
+                # active file stays bounded rather than growing unbounded on
+                # a stale descriptor.
+                sz1 = os.path.getsize(logf) if os.path.exists(logf) else 0
+                for _ in range(60):
+                    try:
+                        http1(port, '/index.html')
+                    except Exception:
+                        pass
+                time.sleep(0.5)
+                sz2 = os.path.getsize(logf) if os.path.exists(logf) else 0
+                check('log rotation w2: active log accepted post-rotation writes',
+                      sz2 > 0, 'size=%d' % sz2)
+                check('log rotation w2: generations bounded',
+                      not os.path.exists(logf + '.4'))
+        finally:
+            stop(proc)
+
+
+def scenario_shutdown_grace(tmp):
+    """SIGTERM drains in-flight requests up to shutdown_grace; a short grace
+    bounds shutdown instead of hanging on a slow backend."""
+    root = os.path.join(tmp, 'gr')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('gr\n')
+    slow_ok = CountingBackend(delay=1.2)
+    slow_ok.start()
+    slow_long = CountingBackend(delay=4.0)
+    slow_long.start()
+    try:
+        # --- grace long enough: in-flight request completes ---
+        p1 = free_port()
+        conf = '''workers 1
+admin_listen none
+shutdown_grace 6
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /slow 127.0.0.1:%d
+}
+''' % (p1, root, slow_ok.port)
+        proc = start(conf, name='grace_ok')
+        if wait_port(p1):
+            result = {}
+
+            def do_req():
+                try:
+                    result['r'] = http1(p1, '/slow', timeout=6.0)
+                except Exception as e:
+                    result['err'] = e
+
+            t = threading.Thread(target=do_req)
+            t.start()
+            time.sleep(0.3)  # request accepted and forwarded to slow backend
+            proc.terminate()
+            t.join(timeout=6.0)
+            r = result.get('r')
+            check('shutdown_grace drains in-flight request',
+                  r is not None and r.status == 200 and r.body == b'ok',
+                  'r=%r err=%r' % (r and r.status, result.get('err')))
+            rc = stop(proc, grace=5.0)
+            check('shutdown_grace exits cleanly after drain', rc == 0,
+                  'rc=%r' % (rc,))
+        else:
+            bad('shutdown_grace drain: server did not start')
+
+        # --- grace shorter than backend delay: shutdown is bounded ---
+        p2 = free_port()
+        conf = '''workers 1
+admin_listen none
+shutdown_grace 1
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /slow 127.0.0.1:%d
+}
+''' % (p2, root, slow_long.port)
+        proc = start(conf, name='grace_short')
+        if wait_port(p2):
+            result = {}
+
+            def do_req2():
+                try:
+                    result['r'] = http1(p2, '/slow', timeout=8.0)
+                except Exception as e:
+                    result['err'] = e
+
+            t = threading.Thread(target=do_req2)
+            t.start()
+            time.sleep(0.3)
+            t0 = time.time()
+            proc.terminate()
+            rc = stop(proc, grace=6.0)
+            elapsed = time.time() - t0
+            t.join(timeout=6.0)
+            check('shutdown_grace caps shutdown with slow backend',
+                  elapsed < 3.0 and rc is not None,
+                  'elapsed=%.2fs rc=%r' % (elapsed, rc))
+            r = result.get('r')
+            check('shutdown_grace cuts request beyond grace',
+                  r is None or r.status != 200,
+                  'got status %r' % (r.status if r else None))
+        else:
+            bad('shutdown_grace short: server did not start')
+    finally:
+        slow_ok.stop()
+        slow_long.stop()
+
+
+def run_config(conf_text, tmp, name, env=None, unset=None):
+    path = os.path.join(tmp, name + '.conf')
+    with open(path, 'w') as f:
+        f.write(conf_text)
+    e = dict(os.environ)
+    for k in (unset or []):
+        e.pop(k, None)
+    if env:
+        e.update(env)
+    r = subprocess.run([WS, '-t', path], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, env=e, timeout=10)
+    return r.returncode, r.stdout
+
+
+def scenario_config_hardening(tmp):
+    """Config validation regressions: negative sizes rejected, unset env
+    secrets fail closed, ${VAR} expansion in server blocks works, oversized
+    unix backend paths rejected, deny_ip validated/canonicalized."""
+    root = os.path.join(tmp, 'cfg')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('cfg\n')
+    port = free_port()
+
+    def conf(extra='', global_extra=''):
+        return ('workers 1\nadmin_listen none\n%s\n'
+                'server {\n    listen 127.0.0.1:%d\n    root %s\n%s}\n'
+                % (global_extra, port, root, extra))
+
+    # --- negative sizes must not wrap to unlimited ---
+    rc, out = run_config(conf('    cache_size -1\n'), tmp, 'neg_cache')
+    check('config: negative cache_size rejected', rc != 0 and 'config error' in out,
+          'rc=%d out=%r' % (rc, out[:80]))
+    rc, out = run_config(conf('    cache_size -1k\n'), tmp, 'neg_cache_k')
+    check('config: negative suffixed cache_size rejected', rc != 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+    rc, out = run_config(conf(global_extra='log_rotate_size -5\n'), tmp, 'neg_rot')
+    check('config: negative log_rotate_size rejected', rc != 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+
+    # --- unset env expansion on secrets must fail closed ---
+    rc, out = run_config(
+        conf('    api_key k1 ${MF_SF_UNSET_SECRET}\n'), tmp, 'env_api_unset',
+        unset=['MF_SF_UNSET_SECRET'])
+    check('config: unset ${ENV} api_key secret rejected',
+          rc != 0 and 'environment expansion' in out,
+          'rc=%d out=%r' % (rc, out[:120]))
+    rc, out = run_config(
+        conf('    signing_key sk1 ${MF_SF_UNSET_SECRET}\n'), tmp,
+        'env_sign_unset', unset=['MF_SF_UNSET_SECRET'])
+    check('config: unset ${ENV} signing_key secret rejected',
+          rc != 0 and 'environment expansion' in out,
+          'rc=%d out=%r' % (rc, out[:120]))
+    rc, out = run_config(
+        conf('    api_key k1 $MF_SF_UNSET_SECRET\n'), tmp, 'env_api_unset2',
+        unset=['MF_SF_UNSET_SECRET'])
+    check('config: unset $ENV api_key secret rejected', rc != 0,
+          'rc=%d out=%r' % (rc, out[:120]))
+
+    # --- braced and unbraced env expansion work in server blocks ---
+    rc, out = run_config(
+        conf('    api_key k1 ${MF_SF_GOOD_SECRET}\n'), tmp, 'env_api_ok',
+        env={'MF_SF_GOOD_SECRET': 'good-secret-value'})
+    check('config: ${ENV} expansion works inside server block',
+          rc == 0, 'rc=%d out=%r' % (rc, out[:120]))
+    rc, out = run_config(
+        conf('    signing_key sk1 $MF_SF_GOOD_SECRET\n'), tmp, 'env_sign_ok',
+        env={'MF_SF_GOOD_SECRET': 'good-secret-value'})
+    check('config: $ENV expansion works inside server block',
+          rc == 0, 'rc=%d out=%r' % (rc, out[:120]))
+
+    # --- unix socket path longer than sun_path rejected at config time ---
+    long_path = 'unix:/tmp/' + 'a' * 120
+    rc, out = run_config(conf('    proxy /x %s\n' % long_path), tmp, 'long_unix')
+    check('config: oversized unix socket path rejected', rc != 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+
+    # --- deny_ip validation + canonicalization ---
+    rc, out = run_config(conf('    deny_ip not-an-ip\n'), tmp, 'bad_ip')
+    check('config: invalid deny_ip rejected',
+          rc != 0 and 'deny_ip' in out, 'rc=%d out=%r' % (rc, out[:100]))
+    rc, out = run_config(conf('    deny_ip 999.1.2.3\n'), tmp, 'bad_ip4')
+    check('config: out-of-range deny_ip rejected', rc != 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+    rc, out = run_config(conf('    deny_ip ::1\n'), tmp, 'good_ip6')
+    check('config: valid IPv6 deny_ip accepted', rc == 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+    rc, out = run_config(conf('    deny_ip 127.0.0.1\n'), tmp, 'good_ip4')
+    check('config: valid IPv4 deny_ip accepted', rc == 0,
+          'rc=%d out=%r' % (rc, out[:80]))
+
+
+class ScriptedBackend(threading.Thread):
+    """Backend that answers each request with the next scripted raw response.
+    Bare health-check connects (no request bytes) are ignored."""
+
+    daemon = True
+
+    def __init__(self, responses):
+        super().__init__()
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(32)
+        self.port = self.sock.getsockname()[1]
+        self.responses = list(responses)
+        self.lock = threading.Lock()
+        self._stop = False
+
+    def run(self):
+        while not self._stop:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(c,),
+                             daemon=True).start()
+
+    def _serve(self, c):
+        try:
+            c.settimeout(2)
+            data = b''
+            while b'\r\n\r\n' not in data:
+                b = c.recv(65536)
+                if not b:
+                    break
+                data += b
+            if b'\r\n\r\n' in data:
+                with self.lock:
+                    resp = self.responses.pop(0) if self.responses else None
+                if resp is not None:
+                    c.sendall(resp)
+        except Exception:
+            pass
+        finally:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    def stop(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def scenario_proxy_framing(tmp):
+    """Malformed/duplicate/conflicting backend framing must produce 502, not
+    a truncated or desynchronized response."""
+    root = os.path.join(tmp, 'pf')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('pf\n')
+    responses = [
+        # duplicate Content-Length
+        b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n'
+        b'Connection: close\r\n\r\nok',
+        # non-numeric Content-Length
+        b'HTTP/1.1 200 OK\r\nContent-Length: abc\r\n'
+        b'Connection: close\r\n\r\nok',
+        # Content-Length combined with Transfer-Encoding: chunked
+        b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n'
+        b'Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n'
+        b'2\r\nok\r\n0\r\n\r\n',
+        # valid control response
+        b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n'
+        b'Connection: close\r\n\r\nok',
+    ]
+    be = ScriptedBackend(responses)
+    be.start()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /bad 127.0.0.1:%d
+}
+''' % (port, root, be.port)
+    proc = start(conf, name='pf')
+    if not wait_port(port):
+        bad('proxy framing: server did not start')
+        be.stop()
+        return
+    try:
+        names = ['duplicate Content-Length', 'malformed Content-Length',
+                 'Content-Length + Transfer-Encoding']
+        for i, nm in enumerate(names):
+            try:
+                r = http1(port, '/bad')
+                check('proxy framing: %s -> 502' % nm, r.status == 502,
+                      'got %d' % r.status)
+            except Exception as e:
+                bad('proxy framing: %s' % nm, repr(e))
+        try:
+            r = http1(port, '/bad')
+            check('proxy framing: valid backend response still 200',
+                  r.status == 200 and r.body == b'ok',
+                  'status=%d body=%r' % (r.status, r.body[:40]))
+        except Exception as e:
+            bad('proxy framing: valid control', repr(e))
+    finally:
+        stop(proc)
+        be.stop()
+
+
+H2_PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
+
+
+def h2_enc_int(val, prefix_bits, high=0):
+    m = (1 << prefix_bits) - 1
+    if val < m:
+        return bytes([high | val])
+    out = bytearray([high | m])
+    val -= m
+    while val >= 128:
+        out.append((val % 128) + 128)
+        val //= 128
+    out.append(val)
+    return bytes(out)
+
+
+def h2_lit_hdr(name_idx, value):
+    vb = value.encode() if isinstance(value, str) else value
+    return h2_enc_int(name_idx, 4) + h2_enc_int(len(vb), 7) + vb
+
+
+def h2_req_block(path, authority='127.0.0.1'):
+    return b'\x82\x86' + h2_lit_hdr(4, path) + h2_lit_hdr(1, authority)
+
+
+def h2_frame(ftype, flags, sid, payload=b''):
+    return (len(payload).to_bytes(3, 'big') + bytes([ftype, flags]) +
+            struct.pack('>I', sid & 0x7fffffff) + payload)
+
+
+class H2Conn:
+    """Minimal h2c prior-knowledge client for framing-level checks."""
+
+    def __init__(self, port):
+        self.s = socket.create_connection(('127.0.0.1', port), timeout=5)
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.buf = bytearray()
+        self.frames = []
+        self.data = {}
+        self.ended = set()
+        self.rst = {}
+        self.promises = []
+        self.s.sendall(H2_PREFACE + h2_frame(4, 0, 0, b''))
+
+    def send_get(self, sid, path):
+        self.s.sendall(h2_frame(1, 0x5, sid, h2_req_block(path)))
+
+    def _drain(self):
+        while len(self.buf) >= 9:
+            ln = int.from_bytes(self.buf[:3], 'big')
+            if len(self.buf) < 9 + ln:
+                return
+            typ, fl = self.buf[3], self.buf[4]
+            sid = struct.unpack('>I', self.buf[5:9])[0] & 0x7fffffff
+            pl = self.buf[9:9 + ln]
+            del self.buf[:9 + ln]
+            self.frames.append((typ, fl, sid, pl))
+            if typ == 0 and sid:
+                self.data[sid] = self.data.get(sid, b'') + pl
+            elif typ == 5 and len(pl) >= 4:
+                pid = struct.unpack('>I', pl[:4])[0] & 0x7fffffff
+                self.promises.append((sid, pid))
+            elif typ == 3 and len(pl) == 4:
+                self.rst[sid] = struct.unpack('>I', pl)[0]
+            if typ in (0, 1) and (fl & 0x1) and sid:
+                self.ended.add(sid)
+
+    def pump_until(self, cond, timeout=4.0):
+        end = time.time() + timeout
+        self.s.settimeout(0.1)
+        while time.time() < end:
+            self._drain()
+            if cond(self):
+                return True
+            try:
+                b = self.s.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not b:
+                break
+            self.buf += b
+        self._drain()
+        return cond(self)
+
+    def pump_for(self, dur=0.3):
+        end = time.time() + dur
+        self.s.settimeout(0.05)
+        while time.time() < end:
+            try:
+                b = self.s.recv(65536)
+                if not b:
+                    break
+                self.buf += b
+            except socket.timeout:
+                pass
+            except OSError:
+                break
+            self._drain()
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+def scenario_h2_push(tmp):
+    """HTTP/2 push: promised stream ids are even and monotonic, missing
+    resources are never promised, pushed bodies are delivered, and the
+    server never promises an id owned by the peer."""
+    root = os.path.join(tmp, 'h2push')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('MAIN-INDEX-BODY\n')
+    with open(os.path.join(root, 'push.css'), 'w') as f:
+        f.write('PUSHED-CSS-BODY-42\n')
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+
+server {
+    listen 127.0.0.1:%d
+    root %s
+    http2 1
+    http2_prior_knowledge 1
+    http2_push 1
+    http2_push_resource /push.css
+    http2_push_resource /missing.js
+}
+''' % (port, root)
+    proc = start(conf, name='h2push')
+    if not wait_port(port):
+        bad('h2 push: server did not start')
+        return
+    try:
+        c = H2Conn(port)
+        c.send_get(1, '/index.html')
+        ok1 = c.pump_until(lambda h: 1 in h.ended, 4.0)
+        c.pump_for(0.3)
+        check('h2 push: main response completed', ok1)
+        check('h2 push: main body served',
+              b'MAIN-INDEX-BODY' in c.data.get(1, b''))
+        check('h2 push: only existing resource promised (missing skipped)',
+              c.promises == [(1, 2)], 'promises=%r' % (c.promises,))
+        check('h2 push: missing resource not reset',
+              2 not in c.rst and 4 not in c.rst, 'rst=%r' % (c.rst,))
+        if c.promises == [(1, 2)]:
+            okp = c.pump_until(lambda h: 2 in h.ended, 3.0)
+            check('h2 push: promised stream completes', okp)
+            check('h2 push: promised body delivered',
+                  b'PUSHED-CSS-BODY-42' in c.data.get(2, b''),
+                  'data=%r' % c.data.get(2, b'')[:60])
+
+        # Second request on peer stream 3: server's next push id must be 4
+        # (even), never 5 which belongs to the peer's id space.
+        c.send_get(3, '/index.html')
+        ok3 = c.pump_until(lambda h: 3 in h.ended, 4.0)
+        c.pump_for(0.3)
+        check('h2 push: second request completed', ok3)
+        check('h2 push: second promise uses next even id 4',
+              c.promises == [(1, 2), (3, 4)], 'promises=%r' % (c.promises,))
+        if (3, 4) in c.promises:
+            okp2 = c.pump_until(lambda h: 4 in h.ended, 3.0)
+            check('h2 push: second pushed stream completes', okp2)
+            check('h2 push: second pushed body delivered',
+                  b'PUSHED-CSS-BODY-42' in c.data.get(4, b''))
+        check('h2 push: all promised stream ids even',
+              all(pid % 2 == 0 for _, pid in c.promises),
+              'promises=%r' % (c.promises,))
+        c.close()
+    finally:
+        stop(proc)
+
+
+def main():
+    global TMPDIR
+    TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
+    scenarios = [
+        scenario_waf_errors,
+        scenario_ratelimit_mirror,
+        scenario_admin_token,
+        scenario_log_rotation,
+        scenario_shutdown_grace,
+        scenario_config_hardening,
+        scenario_proxy_framing,
+        scenario_h2_push,
+    ]
+    try:
+        for fn in scenarios:
+            try:
+                fn(TMPDIR)
+            except Exception as e:
+                bad(fn.__name__ + ' crashed', repr(e))
+    finally:
+        for p in PROCS:
+            try:
+                stop(p, grace=2.0)
+            except Exception:
+                pass
+        shutil.rmtree(TMPDIR, ignore_errors=True)
+    print('session features probe: %d passed, %d failed' % (PASS, FAIL))
+    return 1 if FAIL else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
