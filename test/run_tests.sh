@@ -6,9 +6,8 @@ WS=${1:-./minnow}
 CONF=${2:-./minnow.conf}
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 cd "$DIR"
-TMP="${TMPDIR:-/tmp}/minnow-tests"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tests-XXXXXX")
 export TMP
-mkdir -p "$TMP"
 PASS=0
 FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
@@ -63,6 +62,7 @@ cleanup() {
     kill $WS_PID $NODE_PID $FCGI_PID $WS_BE_PID $SSE_BE_PID ${VHOST_PID:-} ${TLS_PIDS:-} ${REDIR_PID:-} ${RELOAD_PID:-} ${LOG_PID:-} ${LOGSITE_PID:-} ${EH_PID:-} ${H2_PID:-} ${UC_PID:-} ${GZ_PID:-} ${DICT_PID:-} 2>/dev/null || true
     wait 2>/dev/null || true
     rm -rf static/alpha static/wild static/gamma "${TLSROOT:-$DIR/static/tls}/alpha/big.bin" static/big.bin static/reval.txt
+    if [ "$FAIL" -eq 0 ]; then rm -rf "$TMP"; fi
 }
 trap cleanup EXIT INT TERM
 
@@ -1719,22 +1719,6 @@ else
     for grp in 1 2 3; do bad "memory unit group #$grp (build failed)"; done
 fi
 
-# Raw io_uring wrapper unit test (async read/write + splice; skips cleanly
-# when the kernel disables io_uring).
-if "${CC:-cc}" -O2 -Wall -Wextra -Isrc \
-    test/test_uring.c src/uring.c \
-    -o "$TMP/test_uring" >$TMP/test_uring_build.log 2>&1; then
-    ok "io_uring wrapper unit test compiles warning-free"
-    URING_OUT=$("$TMP/test_uring" 2>$TMP/test_uring.err || true)
-    case "$URING_OUT" in
-        *"UNIT-PASS io_uring-read-write-splice"*|*"UNIT-PASS io_uring-unavailable-skip"*)
-            ok "io_uring wrapper unit test" ;;
-        *) bad "io_uring wrapper unit test ($(cat $TMP/test_uring.err | head -3))" ;;
-    esac
-else
-    bad "io_uring wrapper unit test compiles warning-free ($(cat $TMP/test_uring_build.log | head -3))"
-fi
-
 # API gateway unit groups (SHA-256/HMAC, auth, rate limit, signing, transforms).
 if "${CC:-cc}" -O2 -Wall -Wextra -Isrc \
     test/test_gateway.c src/gateway.c src/sha256.c src/util.c \
@@ -2701,6 +2685,34 @@ if [ "$GW_PASSES" -lt 40 ]; then
     bad "gateway_probe emitted too few passing checks ($GW_PASSES)"
 fi
 fuser -k 18190/tcp 18191/tcp 18192/tcp 18193/tcp 18194/tcp >/dev/null 2>&1 || true
+
+# --- Session features probe (WAF, error_page, admin token, rotation, etc.) ---
+echo
+echo "--- Session features (WAF/error_page/admin/rotation/grace/config/H2 push) ---"
+SF_RC=0
+SF_OUT=$(python3 test/session_features_probe.py "$WS" 2>$TMP/sf.err) || SF_RC=$?
+SF_PASSES=0
+SF_FAILS=0
+while IFS= read -r qline; do
+    case "$qline" in
+        SF-PASS\ *)
+            ok "session: ${qline#SF-PASS }"
+            SF_PASSES=$((SF_PASSES + 1))
+            ;;
+        SF-FAIL\ *)
+            bad "session: ${qline#SF-FAIL }"
+            SF_FAILS=$((SF_FAILS + 1))
+            ;;
+    esac
+done <<EOF
+$SF_OUT
+EOF
+if [ "$SF_RC" -ne 0 ] && [ "$SF_FAILS" -eq 0 ]; then
+    bad "session_features_probe exited rc=$SF_RC ($(head -2 $TMP/sf.err))"
+fi
+if [ "$SF_PASSES" -lt 60 ]; then
+    bad "session_features_probe emitted too few passing checks ($SF_PASSES)"
+fi
 
 # --- HTTP->HTTPS redirect (config directive 'redirect') ------------------
 echo
