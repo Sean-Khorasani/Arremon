@@ -56,6 +56,8 @@ typedef struct {
     Address address;
     PoolAddress pool[4];      /* additional upstreams for load balancing */
     unsigned pool_count;
+    int upstream_tls;         /* 1 = https:// upstream (TLS client) */
+    char upstream_sni[MF_NAME_LEN]; /* SNI / verification name ("" = none) */
     char script[MF_PATH_LEN]; /* optional fixed FastCGI SCRIPT_FILENAME */
     /* Per-route rate limit (0 = disabled). */
     unsigned rl_limit;
@@ -227,6 +229,8 @@ typedef struct {
     char rewrite_from[4][MF_PATH_LEN];
     char rewrite_to[4][MF_PATH_LEN];
     unsigned rewrite_count;
+    unsigned proxy_cache_ttl;    /* seconds; 0 = proxy response cache off */
+    size_t proxy_cache_max;      /* largest response body cached (bytes) */
     char health_path[MF_PATH_LEN];   /* built-in /healthz-style endpoint */
     char acme_challenge_dir[MF_PATH_LEN]; /* ACME http-01 challenge webroot */
     char acme_challenge_token[8][128];
@@ -315,6 +319,9 @@ typedef struct {
     unsigned health_interval;    /* seconds between TCP probes; 0 = off */
     unsigned health_failures;    /* consecutive connect failures to mark down */
     unsigned health_cooldown;    /* seconds an upstream stays marked down */
+    /* Upstream TLS client policy for https:// proxy routes (global). */
+    int proxy_tls_verify;         /* 1 = verify peer cert/hostname (default) */
+    char proxy_tls_ca[MF_PATH_LEN]; /* optional PEM CA bundle ("" = system) */
     char run_user[MF_NAME_LEN];   /* optional worker uid/name */
     char run_group[MF_NAME_LEN];  /* optional worker gid/name */
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */
