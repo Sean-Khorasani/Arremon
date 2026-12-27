@@ -1,9 +1,9 @@
 # Third-party components
 
-Vendored reference builds used by Minnow's tests and TLS backends.
-The source snapshots are local copies (nested git metadata removed; pinned
-versions recorded below) and are not committed to the repository; this file
-records what is needed to rebuild them.
+Vendored third-party components used by Minnow's tests and TLS backends.
+The source snapshots are included in this repository with nested git metadata
+removed; pinned versions are recorded below. Build outputs (such as the
+Pebble binaries) are generated on demand under `/tmp/opencode`.
 
 | Directory | Project | Pinned | Role |
 |-----------|---------|--------|------|
@@ -15,10 +15,10 @@ records what is needed to rebuild them.
 
 ## Build notes
 
-- **pebble (classical CA):** `cd third-party/pebble && go build -o pebble ./cmd/pebble`
-  (or the prebuilt `third-party/pebble/pebble`). Its config references test
-  certs by relative path, so run it with `third-party/pebble` as the cwd —
-  `test/acme_probe.sh` handles this.
+- **pebble (classical CA):** `cd third-party/pebble && go build -o /tmp/opencode/pebble-classical ./cmd/pebble`.
+  Its config references test certs by relative path, so run it with
+  `third-party/pebble` as the cwd — `test/acme_probe.sh` handles this and
+  builds `/tmp/opencode/pebble-classical` on demand.
 - **pebble (ML-DSA CA):** requires `GOTOOLCHAIN=go1.27.0`; Pebble gates
   `crypto/mldsa` behind a `go1.27` build tag. Built to
   `/tmp/opencode/pebble-mldsa` by the probe script.
