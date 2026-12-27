@@ -129,9 +129,11 @@ directory.
   pair (OpenSSL ≥ 3.5; rejected with a clear error by mbedTLS)
 - `tls_min_version 1.2|1.3` (default `1.2`), `tls_alpn <list>`
   (default `http/1.1`), `tls_tickets 0|1` (default `1`)
-- `tls_ocsp_staple <file>` — path to a DER-encoded `OCSPResponse` file
-  (OpenSSL backend; re-read while running, invalid replacements keep the
-  last valid staple; rejected by mbedTLS)
+- `tls_ocsp_staple <file|auto>` — path to a DER-encoded `OCSPResponse`
+  file, or `auto` to fetch the response from the certificate's AIA OCSP URL
+  at startup and refresh it every 30 minutes in a background thread (OpenSSL
+  backend; fetched responses are verified against the issuer and must report
+  GOOD; failed refreshes keep the last valid staple; rejected by mbedTLS)
 - `tls_crl path` — CRL file enforced with client-certificate verification
 - `tls_client_ca path` — CA bundle used to verify client certificates
 - `tls_verify_client 0|1|optional|required` — client-certificate policy
