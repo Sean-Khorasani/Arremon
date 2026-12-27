@@ -186,18 +186,27 @@ void http_header_iter_init(const HttpRequest *request, const char *data,
 
 int http_header_next(HttpHeaderIter *iter, Slice *name, Slice *value) {
     const char *colon, *line_end;
-    if (iter->p >= iter->end) return 0;
-    line_end = memchr(iter->p, '\n', (size_t)(iter->end - iter->p));
-    if (!line_end) return 0;
-    colon = memchr(iter->p, ':', (size_t)(line_end - iter->p));
-    name->p = iter->p;
-    name->n = (size_t)(colon - iter->p);
-    value->p = colon + 1;
-    value->n = (size_t)(line_end - value->p - 1);
-    while (value->n && (*value->p == ' ' || *value->p == '\t')) { value->p++; value->n--; }
-    while (value->n && (value->p[value->n - 1] == ' ' || value->p[value->n - 1] == '\t')) value->n--;
-    iter->p = line_end + 1;
-    return 1;
+    while (iter->p < iter->end) {
+        line_end = memchr(iter->p, '\n', (size_t)(iter->end - iter->p));
+        if (!line_end) return 0;
+        colon = memchr(iter->p, ':', (size_t)(line_end - iter->p));
+        if (!colon) {
+            /* Malformed line (no colon): skip it rather than deriving
+             * pointers from NULL. Reachable when iterating an untrusted
+             * backend response (proxy.c). */
+            iter->p = line_end + 1;
+            continue;
+        }
+        name->p = iter->p;
+        name->n = (size_t)(colon - iter->p);
+        value->p = colon + 1;
+        value->n = (size_t)(line_end - value->p - 1);
+        while (value->n && (*value->p == ' ' || *value->p == '\t')) { value->p++; value->n--; }
+        while (value->n && (value->p[value->n - 1] == ' ' || value->p[value->n - 1] == '\t')) value->n--;
+        iter->p = line_end + 1;
+        return 1;
+    }
+    return 0;
 }
 
 int http_header_hop(Slice name) {
@@ -402,6 +411,7 @@ int http_parse(HttpRequest *r, const char *data, size_t len,
     ptrdiff_t end;
     const char *line_end, *p, *limit;
     size_t content_length = 0;
+    unsigned header_count = 0;
     int have_host = 0, have_length = 0, have_te = 0, have_cc = 0, pragma_nc = 0, close = 0, keep_alive = 0, have_ae = 0;
     memset(r, 0, sizeof(*r));
     end = mf_header_end(data, len < max_header + 1 ? len : max_header + 1);
@@ -436,6 +446,7 @@ int http_parse(HttpRequest *r, const char *data, size_t len,
         Slice name, value;
         const char *colon;
         size_t i;
+        if (++header_count > 128) return 431;
         line_end = memchr(p, '\n', (size_t)(limit - p));
         if (!line_end || line_end == p || line_end[-1] != '\r') return 400;
         if (*p == ' ' || *p == '\t') return 400;
