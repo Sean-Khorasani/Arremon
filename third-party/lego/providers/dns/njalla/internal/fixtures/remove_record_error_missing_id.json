@@ -1,0 +1,7 @@
+{
+  "jsonrpc": "2.0",
+  "error": {
+    "code": 400,
+    "message": "missing ID"
+  }
+}

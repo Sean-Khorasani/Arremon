@@ -1,0 +1,13 @@
+{
+  "errors": {
+    "validationError": [
+      "Name must end with the domainname"
+    ]
+  },
+  "type": "https://httpstatuses.com/400",
+  "title": "Validation error(s)",
+  "status": 400,
+  "detail": "An error occurred during validation, see errors for details",
+  "instance": null,
+  "extensions": {}
+}

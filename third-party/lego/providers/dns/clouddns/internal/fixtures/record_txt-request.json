@@ -1,0 +1,6 @@
+{
+  "domainId": "d123",
+  "name": "_acme-challenge.example.com",
+  "value": "ADw2sEd82DUgXcQ9hNBZThJs7zVJkR5v9JeSbAb9mZY",
+  "type": "TXT"
+}

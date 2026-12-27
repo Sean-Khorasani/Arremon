@@ -1,0 +1,23 @@
+Name = "Wannafind"
+Description = ''''''
+URL = "https://www.wannafind.dk/"
+Code = "wannafind"
+Since = "v5.0.0"
+
+Example = '''
+WANNAFIND_CLIENT_ID="xxx" \
+WANNAFIND_CLIENT_SECRET="yyy" \
+lego run --dns wannafind -d '*.example.com' -d example.com
+'''
+
+[Configuration]
+  [Configuration.Credentials]
+    WANNAFIND_CLIENT_ID = "Client ID"
+    WANNAFIND_CLIENT_SECRET = "Client secret"
+  [Configuration.Additional]
+    WANNAFIND_POLLING_INTERVAL = "Time between DNS propagation check in seconds (Default: 2)"
+    WANNAFIND_PROPAGATION_TIMEOUT = "Maximum waiting time for DNS propagation in seconds (Default: 60)"
+    WANNAFIND_TTL = "The TTL of the TXT record used for the DNS challenge in seconds (Default: 120)"
+
+[Links]
+  API = "https://api.wannafind.dk/dns/swagger/index.html"

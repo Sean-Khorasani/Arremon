@@ -1,0 +1,6 @@
+{
+  "rrset_ttl": 300,
+  "rrset_values": [
+    "value1"
+  ]
+}
