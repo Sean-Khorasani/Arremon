@@ -1218,6 +1218,85 @@ server {
         stop(proc)
 
 
+def scenario_config_language(tmp):
+    """try_files, alias, rewrite, expires and return directives."""
+    root = os.path.join(tmp, 'lang')
+    os.makedirs(os.path.join(root, 'assets'), exist_ok=True)
+    os.makedirs(os.path.join(root, 'new'), exist_ok=True)
+    with open(os.path.join(root, 'index.html'), 'w') as f:
+        f.write('lang-index\n')
+    with open(os.path.join(root, 'fallback.html'), 'w') as f:
+        f.write('lang-fallback\n')
+    with open(os.path.join(root, 'assets', 'a.txt'), 'w') as f:
+        f.write('lang-asset\n')
+    with open(os.path.join(root, 'new', 'x.txt'), 'w') as f:
+        f.write('lang-new\n')
+    p_lang, p_ret, p_403 = free_port(), free_port(), free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    listen 127.0.0.1:%d
+    root %s
+    expires 1h
+    alias /assets %s/assets
+    try_files /fallback.html =404
+    rewrite /old /new
+}
+server {
+    listen 127.0.0.1:%d
+    root %s
+    return 302 https://example.com$request_uri
+}
+server {
+    listen 127.0.0.1:%d
+    root %s
+    return 403 typed-body
+}
+''' % (p_lang, root, root, p_ret, root, p_403, root)
+    proc = start(conf, name='lang')
+    try:
+        if not all(wait_port(p) for p in (p_lang, p_ret, p_403)):
+            bad('config language: server did not start')
+            return
+        r = http1(p_lang, '/index.html')
+        check('expires sets Cache-Control max-age',
+              r.status == 200 and 'max-age=3600' in r.headers.get('cache-control', ''),
+              'cc=%r' % r.headers.get('cache-control'))
+        r = http1(p_lang, '/missing.txt')
+        check('try_files fallback serves fallback file',
+              r.status == 200 and r.body == b'lang-fallback\n',
+              'status=%s body=%r' % (r.status, r.body[:30]))
+        r = http1(p_lang, '/assets/a.txt')
+        check('alias maps URL prefix to directory',
+              r.status == 200 and r.body == b'lang-asset\n',
+              'status=%s body=%r' % (r.status, r.body[:30]))
+        r = http1(p_lang, '/old/x.txt')
+        check('rewrite replaces path prefix',
+              r.status == 200 and r.body == b'lang-new\n',
+              'status=%s body=%r' % (r.status, r.body[:30]))
+        r = http1(p_ret, '/a/b?q=1')
+        check('return 302 expands $request_uri',
+              r.status == 302 and r.headers.get('location') ==
+              'https://example.com/a/b?q=1',
+              'status=%s loc=%r' % (r.status, r.headers.get('location')))
+        r = http1(p_403, '/x')
+        check('return 403 sends custom body',
+              r.status == 403 and r.body == b'typed-body',
+              'status=%s body=%r' % (r.status, r.body[:30]))
+    finally:
+        stop(proc)
+    # dump-config must accept the new directives too.
+    dump_path = os.path.join(tmp, 'lang-dump.conf')
+    with open(dump_path, 'w') as f:
+        rc = subprocess.run([WS, '-T', os.path.join(TMPDIR, 'lang.conf')],
+                            stdout=f, stderr=subprocess.DEVNULL).returncode
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('dump-config round-trips try_files/alias/rewrite/return',
+          rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1231,6 +1310,7 @@ def main():
         scenario_proxy_framing,
         scenario_h2_push,
         scenario_compat_features,
+        scenario_config_language,
     ]
     try:
         for fn in scenarios:
