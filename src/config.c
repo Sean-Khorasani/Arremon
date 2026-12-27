@@ -8,6 +8,55 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#ifndef _WIN32
+#include <sys/un.h> /* sockaddr_un: bound unix socket paths at config time */
+#endif
+
+/* Expand ${VAR} / $VAR references in a config value using the process
+ * environment. Returns 0 on success; -1 if the result would overflow cap.
+ * Used so secrets can be kept out of the config file (e.g. api_key id
+ * ${API_KEY_ID} ${API_KEY_SECRET}). */
+static int expand_env_vars(const char *src, char *dst, size_t cap) {
+    size_t di = 0;
+    const char *p = src;
+    while (*p) {
+        if (*p == '$') {
+            char name[128];
+            size_t ni = 0;
+            const char *val;
+            int braced = 0;
+            p++;
+            if (*p == '{') { braced = 1; p++; }
+            while (*p && (isalnum((unsigned char)*p) || *p == '_')) {
+                if (ni + 1 < sizeof(name)) name[ni++] = *p;
+                p++;
+            }
+            name[ni] = 0;
+            if (braced) {
+                if (*p != '}') return -1;
+                p++;
+            }
+            if (ni == 0) {
+                if (di >= cap) return -1;
+                dst[di++] = '$';
+                continue;
+            }
+            val = getenv(name);
+            if (!val) val = "";
+            while (*val) {
+                if (di + 1 >= cap) return -1;
+                dst[di++] = *val++;
+            }
+        } else {
+            if (di + 1 >= cap) return -1;
+            dst[di++] = *p++;
+        }
+    }
+    if (di >= cap) return -1;
+    dst[di] = 0;
+    return 0;
+}
 #include <string.h>
 #include <unistd.h>
 
@@ -47,6 +96,7 @@ static void site_defaults(Site *site) {
     site->header_timeout = 15;
     site->backend_timeout = 30;
     site->keepalive_timeout = 75;
+    site->max_requests_per_conn = 0;
     site->send_timeout = 60;
     site->body_timeout = 60;
     site->max_header = 16u * 1024u;
@@ -62,6 +112,9 @@ static void site_defaults(Site *site) {
     site->http2_max_streams = 0;
     site->http2_max_header_list = 0;
     site->http2_prior_knowledge = 0;
+    site->http2_push = 0;
+    site->http2_push_resource_count = 0;
+    site->http2_push_line = 0;
     site->http2_line = 0;
     site->http2_prior_knowledge_line = 0;
     site->http2_max_streams_line = 0;
@@ -81,7 +134,12 @@ void config_defaults(Config *cfg) {
     memset(cfg, 0, offsetof(Config, sites));
     cfg->workers = 1;
     cfg->max_connections = 1024;
+    cfg->shutdown_grace = 10;
     cfg->admin_listen = 1; /* runtime control on by default */
+    cfg->acme_renew_hook[0] = 0;
+    cfg->admin_token[0] = 0;
+    cfg->log_rotate_size = 0;
+    cfg->log_rotate_count = 5;
     site_defaults(&cfg->sites[0]);
     cfg->site_count = 1;
     cfg->site_implicit = 1;
@@ -109,6 +167,10 @@ static int copy_string(char *dst, size_t cap, const char *src) {
 static int parse_size(const char *s, size_t *value) {
     char *end;
     unsigned long long n;
+    /* Reject anything that is not a non-negative decimal literal: without
+     * this, strtoull() wraps "-1" to ULLONG_MAX (errno stays 0) and a
+     * negative size would silently become an "unlimited" limit. */
+    if (*s < '0' || *s > '9') return -1;
     errno = 0;
     n = strtoull(s, &end, 10);
     if (errno || end == s || n > SIZE_MAX) return -1;
@@ -164,6 +226,11 @@ int address_parse(const char *text, Address *address) {
         /* Unix-domain backend socket: "unix:/path/to.sock". */
         size_t len = strlen(text + 5);
         if (!len || len >= sizeof(address->path)) return -1;
+#ifdef AF_UNIX
+        /* Bound at config time so every consumer can copy into
+         * sockaddr_un.sun_path without overflow or silent truncation. */
+        if (len + 1 > sizeof(((struct sockaddr_un *)0)->sun_path)) return -1;
+#endif
         memcpy(address->path, text + 5, len + 1);
         address->is_unix = 1;
         return 0;
@@ -569,16 +636,48 @@ static int apply_directive(Parser *ps, char **words, int n) {
 #define BAD_VALUE() FAIL("invalid value")
 #define NEED_BLOCK() do { if (!site) FAIL("directive not valid outside a server block"); } while (0)
 
+    /* Process-wide directives are only meaningful at global scope. Accepting
+     * them inside a server block would silently mutate global state while
+     * looking like a per-site setting, so reject them explicitly. */
+    if (site) {
+        static const char *const global_only[] = {
+            "workers", "max_connections", "shutdown_grace", "admin_listen",
+            "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
+            "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
+        };
+        int gi;
+        for (gi = 0; global_only[gi]; gi++)
+            if (!strcmp(words[0], global_only[gi]))
+                return parser_fail_at(ps, ps->line_no,
+                                      "%s is global-only (outside server blocks)",
+                                      words[0]);
+    }
+
     if (!strcmp(words[0], "workers")) {
         REQUIRE(2);
-        if (parse_uint(words[1], 256, &cfg->workers) || !cfg->workers) BAD_VALUE();
+        if (parse_uint(words[1], 256, &cfg->workers)) BAD_VALUE(); /* 0 = auto */
     } else if (!strcmp(words[0], "max_connections")) {
         REQUIRE(2);
         if (parse_uint(words[1], 1048576, &cfg->max_connections) || !cfg->max_connections)
             BAD_VALUE();
+    } else if (!strcmp(words[0], "shutdown_grace")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 3600, &cfg->shutdown_grace)) BAD_VALUE();
+    } else if (!strcmp(words[0], "log_rotate_size")) {
+        REQUIRE(2);
+        if (parse_size(words[1], &cfg->log_rotate_size)) BAD_VALUE();
+    } else if (!strcmp(words[0], "log_rotate_count")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 100, &cfg->log_rotate_count)) BAD_VALUE();
+    } else if (!strcmp(words[0], "admin_token")) {
+        REQUIRE(2);
+        if (strlen(words[1]) >= sizeof(cfg->admin_token)) BAD_VALUE();
+        snprintf(cfg->admin_token, sizeof(cfg->admin_token), "%s", words[1]);
+    } else if (!strcmp(words[0], "acme_renew_hook")) {
+        REQUIRE(2);
+        if (copy_string(cfg->acme_renew_hook, sizeof(cfg->acme_renew_hook), words[1])) BAD_VALUE();
     } else if (!strcmp(words[0], "admin_listen")) {
         /* Global scope: runtime control socket path, or "none". */
-        if (site) NEED_BLOCK();
         REQUIRE(2);
         if (!strcmp(words[1], "none")) {
             cfg->admin_listen = 0;
@@ -833,6 +932,22 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (copy_string(site->redirect_url, sizeof(site->redirect_url), words[1]))
             return parser_fail_at(ps, ps->line_no, "redirect URL is too long");
         site->redirect_line = ps->line_no;
+    } else if (!strcmp(words[0], "acme_challenge")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 3) return parser_fail_at(ps, ps->line_no, "acme_challenge expects <token> <keyauth>");
+        if (site->acme_challenge_count >= 8) return parser_fail_at(ps, ps->line_no, "too many acme_challenge");
+        snprintf(site->acme_challenge_token[site->acme_challenge_count], 128, "%s", words[1]);
+        snprintf(site->acme_challenge_keyauth[site->acme_challenge_count], 256, "%s", words[2]);
+        site->acme_challenge_count++;
+    } else if (!strcmp(words[0], "acme_challenge_dir")) {
+        if (!site) site = &cfg->sites[0];
+        REQUIRE(2);
+        if (copy_string(site->acme_challenge_dir, sizeof(site->acme_challenge_dir),
+                        words[1])) BAD_VALUE();
+    } else if (!strcmp(words[0], "max_requests_per_conn")) {
+        if (!site) site = &cfg->sites[0];
+        REQUIRE(2);
+        if (parse_uint(words[1], 1000000, &site->max_requests_per_conn)) BAD_VALUE();
     } else if (!strcmp(words[0], "health_path") ||
                !strcmp(words[0], "metrics_path")) {
         int is_health = words[0][0] == 'h';
@@ -938,6 +1053,25 @@ static int apply_directive(Parser *ps, char **words, int n) {
             return parser_fail_at(ps, ps->line_no,
                                   "http2_prior_knowledge expects 1 or 0");
         }
+    } else if (!strcmp(words[0], "http2_push")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2)
+            return parser_fail_at(ps, ps->line_no, "http2_push expects 1 or 0");
+        site->http2_push_line = ps->line_no;
+        if (!strcmp(words[1], "1")) site->http2_push = 1;
+        else if (!strcmp(words[1], "0")) site->http2_push = 0;
+        else return parser_fail_at(ps, ps->line_no, "http2_push expects 1 or 0");
+    } else if (!strcmp(words[0], "http2_push_resource")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2)
+            return parser_fail_at(ps, ps->line_no, "http2_push_resource expects <path>");
+        if (site->http2_push_resource_count >= 8)
+            return parser_fail_at(ps, ps->line_no, "too many http2_push_resource");
+        if (words[1][0] != '/')
+            return parser_fail_at(ps, ps->line_no, "http2_push_resource must start with /");
+        snprintf(site->http2_push_resource[site->http2_push_resource_count],
+                 MF_PATH_LEN, "%s", words[1]);
+        site->http2_push_resource_count++;
     } else if (!strcmp(words[0], "server_name")) {
         NEED_BLOCK();
         REQUIRE(2);
@@ -975,6 +1109,81 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (!site) site = &cfg->sites[0];
         if (!words[1][0] || strchr(words[1], '/') || strchr(words[1], '\\') ||
             copy_string(site->index, sizeof(site->index), words[1])) BAD_VALUE();
+    } else if (!strcmp(words[0], "deny_ip")) {
+        unsigned char bin[16];
+        char *dst;
+        if (!site) site = &cfg->sites[0];
+        if (n != 2) return parser_fail_at(ps, ps->line_no, "deny_ip expects <ip>");
+        if (site->deny_ip_count >= 8) return parser_fail_at(ps, ps->line_no, "too many deny_ip");
+        dst = site->deny_ips[site->deny_ip_count];
+        /* Validate and canonicalize the address so deny_ip catches typos at
+         * startup instead of silently never matching, and so equivalent
+         * IPv6 spellings compare equal to the peer address string. */
+        if (inet_pton(AF_INET, words[1], bin) == 1) {
+            if (!inet_ntop(AF_INET, bin, dst, 48))
+                return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
+        } else if (inet_pton(AF_INET6, words[1], bin) == 1) {
+            if (!inet_ntop(AF_INET6, bin, dst, 48))
+                return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
+        } else {
+            return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
+        }
+        site->deny_ip_count++;
+    } else if (!strcmp(words[0], "deny_path")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2) return parser_fail_at(ps, ps->line_no, "deny_path expects <prefix>");
+        if (site->deny_path_count >= 8) return parser_fail_at(ps, ps->line_no, "too many deny_path");
+        snprintf(site->deny_paths[site->deny_path_count++], MF_NAME_LEN, "%s", words[1]);
+    } else if (!strcmp(words[0], "route_mirror")) {
+        unsigned i, found = 0;
+        Address a;
+        if (!site) site = &cfg->sites[0];
+        if (n != 3) return parser_fail_at(ps, ps->line_no, "route_mirror expects <prefix> <address>");
+        if (address_parse(words[2], &a) != 0) return parser_fail_at(ps, ps->line_no, "bad mirror address");
+        for (i = 0; i < site->route_count; i++) {
+            if (!strcmp(site->routes[i].prefix, words[1])) {
+                site->routes[i].mirror = a;
+                site->routes[i].has_mirror = 1;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return parser_fail_at(ps, ps->line_no, "route_mirror: no such route prefix");
+    } else if (!strcmp(words[0], "route_rate_limit")) {
+        unsigned i, found = 0;
+        if (!site) site = &cfg->sites[0];
+        if (n != 4) return parser_fail_at(ps, ps->line_no, "route_rate_limit expects <prefix> <limit> <window>");
+        for (i = 0; i < site->route_count; i++) {
+            if (!strcmp(site->routes[i].prefix, words[1])) {
+                unsigned lim, win;
+                if (parse_uint(words[2], 1000000, &lim) || !lim) return parser_fail_at(ps, ps->line_no, "bad limit");
+                if (parse_uint(words[3], 86400, &win) || !win) return parser_fail_at(ps, ps->line_no, "bad window");
+                site->routes[i].rl_limit = lim;
+                site->routes[i].rl_window = win;
+                site->routes[i].rl_enabled = 1;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return parser_fail_at(ps, ps->line_no, "route_rate_limit: no such route prefix");
+    } else if (!strcmp(words[0], "error_page")) {
+        MfErrorPage *ep;
+        int st;
+        char *end;
+        if (!site) site = &cfg->sites[0];
+        if (n != 3) return parser_fail_at(ps, ps->line_no,
+                                          "error_page expects <status> <path>");
+        errno = 0;
+        st = (int)strtol(words[1], &end, 10);
+        if (errno || *end || st < 400 || st > 599)
+            return parser_fail_at(ps, ps->line_no, "error_page status must be 4xx/5xx");
+        if (site->error_page_count >= 8)
+            return parser_fail_at(ps, ps->line_no, "too many error_page entries");
+        if (words[2][0] != '/')
+            return parser_fail_at(ps, ps->line_no, "error_page path must start with /");
+        ep = &site->error_pages[site->error_page_count++];
+        ep->status = st;
+        snprintf(ep->path, sizeof(ep->path), "%s", words[2]);
     } else if (!strcmp(words[0], "use_as_dictionary")) {
         DictRule *d;
         size_t k, ul, ml, il;
@@ -1114,7 +1323,15 @@ static int apply_directive(Parser *ps, char **words, int n) {
         k = &site->api_keys[site->api_key_count];
         memset(k, 0, sizeof(*k));
         snprintf(k->id, sizeof(k->id), "%s", words[1]);
-        snprintf(k->secret, sizeof(k->secret), "%s", words[2]);
+        if (expand_env_vars(words[2], k->secret, sizeof(k->secret)) != 0)
+            return parser_fail_at(ps, ps->line_no, "api_key secret too long");
+        /* expand_env_vars() maps unset variables to "", so re-validate the
+         * expanded secret: an empty secret would let any client present the
+         * matching key id with a blank secret (auth fail-open). */
+        if (!gw_secret_valid(k->secret))
+            return parser_fail_at(ps, ps->line_no,
+                                  "api_key secret invalid or empty after "
+                                  "environment expansion");
         k->line = ps->line_no;
         site->api_key_count++;
     } else if (!strcmp(words[0], "api_key_header")) {
@@ -1166,7 +1383,14 @@ static int apply_directive(Parser *ps, char **words, int n) {
         k = &site->signing_keys[site->signing_key_count];
         memset(k, 0, sizeof(*k));
         snprintf(k->id, sizeof(k->id), "%s", words[1]);
-        snprintf(k->secret, sizeof(k->secret), "%s", words[2]);
+        if (expand_env_vars(words[2], k->secret, sizeof(k->secret)) != 0)
+            return parser_fail_at(ps, ps->line_no, "signing_key secret too long");
+        /* Re-validate after ${ENV} expansion (see api_key above): unset
+         * variables expand to "" and would weaken signing validation. */
+        if (!gw_secret_valid(k->secret))
+            return parser_fail_at(ps, ps->line_no,
+                                  "signing_key secret invalid or empty after "
+                                  "environment expansion");
         k->line = ps->line_no;
         site->signing_key_count++;
     } else if (!strcmp(words[0], "signing_max_skew")) {
@@ -1598,6 +1822,26 @@ static int validate(Parser *ps) {
 
 /* ---------- config loading ---------- */
 
+/* Find the first block delimiter ('{' if want_open, else '}') on a line,
+ * skipping braces that belong to a ${VAR} environment reference (expanded
+ * later by expand_env_vars() in api_key/signing_key values). */
+static char *find_block_delim(char *line, int want_open) {
+    char *p = line;
+    while (*p) {
+        if (*p == '$' && p[1] == '{') {
+            char *e = strchr(p + 2, '}');
+            if (e) {
+                p = e + 1;
+                continue;
+            }
+        }
+        if ((want_open && *p == '{') || (!want_open && *p == '}'))
+            return p;
+        p++;
+    }
+    return NULL;
+}
+
 int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
     FILE *file;
     char line[4096];
@@ -1640,8 +1884,8 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
         /* Brace handling: "server {" opens a block, "}" closes it. Only
          * one nesting level is supported (blocks cannot nest). */
         {
-            char *brace = strchr(line, '{');
-            char *close = strchr(line, '}');
+            char *brace = find_block_delim(line, 1);
+            char *close = find_block_delim(line, 0);
             if (brace && (!close || brace < close)) {
                 char *p = brace;
                 *p = 0;
@@ -1833,6 +2077,12 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
             Site *site = &cfg->sites[i];
             if (resolve_relative(site->root, sizeof(site->root), resolve_path)) {
                 snprintf(error, error_len, "document root path is too long");
+                return -1;
+            }
+            if (site->acme_challenge_dir[0] &&
+                resolve_relative(site->acme_challenge_dir,
+                                 sizeof(site->acme_challenge_dir), resolve_path)) {
+                snprintf(error, error_len, "acme_challenge_dir path is too long");
                 return -1;
             }
             {
