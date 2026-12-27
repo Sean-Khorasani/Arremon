@@ -10,6 +10,7 @@ conflicting Content-Length -> 502).
 All listeners use ephemeral ports so parallel runs cannot collide.
 Usage: python3 test/session_features_probe.py <minnow_binary>
 """
+import http.server
 import os
 import re
 import shutil
@@ -1297,6 +1298,70 @@ server {
           rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
 
 
+def scenario_upstream_pool(tmp):
+    """Repeated proxy prefix forms a round-robin upstream pool; the
+    health_check_* globals round-trip through dump-config."""
+    import urllib.request
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = ('pool-' + self.server.tag).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    servers = []
+    for tag in ('a', 'b'):
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        srv.tag = tag
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+    pa, pb = servers[0].server_port, servers[1].server_port
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+health_check_interval 0
+health_check_failures 3
+health_check_cooldown 2
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy /api 127.0.0.1:%d
+}
+''' % (port, tmp, pa, pb)
+    proc = start(conf, name='pool')
+    try:
+        if not wait_port(port):
+            bad('upstream pool: server did not start')
+            return
+        seen = []
+        for _ in range(4):
+            r = http1(port, '/api/x')
+            seen.append(r.body.decode(errors='replace'))
+        check('proxy pool round-robins across upstreams',
+              seen.count('pool-a') == 2 and seen.count('pool-b') == 2,
+              'seen=%r' % (seen,))
+    finally:
+        stop(proc)
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+    dump_path = os.path.join(tmp, 'pool-dump.conf')
+    with open(dump_path, 'w') as f:
+        rc = subprocess.run([WS, '-T', os.path.join(TMPDIR, 'pool.conf')],
+                            stdout=f, stderr=subprocess.DEVNULL).returncode
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('dump-config round-trips proxy pool and health_check globals',
+          rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1311,6 +1376,7 @@ def main():
         scenario_h2_push,
         scenario_compat_features,
         scenario_config_language,
+        scenario_upstream_pool,
     ]
     try:
         for fn in scenarios:
