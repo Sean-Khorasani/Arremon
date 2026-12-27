@@ -36,10 +36,26 @@ typedef struct {
 
 typedef enum { ROUTE_PROXY, ROUTE_FASTCGI, ROUTE_WS } RouteType;
 
+/* Compact secondary upstream of a proxy route pool (the primary target is
+ * Route.address; pool[] holds additional targets for round-robin). */
+typedef struct {
+    unsigned char v4[4];
+    unsigned char v6[16];
+    uint16_t port;
+    unsigned char ipv6;
+    unsigned char is_hostname;
+    unsigned char is_unix;
+    unsigned char _pad;
+    char host[MF_NAME_LEN];
+    char path[112];
+} PoolAddress;
+
 typedef struct {
     RouteType type;
     char prefix[MF_NAME_LEN];
     Address address;
+    PoolAddress pool[4];      /* additional upstreams for load balancing */
+    unsigned pool_count;
     char script[MF_PATH_LEN]; /* optional fixed FastCGI SCRIPT_FILENAME */
     /* Per-route rate limit (0 = disabled). */
     unsigned rl_limit;
@@ -295,6 +311,10 @@ typedef struct {
     char admin_token[128];        /* optional admin socket auth token */
     size_t log_rotate_size;       /* 0 = disabled */
     unsigned log_rotate_count;   /* number of rotated backups */
+    /* Upstream health probing (global; shared by every proxy backend). */
+    unsigned health_interval;    /* seconds between TCP probes; 0 = off */
+    unsigned health_failures;    /* consecutive connect failures to mark down */
+    unsigned health_cooldown;    /* seconds an upstream stays marked down */
     char run_user[MF_NAME_LEN];   /* optional worker uid/name */
     char run_group[MF_NAME_LEN];  /* optional worker gid/name */
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */
@@ -313,6 +333,8 @@ void mf_notify(const char *state);
 Route *config_route(const Site *site, const char *path);
 int address_parse(const char *text, Address *address);
 int address_equal(const Address *a, const Address *b);
+int pool_address_from(const Address *src, PoolAddress *dst);
+void pool_address_to(const PoolAddress *src, Address *dst);
 
 /* Zero-downtime config reload (server.c). Re-parses the config file and
  * swaps the global Config. Site count and the listener set must be
