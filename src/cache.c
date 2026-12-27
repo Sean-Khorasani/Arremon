@@ -263,18 +263,30 @@ static int entry_refresh(Cache *cache, CacheEntry *entry) {
             unsigned char *data = realloc(entry->data, next.size ? next.size : 1);
             size_t done = 0;
             int read_ok = 1;
-            if (!data) return 1; /* keep old buffer; header already updated */
-            entry->data = data;
-            while (done < next.size) {
-                ssize_t n = pread((int)entry->file, data + done,
-                                  next.size - done, (off_t)done);
-                if (n > 0) done += (size_t)n;
-                else if (n < 0 && errno == EINTR) continue;
-                else { read_ok = 0; break; }
-            }
-            if (!read_ok) {
+            if (!data) {
+                /* OOM: demote the entry to streaming mode. stat/header
+                 * already describe the new file; the serve path falls back
+                 * to reading entry->file when data == NULL (same as the
+                 * over-limit branch above), and cache->bytes accounting
+                 * stays correct: the entry was debited old_data_bytes and
+                 * now holds zero in-memory bytes. Keeping the old (smaller)
+                 * buffer here would desynchronize stat.size from data and
+                 * cause an OOB read on serve. */
                 free(entry->data);
                 entry->data = NULL;
+            } else {
+                entry->data = data;
+                while (done < next.size) {
+                    ssize_t n = pread((int)entry->file, data + done,
+                                      next.size - done, (off_t)done);
+                    if (n > 0) done += (size_t)n;
+                    else if (n < 0 && errno == EINTR) continue;
+                    else { read_ok = 0; break; }
+                }
+                if (!read_ok) {
+                    free(entry->data);
+                    entry->data = NULL;
+                }
             }
         }
     }
@@ -406,6 +418,34 @@ size_t cache_preload(Cache *cache, const Site *site) {
     }
     cache_preload_dir(&pl, "", 0);
     return pl.loaded;
+}
+
+void cache_flush(Cache *cache) {
+    unsigned i;
+    if (!cache) return;
+    cache->head = cache->tail = NULL;
+    for (i = 0; i < cache->capacity; i++) {
+        CacheEntry *e = &cache->entries[i];
+        if (e->refs > 0) { e->orphan = 1; e->prev = e->next = NULL; continue; }
+        mf_close_file(e->file);
+        e->file = MF_FILE_INVALID;
+        free(e->path); e->path = NULL;
+        free(e->data); e->data = NULL;
+        free(e->gz_data); e->gz_data = NULL;
+        free(e->header); e->header = NULL;
+        e->header_len = 0;
+        e->gz_len = 0;
+        e->gz_valid = 0;
+        e->checked_at = 0;
+        if (cache->free_count < cache->capacity)
+            cache->free_stack[cache->free_count++] = i;
+    }
+    if (cache->buckets) {
+        for (i = 0; i <= cache->bucket_mask; i++) cache->buckets[i] = NULL;
+    }
+    cache->used = 0;
+    cache->bytes = 0;
+    cache->now = 0;
 }
 
 void cache_destroy(Cache *cache) {
