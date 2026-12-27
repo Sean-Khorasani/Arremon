@@ -46,6 +46,10 @@
   for the admin CLI.
 - Configuration language: `try_files`, `alias`, `rewrite`, `return` and
   `expires` directives with dump-config round-trip and probe coverage.
+- Proxy upstream pools: repeated `proxy` lines with the same prefix form a
+  round-robin pool (up to 5 targets); `health_check_interval`,
+  `health_check_failures` and `health_check_cooldown` make upstream health
+  probing configurable.
 - Docs: `README.md`, `docs/CONFIG.md`, `docs/ACME.md`, `docs/TESTING.md`,
   `CHANGELOG.md`.
 
