@@ -36,6 +36,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2272,3 +2273,99 @@ int mf_quic_tls_handshake(MfQuicTls *qt) { (void)qt; return -1; }
 int mf_quic_tls_done(const MfQuicTls *qt) { (void)qt; return 0; }
 const char *mf_quic_tls_alpn(const MfQuicTls *qt) { (void)qt; return NULL; }
 #endif
+
+/* ---------- Client-side TLS (upstream proxy connections) ---------- */
+struct MfTlsClient {
+    SSL_CTX *ctx;
+    SSL *ssl;
+    int fd;
+    int want_read;
+    int want_write;
+    int handshake_done;
+};
+
+void mf_tls_client_free(MfTlsClient *c) {
+    if (!c) return;
+    if (c->ssl) SSL_free(c->ssl);
+    if (c->ctx) SSL_CTX_free(c->ctx);
+    free(c);
+}
+
+MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
+                               const char *ca_file, char *err, size_t err_len) {
+    MfTlsClient *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->fd = fd;
+    c->ctx = SSL_CTX_new(TLS_client_method());
+    if (!c->ctx) goto fail;
+    SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
+    if (verify) {
+        SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+        if (ca_file && ca_file[0]) {
+            if (SSL_CTX_load_verify_locations(c->ctx, ca_file, NULL) != 1)
+                goto fail;
+        } else {
+            SSL_CTX_set_default_verify_paths(c->ctx);
+        }
+    } else {
+        SSL_CTX_set_verify(c->ctx, SSL_VERIFY_NONE, NULL);
+    }
+    c->ssl = SSL_new(c->ctx);
+    if (!c->ssl) goto fail;
+    if (host && host[0]) {
+        SSL_set_tlsext_host_name(c->ssl, host);
+        if (verify) SSL_set1_host(c->ssl, host);
+    }
+    SSL_set_fd(c->ssl, fd);
+    return c;
+fail:
+    if (err && err_len) snprintf(err, err_len, "tls client setup failed");
+    mf_tls_client_free(c);
+    return NULL;
+}
+
+int mf_tls_client_handshake(MfTlsClient *c) {
+    int r, e;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    r = SSL_connect(c->ssl);
+    if (r == 1) { c->handshake_done = 1; return 0; }
+    e = SSL_get_error(c->ssl, r);
+    if (e == SSL_ERROR_WANT_READ) { c->want_read = 1; return 1; }
+    if (e == SSL_ERROR_WANT_WRITE) { c->want_write = 1; return 1; }
+    return -1;
+}
+
+int mf_tls_client_want_read(const MfTlsClient *c) {
+    return c ? c->want_read : 0;
+}
+
+int mf_tls_client_want_write(const MfTlsClient *c) {
+    return c ? c->want_write : 0;
+}
+
+ssize_t mf_tls_client_write(MfTlsClient *c, const void *data, size_t len) {
+    int r, e;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    r = SSL_write(c->ssl, data, (int)(len > (size_t)INT_MAX ? INT_MAX : len));
+    if (r > 0) return r;
+    e = SSL_get_error(c->ssl, r);
+    if (e == SSL_ERROR_WANT_READ) { c->want_read = 1; return 0; }
+    if (e == SSL_ERROR_WANT_WRITE) { c->want_write = 1; return 0; }
+    return -1;
+}
+
+ssize_t mf_tls_client_read(MfTlsClient *c, void *buf, size_t len) {
+    int r, e;
+    if (!c) return -1;
+    c->want_read = c->want_write = 0;
+    r = SSL_read(c->ssl, buf, (int)(len > (size_t)INT_MAX ? INT_MAX : len));
+    if (r > 0) return r;
+    e = SSL_get_error(c->ssl, r);
+    if (e == SSL_ERROR_WANT_READ) { c->want_read = 1; return 0; }
+    if (e == SSL_ERROR_WANT_WRITE) { c->want_write = 1; return 0; }
+    if (e == SSL_ERROR_ZERO_RETURN) return -2;
+    if (e == SSL_ERROR_SYSCALL && r == 0) return -2;
+    return -1;
+}
