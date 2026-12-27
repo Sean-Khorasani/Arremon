@@ -39,6 +39,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/un.h>
 #include <pwd.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
@@ -82,6 +84,7 @@ static char admin_socket_path[MF_PATH_LEN];
 static pid_t server_main_pid; /* original pre-fork PID (removes bound socket) */
 static volatile sig_atomic_t stopping;
 static unsigned active_conns;
+static uint64_t cache_gen_seen = 0;
 static int g_drop_user_set, g_drop_group_set;
 static unsigned long g_drop_uid, g_drop_gid;
 static char g_drop_user_name[MF_NAME_LEN];
@@ -193,6 +196,8 @@ struct Conn {
     int watch_out;          /* client fd has EPOLLOUT interest (state 1)? */
     int closing;
     int fake;               /* stack Conn used by HTTP/3 static bridge */
+    uint32_t req_count;     /* HTTP/1 requests served on this connection
+                             * (max_requests_per_conn recycling) */
     char req_id[17];        /* unique request ID, empty until assigned */
     uint64_t req_start_us;  /* monotonic start of request for log latency */
     Buffer early;           /* interim 1xx responses to flush before final */
@@ -759,9 +764,62 @@ static int gateway_apply_request(Conn *c, const char *raw, size_t raw_len) {
 static void send_error(Conn *c, int status) {
     const char *text = status_text(status);
     int is_head = slice_ieq(c->req.method, "HEAD");
-    const char *body = is_head ? "" : text;
     Buffer *out = &c->out;
     conn_out_reset(c);
+    if (c && c->site && !is_head) {
+        unsigned i;
+        for (i = 0; i < c->site->error_page_count; i++) {
+            if (c->site->error_pages[i].status == status) {
+                char fs[MF_PATH_LEN * 2];
+                size_t root_len = strlen(c->site->root);
+                size_t plen = strlen(c->site->error_pages[i].path);
+                FILE *f;
+                if (root_len + plen + 1 <= sizeof(fs)) {
+                    memcpy(fs, c->site->root, root_len);
+                    memcpy(fs + root_len, c->site->error_pages[i].path, plen + 1);
+                    f = fopen(fs, "rb");
+                    if (f) {
+                        char *buf = malloc(65536);
+                        size_t n = 0;
+                        if (buf) n = fread(buf, 1, 65536, f);
+                        fclose(f);
+                        {
+                            const char *date = http_date_now();
+                            const char *reqid = c->req_id[0] ? c->req_id : "-";
+                            char alt[64] = "";
+                            if (c->site && c->site->quic_listen_count)
+                                snprintf(alt, sizeof(alt), "Alt-Svc: h3=\":%u\"; ma=86400\r\n",
+                                         (unsigned)c->site->quic_listen[0].port);
+                            buffer_printf(out, "HTTP/1.1 %d %s\r\n"
+                                               "Date: %s\r\n"
+                                               "Content-Type: text/html; charset=utf-8\r\n"
+                                               "Content-Length: %zu\r\n"
+                                               "%s"
+                                               "X-Request-Id: %s\r\n"
+                                               "Connection: %s\r\n\r\n",
+                                          status, text, date, n, alt, reqid,
+                                          c->req.keep_alive ? "keep-alive" : "close");
+                            if (n && buf) buffer_append(out, buf, n);
+                        }
+                        free(buf);
+                        /* Must transition to the response state like the
+                         * default branch below: leaving state at 0 made the
+                         * loop keep waiting for request bytes and the custom
+                         * error page was never flushed to the client. */
+                        c->state = 2;
+                        c->ctl_status = status;
+                        c->ctl_bytes = n;
+                        dl_clear(c);
+                        gateway_filter_response(c);
+                        conn_update(c);
+                        return;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    const char *body = is_head ? "" : text;
     /* X-Request-Id for tracing: echo client-supplied ID or our generated one. */
     const char *reqid = c->req_id[0] ? c->req_id : "-";
     {
@@ -1425,8 +1483,35 @@ static int try_gzip_sidecar(Conn *c, const char *fs, CacheEntry **out_se,
 }
 
 static int h2_serve_static_fast(Conn *c, CacheEntry *entry, int is_head);
+static void h2_push_configured(Conn *c, CacheEntry *entry);
+static void mirror_request(const Route *route, const char *data, size_t len);
 
 static int serve_static(Conn *c) {
+    if (!c || !c->site) return 1;
+    /* ACME http-01 challenge: serve registered key authorizations. */
+    if (c->path[0]) {
+        const char *prefix = "/.well-known/acme-challenge/";
+        if (!strncmp(c->path, prefix, strlen(prefix))) {
+            const char *token = c->path + strlen(prefix);
+            unsigned i;
+            for (i = 0; i < c->site->acme_challenge_count; i++) {
+                if (!strcmp(c->site->acme_challenge_token[i], token)) {
+                    const char *ka = c->site->acme_challenge_keyauth[i];
+                    size_t klen = strlen(ka);
+                    int is_head = slice_ieq(c->req.method, "HEAD");
+                    Buffer *out = &c->out;
+                    conn_out_reset(c);
+                    buffer_printf(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
+                                  klen, c->req.keep_alive ? "keep-alive" : "close",
+                                  is_head ? "" : ka);
+                    ((Site *)c->site)->acme_challenge_used[i] = 1;
+                    c->ctl_status = 200;
+                    conn_update(c);
+                    return 1;
+                }
+            }
+        }
+    }
     CacheEntry *entry = NULL;        /* identity representation entry */
     CacheEntry *sidecar = NULL;      /* selected sidecar CacheEntry (owned ref) */
     const unsigned char *rep_data = NULL;
@@ -1457,7 +1542,15 @@ static int serve_static(Conn *c) {
     }
     is_head = slice_ieq(c->req.method, "HEAD");
 
-    root_len = strlen(site->root);
+    {
+        const char *acme_prefix = "/.well-known/acme-challenge/";
+        if (site->acme_challenge_dir[0] && c->path[0] &&
+            !strncmp(c->path, acme_prefix, strlen(acme_prefix))) {
+            root_len = strlen(site->acme_challenge_dir);
+        } else {
+            root_len = strlen(site->root);
+        }
+    }
     {
         size_t path_len = strlen(c->path);
         size_t idx_len = site->index[0] ? strlen(site->index) : 0;
@@ -1466,8 +1559,25 @@ static int serve_static(Conn *c) {
             conn_update(c);
             return 1;
         }
-        memcpy(fs, site->root, root_len);
-        memcpy(fs + root_len, c->path, path_len + 1);
+        {
+            const char *root = site->root;
+            const char *acme_prefix = "/.well-known/acme-challenge/";
+            size_t acme_prefix_len = strlen(acme_prefix);
+            int acme = (site->acme_challenge_dir[0] && c->path[0] &&
+                        !strncmp(c->path, acme_prefix, acme_prefix_len));
+            if (acme) root = site->acme_challenge_dir;
+            memcpy(fs, root, root_len);
+            if (acme) {
+                const char *rest = c->path + acme_prefix_len;
+                size_t rest_len = strlen(rest);
+                if (root_len + rest_len + 1 < sizeof(fs)) {
+                    memcpy(fs + root_len, "/", 1);
+                    memcpy(fs + root_len + 1, rest, rest_len + 1);
+                } else { send_error(c, 404); conn_update(c); return 1; }
+            } else {
+                memcpy(fs + root_len, c->path, path_len + 1);
+            }
+        }
         /* Fast path for directory URLs ending in '/': append the index file
          * before the cache lookup instead of opening the directory (403)
          * and falling back on every request. */
@@ -1818,7 +1928,11 @@ static int serve_static(Conn *c) {
     /* Full 200 response (identity, dynamic gzip or precompressed sidecar). */
     if (!content_encoding && c->is_h2) {
         int hr = h2_serve_static_fast(c, entry, is_head);
-        if (hr == 1) return 1;
+        if (hr == 1) {
+            if (c->is_h2 && c->site && c->site->http2_push)
+                h2_push_configured(c, entry);
+            return 1;
+        }
         if (hr < 0) {
             cache_release(c->cache, entry);
             send_error(c, 500);
@@ -2301,15 +2415,186 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
     if (!c->fake) conn_update(c);
 }
 
+typedef struct { const Route *route; unsigned count; uint64_t window_start; } RouteBucket;
+static RouteBucket route_buckets[256];
+static unsigned route_bucket_count = 0;
+static RouteBucket *route_bucket_of(const Route *r) {
+    unsigned i;
+    for (i = 0; i < route_bucket_count; i++)
+        if (route_buckets[i].route == r) return &route_buckets[i];
+    if (route_bucket_count < 256) {
+        route_buckets[route_bucket_count].route = r;
+        route_buckets[route_bucket_count].count = 0;
+        route_buckets[route_bucket_count].window_start = now_ms();
+        return &route_buckets[route_bucket_count++];
+    }
+    return NULL;
+}
+static int route_rate_allowed(const Site *site, const Route *r) {
+    uint64_t now;
+    if (!r || !r->rl_enabled) return 1;
+    if (mf_ctl && site) {
+        unsigned ri = 0, found = 0;
+        if (site) for (ri = 0; ri < site->route_count; ri++) if (&site->routes[ri] == r) { found = 1; break; }
+        if (found) {
+            int site_idx = (int)(site - cfg.sites);
+            if (site_idx < 0 || site_idx >= (int)cfg.site_count) site_idx = 0;
+            now = now_ms();
+            uint64_t ws = __atomic_load_n(&mf_ctl->sites[site_idx].route_rl_window[ri], __ATOMIC_RELAXED);
+            unsigned cnt = __atomic_load_n(&mf_ctl->sites[site_idx].route_rl_count[ri], __ATOMIC_RELAXED);
+            if (now - ws >= (uint64_t)r->rl_window * 1000u) {
+                __atomic_store_n(&mf_ctl->sites[site_idx].route_rl_window[ri], now, __ATOMIC_RELAXED);
+                __atomic_store_n(&mf_ctl->sites[site_idx].route_rl_count[ri], 0, __ATOMIC_RELAXED);
+                cnt = 0;
+            }
+            if (cnt >= r->rl_limit) return 0;
+            __atomic_fetch_add(&mf_ctl->sites[site_idx].route_rl_count[ri], 1, __ATOMIC_RELAXED);
+            return 1;
+        }
+    }
+    {
+        RouteBucket *b = route_bucket_of(r);
+        if (!b) return 1;
+        now = now_ms();
+        if (now - b->window_start >= (uint64_t)r->rl_window * 1000u) {
+            b->count = 0;
+            b->window_start = now;
+        }
+        if (b->count >= r->rl_limit) return 0;
+        b->count++;
+        return 1;
+    }
+}
+
+/* Mirroring is best-effort: bound the number of in-flight mirror threads so
+ * a slow/blackholed mirror target cannot accumulate threads without limit
+ * (each thread's connect() is non-blocking, capping its lifetime at ~500ms). */
+#define MF_MIRROR_MAX_INFLIGHT 128
+static volatile long g_mirror_inflight;
+
+typedef struct { Address addr; char *data; size_t len; } MirrorCtx;
+static void *mirror_thread(void *arg) {
+    MirrorCtx *mc = (MirrorCtx *)arg;
+    int fd;
+    struct sockaddr_storage storage;
+    socklen_t addrlen;
+    memset(&storage, 0, sizeof(storage));
+    if (mc->addr.is_unix) {
+        struct sockaddr_un *un = (struct sockaddr_un *)&storage;
+        size_t pl;
+        un->sun_family = AF_UNIX;
+        /* address_parse() bounds unix paths at config time; copy with an
+         * explicit bound (snprintf("%s") would silently truncate). */
+        pl = strlen(mc->addr.path);
+        if (pl + 1 > sizeof(un->sun_path)) pl = sizeof(un->sun_path) - 1;
+        memcpy(un->sun_path, mc->addr.path, pl);
+        un->sun_path[pl] = 0;
+        addrlen = sizeof(*un);
+    } else if (mc->addr.ipv6) {
+        struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&storage;
+        a6->sin6_family = AF_INET6;
+        memcpy(a6->sin6_addr.s6_addr, mc->addr.v6, 16);
+        a6->sin6_port = htons(mc->addr.port);
+        addrlen = sizeof(*a6);
+    } else {
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+        a4->sin_family = AF_INET;
+        memcpy(&a4->sin_addr.s_addr, mc->addr.v4, 4);
+        a4->sin_port = htons(mc->addr.port);
+        addrlen = sizeof(*a4);
+    }
+    fd = socket(mc->addr.is_unix ? AF_UNIX : (mc->addr.ipv6 ? AF_INET6 : AF_INET),
+                SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd >= 0) {
+        int connected;
+        int cerr = connect(fd, (struct sockaddr *)&storage, addrlen);
+        connected = (cerr == 0);
+        if (!connected && (errno == EINPROGRESS || errno == EAGAIN)) {
+            /* Non-blocking connect: wait for writability, then verify with
+             * SO_ERROR. A blocking connect() to a blackholed address would
+             * stall this thread for the full TCP SYN timeout. */
+            struct pollfd pf = { fd, POLLOUT, 0 };
+            int so_err = 0;
+            socklen_t sl = sizeof(so_err);
+            if (poll(&pf, 1, 500) > 0) {
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &sl);
+                connected = (so_err == 0);
+            }
+        }
+        if (connected) {
+            size_t off = 0;
+            while (off < mc->len) {
+                ssize_t w = send(fd, mc->data + off, mc->len - off, MSG_NOSIGNAL);
+                if (w > 0) { off += (size_t)w; continue; }
+                if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
+                    struct pollfd pf = { fd, POLLOUT, 0 };
+                    if (poll(&pf, 1, 500) > 0 && (pf.revents & POLLOUT))
+                        continue;
+                }
+                break;
+            }
+        }
+        close(fd);
+    }
+    __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELEASE);
+    free(mc->data);
+    free(mc);
+    return NULL;
+}
+static void mirror_request(const Route *route, const char *data, size_t len) {
+    MirrorCtx *mc;
+    pthread_t tid;
+    if (!route || !route->has_mirror || !data || !len) return;
+    if (__atomic_add_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED) >
+        MF_MIRROR_MAX_INFLIGHT) {
+        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
+        return; /* shed: mirroring must never threaten the primary path */
+    }
+    mc = calloc(1, sizeof(*mc));
+    if (!mc) {
+        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    mc->addr = route->mirror;
+    mc->data = malloc(len);
+    if (!mc->data) {
+        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
+        free(mc);
+        return;
+    }
+    memcpy(mc->data, data, len);
+    mc->len = len;
+    if (pthread_create(&tid, NULL, mirror_thread, mc) == 0)
+        pthread_detach(tid);
+    else {
+        __atomic_sub_fetch(&g_mirror_inflight, 1, __ATOMIC_RELAXED);
+        free(mc->data);
+        free(mc);
+    }
+}
+
 static void dispatch_request(Conn *c) {
     /* Assign a unique request ID for tracing (honors a client-supplied
      * X-Request-Id). */
     c->req_start_us = now_us();
     gateway_reset_request(c);
+    if (mf_ctl) {
+        uint64_t g = __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_ACQUIRE);
+        if (g != cache_gen_seen) { unsigned si; for (si = 0; si < cfg.site_count; si++) cache_flush(&caches[si]); cache_gen_seen = g; }
+    }
     ensure_req_id(c);
     Slice query = {NULL, 0};
     Route *route;
     int r = http_decode_path(c->req.target, c->path, sizeof(c->path), &query);
+    if (c->site) {
+        unsigned wi;
+        for (wi = 0; wi < c->site->deny_ip_count; wi++) {
+            if (!strcmp(c->client, c->site->deny_ips[wi])) { send_error(c, 403); conn_update(c); return; }
+        }
+        for (wi = 0; wi < c->site->deny_path_count; wi++) {
+            if (c->path[0] && strncmp(c->path, c->site->deny_paths[wi], strlen(c->site->deny_paths[wi])) == 0) { send_error(c, 403); conn_update(c); return; }
+        }
+    }
 
     /* Name-based vhost routing: resolve the server block from
      * the Host header. HTTP/1.0 requests may omit Host, which is fine:
@@ -2403,6 +2688,8 @@ static void dispatch_request(Conn *c) {
         return;
     }
     route = config_route(c->site, c->path);
+    if (route && route->has_mirror) mirror_request(route, c->in.data, c->in.len);
+    if (route && route->rl_enabled && !route_rate_allowed(c->site, route)) { send_error(c, 429); conn_update(c); return; }
     /* 103 Early Hints: stage an interim response in c->early (never c->out).
      * handle_write() / client_write_cb() flush it before the final response,
      * so normal dispatch continues and the final status/bytes stay intact. */
@@ -2700,6 +2987,14 @@ static int parse_and_dispatch(Conn *c) {
         conn_update(c);
         return 0;
     }
+    /* max_requests_per_conn: HTTP/1 keep-alive recycling (nginx
+     * keepalive_requests semantics). Once the site limit is reached the
+     * response carries Connection: close (every response writer derives it
+     * from req.keep_alive, and the proxy forwards the policy upstream),
+     * and finish_request() closes the connection instead of keeping it. */
+    if (!c->is_h2 && !c->fake && c->site && c->site->max_requests_per_conn &&
+        ++c->req_count >= c->site->max_requests_per_conn)
+        c->req.keep_alive = 0;
     /* Request complete. raw_headers for backends points at c->in.data[0],
      * which stays valid until the response is finished. */
     dispatch_request(c);
@@ -2797,6 +3092,8 @@ struct H2Session {
     unsigned open_count;     /* used slots */
     size_t max_concurrent;   /* advertised peer-initiated stream cap */
     uint32_t last_stream_id; /* highest peer-initiated stream id seen */
+    uint32_t server_stream_id; /* next server-initiated (push) stream id,
+                                * even per RFC 9113 §8.3; 0 = unused */
     uint32_t cont_stream_id; /* expected CONTINUATION stream id (0 = none) */
     H2Stream *cont_st;
     int preface_done;        /* client 24-byte preface consumed */
@@ -3348,8 +3645,100 @@ static int h2_serve_static_fast(Conn *c, CacheEntry *entry, int is_head) {
     return 1;
 }
 
-/* Emit flow-controlled DATA frames for a file-backed static body by reading
- * directly into the outbound frame buffer (kernel -> out buffer copy only). */
+/* HTTP/2 server push (opt-in). */
+static void h2_push_configured(Conn *c, CacheEntry *entry) {
+    H2Session *s;
+    H2Stream *st;
+    const Site *site;
+    uint32_t parent_id;
+    unsigned i;
+    (void)entry;
+    if (!c || !c->h2s || !c->h2_stream || !c->site) return;
+    site = c->site;
+    if (!site->http2_push || !site->http2_push_resource_count) return;
+    s = c->h2s;
+    st = c->h2_stream;
+    if (!s->fr || !s->fr->peer_enable_push) return;
+    parent_id = st->id;
+    for (i = 0; i < site->http2_push_resource_count; i++) {
+        const char *path = site->http2_push_resource[i];
+        char fs[MF_PATH_LEN * 2];
+        CacheEntry *pe = NULL;
+        int rc;
+        HpackField fields[16];
+        size_t n = 0, body_len;
+        uint32_t promised_id;
+        uint64_t cnow;
+        /* Resolve the URL path against the site docroot (the same key the
+         * normal static path uses for cache_lookup), then only promise
+         * resources we can actually serve: a missing/unreadable file never
+         * gets a PUSH_PROMISE, avoiding promised-then-reset streams. */
+        {
+            size_t root_len = strlen(site->root);
+            size_t path_len = strlen(path);
+            if (root_len + path_len >= sizeof(fs)) continue;
+            memcpy(fs, site->root, root_len);
+            memcpy(fs + root_len, path, path_len + 1);
+        }
+        cnow = now_ms();
+        rc = cache_lookup(c->cache, fs, cnow, &pe);
+        if (rc != 0 || !pe || !pe->data) {
+            if (pe) cache_release(c->cache, pe);
+            continue;
+        }
+        /* Server-initiated push streams use EVEN ids (RFC 9113 §8.3).
+         * last_stream_id tracks the peer's odd ids and must not be touched
+         * here; keep a dedicated counter instead. */
+        if (!s->server_stream_id) s->server_stream_id = 2;
+        promised_id = s->server_stream_id;
+        if (promised_id > 0x7fffffffu) { cache_release(c->cache, pe); continue; }
+        s->server_stream_id = promised_id + 2;
+        fields[n++] = h2_mkcstr(":method", "GET", 0);
+        {
+            size_t pl = strlen(path);
+            fields[n++] = (HpackField){ ":path", 5, path, pl, 0 };
+        }
+        fields[n++] = h2_mkcstr(":scheme", c->tls ? "https" : "http", 0);
+        fields[n++] = h2_mkcstr(":authority", c->local_addr, 0);
+        if (http2_pack_push_promise(&s->fr->hpack_enc, &s->out, parent_id,
+                                    promised_id, fields, n,
+                                    s->fr->peer_max_frame_size, 1)) {
+            cache_release(c->cache, pe);
+            continue;
+        }
+        body_len = (size_t)pe->stat.size;
+        {
+            HpackField rfields[16];
+            size_t rn = 0;
+            rfields[rn++] = h2_mkcstr(":status", "200", 0);
+            rfields[rn++] = h2_mkcstr("content-type", http_mime(pe->path), 0);
+            if (body_len == 0) {
+                if (h2_pack_fields(s, promised_id, 1, rfields, rn)) { cache_release(c->cache, pe); continue; }
+            } else {
+                if (h2_pack_fields(s, promised_id, 0, rfields, rn)) { cache_release(c->cache, pe); continue; }
+            }
+        }
+        if (body_len > 0) {
+            size_t off = 0;
+            while (off < body_len) {
+                size_t chunk = body_len - off;
+                if (chunk > s->fr->peer_max_frame_size) chunk = s->fr->peer_max_frame_size;
+                if (http2_pack_frame(&s->out, H2_FRAME_DATA, 0, promised_id, pe->data + off, chunk)) break;
+                off += chunk;
+            }
+            if (off == body_len)
+                http2_pack_frame(&s->out, H2_FRAME_DATA, H2_FLAG_END_STREAM, promised_id, NULL, 0);
+        }
+        cache_release(c->cache, pe);
+        conn_update(c);
+    }
+}
+
+/* HTTP/2 server push (opt-in). */
+
+
+/* Emit flow-controlled DATA frames directly from c->mem_body (cached static
+ * body) without copying into st->active_body first. */
 static void h2_pump_file_direct(Conn *c) {
     H2Session *s = c->h2s;
     H2Stream *st = c->h2_stream;
@@ -3410,8 +3799,6 @@ static void h2_pump_file_direct(Conn *c) {
         h2_finish_stream_ctx(c, 1);
 }
 
-/* Emit flow-controlled DATA frames directly from c->mem_body (cached static
- * body) without copying into st->active_body first. */
 static void h2_pump_mem_body(Conn *c) {
     H2Session *s = c->h2s;
     H2Stream *st = c->h2_stream;
@@ -6078,6 +6465,18 @@ static int make_listener(const Address *address) {
 #endif
     /* Accepted TCP sockets inherit TCP_NODELAY (no per-accept setsockopt). */
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef TCP_FASTOPEN
+    {
+        int qlen = 256;
+        setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN, &qlen, sizeof(qlen));
+    }
+#endif
+#ifdef TCP_QUICKACK
+    {
+        int qa = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &qa, sizeof(qa));
+    }
+#endif
 #ifdef TCP_DEFER_ACCEPT
     {
         /* Wait for the first request bytes before waking accept(); HTTP
@@ -10395,9 +10794,14 @@ static void accept_connections(int listener_index) {
             }
             break; /* EAGAIN, EMFILE (no reserve), ENFILE, ENOBUFS */
         }
-        if (active_conns >= ln->max_conns) {
-            close(fd);
-            continue;
+        {
+            unsigned cur = active_conns;
+            if (mf_ctl) cur = (unsigned)__atomic_load_n(&mf_ctl->conn_count,
+                                                         __ATOMIC_RELAXED);
+            if (cur >= ln->max_conns) {
+                close(fd);
+                continue;
+            }
         }
         c = conn_alloc();
         if (!c) {
@@ -10833,6 +11237,17 @@ static int cache_global_init(void) {
     return 0;
 }
 
+void mf_cache_flush_all(void) {
+    unsigned s;
+    for (s = 0; s < cfg.site_count; s++) cache_flush(&caches[s]);
+    if (mf_ctl) __atomic_store_n(&mf_ctl->cache_gen, __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
+}
+
+void mf_cache_flush_site(unsigned idx) {
+    if (idx < cfg.site_count) cache_flush(&caches[idx]);
+    if (mf_ctl) __atomic_store_n(&mf_ctl->cache_gen, __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
+}
+
 static pid_t spawn_worker(void) {
     pid_t master = getpid();
     pid_t pid;
@@ -10861,6 +11276,7 @@ static pid_t spawn_worker(void) {
 
 static int run_master(void) {
     pid_t children[MF_CTL_MAX_WORKERS];
+    pid_t hook_pid = 0;
     unsigned nchildren = 0, i;
     if (cache_global_init() != 0) return 1;
     /* Bind listening sockets once in the master and share them with every
@@ -10889,16 +11305,57 @@ static int run_master(void) {
     }
     mf_notify("READY=1\nSTATUS=minnow ready");
     while (!stopping) {
+        {
+            static time_t last_cert_mtime = 0;
+            static uint64_t last_cert_check = 0;
+            uint64_t _now = now_ms();
+            if (_now - last_cert_check >= 60000) {
+                last_cert_check = _now;
+                if (cfg.sites[0].tls_cert[0]) {
+                    struct stat _st;
+                    if (stat(cfg.sites[0].tls_cert, &_st) == 0) {
+                        if (last_cert_mtime && _st.st_mtime != last_cert_mtime) {
+                            mf_log(MF_LOG_INFO, "tls cert changed; triggering reload");
+                            if (cfg.acme_renew_hook[0] && hook_pid == 0) {
+                                /* Track the hook child so its exit is reaped
+                                 * here instead of being mistaken for a dead
+                                 * worker by the supervisor's waitpid(-1). */
+                                pid_t hp = fork();
+                                if (hp == 0) {
+                                    execl("/bin/sh", "sh", "-c", cfg.acme_renew_hook, (char *)NULL);
+                                    _exit(127);
+                                }
+                                if (hp > 0) hook_pid = hp;
+                            }
+                            mf_ctl_set_config(mf_config_path());
+                        }
+                        last_cert_mtime = _st.st_mtime;
+                    }
+                }
+            }
+        }
         int status = 0;
         pid_t pid;
         if (mf_log_reopen_requested) {
             mf_log_handle_reopen();
             for (i = 0; i < nchildren; i++) kill(children[i], SIGHUP);
         }
-        pid = waitpid(-1, &status, 0);
+        pid = waitpid(-1, &status, WNOHANG);
+        if (pid == 0) {
+            /* Master supervision tick: keeps the cert-mtime auto-reload
+             * check above and log-reopen handling running on a timer even
+             * when no worker has exited (a blocking waitpid would only
+             * wake the loop when a child changes state). */
+            usleep(100000);
+            continue;
+        }
         if (pid < 0) {
             if (errno == EINTR) continue;
             break;
+        }
+        if (hook_pid && pid == hook_pid) {
+            hook_pid = 0;
+            continue;
         }
         mf_ctl_unregister_worker(mf_ctl, pid);
         for (i = 0; i < nchildren; i++) {
@@ -10934,7 +11391,7 @@ static int run_master(void) {
         }
     }
     {
-        uint64_t deadline = now_ms() + 10000;
+        uint64_t deadline = now_ms() + (uint64_t)(cfg.shutdown_grace ? cfg.shutdown_grace : 10u) * 1000u;
         while (nchildren > 0) {
             pid_t pid;
             while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
@@ -10952,6 +11409,13 @@ static int run_master(void) {
         for (i = 0; i < nchildren; i++) {
             kill(children[i], SIGKILL);
             waitpid(children[i], NULL, 0);
+        }
+    }
+    if (hook_pid > 0) {
+        int ws = 0;
+        if (waitpid(hook_pid, &ws, WNOHANG) == 0) {
+            kill(hook_pid, SIGTERM);
+            waitpid(hook_pid, &ws, 0);
         }
     }
     if (admin_fd >= 0) { close(admin_fd); admin_fd = -1; }
@@ -11333,6 +11797,7 @@ static void worker_loop(void) {
         for (s = 0; s < cfg.site_count; s++) cache_destroy(&caches[s]);
     }
     free(caches);
+    caches = NULL;
     {
         unsigned l;
         for (l = 0; l < listener_count; l++)
@@ -11425,6 +11890,7 @@ static int cfg_reload_validate_locked(const Config *nc, char *err,
         nc->admin_listen != cfg.admin_listen ||
         strcmp(nc->admin_path, cfg.admin_path) ||
         strcmp(nc->log_file, cfg.log_file) ||
+        (nc->shutdown_grace ? nc->shutdown_grace : 10) != cfg.shutdown_grace ||
         strcmp(nc->run_user, cfg.run_user) ||
         strcmp(nc->run_group, cfg.run_group) ||
         strcmp(nc->chroot_dir, cfg.chroot_dir) ||
@@ -11535,6 +12001,7 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
      * (~6.8 MiB), faulting unused pages into RSS on reload. */
     cfg.workers = nc->workers;
     cfg.max_connections = nc->max_connections;
+    if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
     memcpy(cfg.log_file, nc->log_file, sizeof(cfg.log_file));
@@ -11606,7 +12073,7 @@ static int is_admin_verb(const char *s) {
     static const char *verbs[] = {
         "ping", "list", "status", "stats", "conns",
         "pause", "resume", "enable", "drain", "undrain", "quit", "help",
-        "log_level", "log_format", "reload",
+        "log_level", "log_format", "reload", "cache", "acme", "token",
         NULL
     };
     int i;
@@ -11615,21 +12082,31 @@ static int is_admin_verb(const char *s) {
     return 0;
 }
 
-/* Client mode: send one command line to the admin socket, print the
- * reply. Returns the process exit code. */
-static int admin_client_mode(const char *prog, const char *cmd,
-                             const char *arg) {
+/* Client mode: join the command words into one command line, send it to the
+ * admin socket and print the reply. Returns the process exit code. */
+static int admin_client_mode(const char *prog, int argc, char **argv) {
     char line[512];
     Buffer reply = {0};
     const char *path = mf_admin_socket_path();
-    int n = snprintf(line, sizeof(line), "%s", cmd);
-    if (arg && arg[0]) {
-        if ((size_t)n + 1 + strlen(arg) < sizeof(line) - 1) {
-            line[n++] = ' ';
-            memcpy(line + n, arg, strlen(arg) + 1);
-        }
+    size_t n = 0;
+    int k;
+    if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) {
+        fprintf(stderr, "%s: missing control command\n", prog);
+        return 2;
     }
-    strncat(line, "\n", sizeof(line) - strlen(line) - 1);
+    line[0] = 0;
+    for (k = 0; k < argc; k++) {
+        size_t wl = argv[k] ? strlen(argv[k]) : 0;
+        if (n + (k ? 1u : 0u) + wl + 2 >= sizeof(line)) break; /* room for '\n' */
+        if (k) line[n++] = ' ';
+        if (wl) {
+            memcpy(line + n, argv[k], wl);
+            n += wl;
+        }
+        line[n] = 0;
+    }
+    line[n++] = '\n';
+    line[n] = 0;
     if (mf_admin_request(path, line, &reply)) {
         int e = errno;
         fprintf(stderr, "%s: cannot connect to admin socket '%s': %s%s\n",
@@ -12098,8 +12575,6 @@ int main(int argc, char **argv) {
 
     const char *prog = program_name(argc > 0 ? argv[0] : NULL);
     const char *admin_sock = NULL;
-    const char *admin_cmd = NULL;
-    const char *admin_arg = NULL;
     int test_config = 0, dump_config_out = 0;
 
     config_defaults(&cfg);
@@ -12213,27 +12688,14 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Try '%s --help' for usage.\n", prog);
                 return 2;
             }
-            admin_cmd = argv[i++];
-            if (i < argc) admin_arg = argv[i++];
-            if (i < argc) {
-                fprintf(stderr, "%s: unexpected argument '%s'\n", prog, argv[i]);
-                return 2;
-            }
             if (setenv("MFWS_ADMIN", admin_sock, 1)) {
                 perror("setenv");
                 return 1;
             }
-            return admin_client_mode(prog, admin_cmd, admin_arg);
+            return admin_client_mode(prog, argc - i, &argv[i]);
         }
-        if (i < argc && is_admin_verb(argv[i]) && access(argv[i], R_OK) != 0) {
-            admin_cmd = argv[i++];
-            if (i < argc) admin_arg = argv[i++];
-            if (i < argc) {
-                fprintf(stderr, "%s: unexpected argument '%s'\n", prog, argv[i]);
-                return 2;
-            }
-            return admin_client_mode(prog, admin_cmd, admin_arg);
-        }
+        if (i < argc && is_admin_verb(argv[i]) && access(argv[i], R_OK) != 0)
+            return admin_client_mode(prog, argc - i, &argv[i]);
         if (conf) {
             if (i < argc) {
                 fprintf(stderr, "%s: unexpected argument '%s'\n", prog, argv[i]);
@@ -12293,8 +12755,13 @@ int main(int argc, char **argv) {
         printf("minnow: configuration file %s test is successful\n", conf);
         return 0;
     }
-    if (!cfg.workers) cfg.workers = 1;
+    if (!cfg.workers) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        cfg.workers = (n > 0 && n < 256) ? (unsigned)n : 1u;
+        if (!cfg.workers) cfg.workers = 1u;
+    }
     if (!cfg.max_connections) cfg.max_connections = 10000;
+    if (!cfg.shutdown_grace) cfg.shutdown_grace = 10;
 
     /* Initialize logging from config defaults (site 0 = implicit/global). */
     {
@@ -12306,6 +12773,7 @@ int main(int argc, char **argv) {
                     cfg.log_file, strerror(errno));
             return 1;
         }
+        mf_log_set_rotate(cfg.log_rotate_size, cfg.log_rotate_count);
     }
 
     mf_log(MF_LOG_INFO, "minnow/%s starting: workers=%u max_connections=%u",
