@@ -46,8 +46,17 @@ $(error unknown TLS_BACKEND '$(TLS_BACKEND)' (use mbedtls or openssl))
 endif
 
 SRCS    := $(wildcard src/*.c) $(wildcard src/crypto/*.c) $(TLS_SRC)
+# The SSE2 header scanner is x86_64 assembly; other architectures use the
+# scalar fallback paths in src/simd.c.
+ARCH    ?= $(shell uname -m)
+ifeq ($(filter x86_64 amd64 i386 i686,$(ARCH)),)
+ASMS    :=
+ASM_OBJ :=
+else
 ASMS    := src/header_end_x86_64.S
-OBJS    := $(SRCS:.c=.o) src/header_end_x86_64.o
+ASM_OBJ := src/header_end_x86_64.o
+endif
+OBJS    := $(SRCS:.c=.o) $(ASM_OBJ)
 # Compile all primitives for warning coverage, but link only what the selected
 # backend uses: mbedTLS's patched glue calls ML-KEM (+Keccak), OpenSSL uses
 # its native ML-KEM/ML-DSA. QUIC builds can link the rest from src/crypto/.
@@ -96,8 +105,8 @@ test: $(TARGET)
 	@sh test/run_tests.sh ./$(TARGET) ./$(CONF)
 
 # Fuzz-lite harness (random + seed-mutated parser stress, ASan/UBSan if available).
-test/fuzz_lite: test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c src/header_end_x86_64.S $(TLS_SRC) $(MBEDTLS_A)
-	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(TLS_CFLAGS) -Isrc -Isrc/tls -o $@ test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c src/header_end_x86_64.S $(filter src/tls/quic_tls_%.c,$(TLS_SRC)) $(TLS_LIBS) -lpthread
+test/fuzz_lite: test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c $(ASMS) $(TLS_SRC) $(MBEDTLS_A)
+	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(TLS_CFLAGS) -Isrc -Isrc/tls -o $@ test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c $(ASMS) $(filter src/tls/quic_tls_%.c,$(TLS_SRC)) $(TLS_LIBS) -lpthread
 
 fuzz: test/fuzz_lite
 	./test/fuzz_lite
@@ -107,7 +116,7 @@ FUZZ_CLANG ?= clang
 FUZZ_SRCS := test/fuzz_target.c src/http.c src/hpack.c src/http2.c src/qpack.c \
              src/http3.c src/quic.c src/quic_recovery.c src/gateway.c \
              src/config.c src/logging.c src/resolver.c src/deflate.c src/ws.c \
-             src/sha1.c src/sha256.c src/util.c src/simd.c src/header_end_x86_64.S
+             src/sha1.c src/sha256.c src/util.c src/simd.c $(ASMS)
 FUZZ_SECONDS ?= 10
 test/fuzz_target: $(FUZZ_SRCS) src/tls/quic_tls.h $(TLS_SRC) $(MBEDTLS_A)
 	$(FUZZ_CLANG) -O1 -g -fsanitize=fuzzer,address,undefined \
@@ -138,7 +147,7 @@ analyze:
 
 # Code coverage (gcov/lcov).
 coverage:
-	@$(CC) -O0 -g --coverage $(CFLAGS) -Isrc -o /tmp/minnow-cov $(SRCS) src/header_end_x86_64.S $(TLS_LIBS) -lpthread 2>/dev/null || true
+	@$(CC) -O0 -g --coverage $(CFLAGS) -Isrc -o /tmp/minnow-cov $(SRCS) $(ASMS) $(TLS_LIBS) -lpthread 2>/dev/null || true
 	@echo 'coverage: build /tmp/minnow-cov with gcov; run tests then lcov --capture'
 
 test-qa:
@@ -191,8 +200,8 @@ test/test_http3: test/test_http3.c src/http3.c src/http3.h src/qpack.c src/qpack
 test/test_deflate: test/test_deflate.c src/deflate.c src/deflate.h src/util.c src/util.h
 	$(CC) $(CFLAGS) -Isrc -o $@ test/test_deflate.c src/deflate.c src/util.c
 
-test/test_simd: test/test_simd.c src/http.c src/http.h src/util.c src/simd.c src/simd.h src/header_end_x86_64.S
-	$(CC) $(CFLAGS) -Isrc -o $@ test/test_simd.c src/http.c src/util.c src/simd.c src/header_end_x86_64.S
+test/test_simd: test/test_simd.c src/http.c src/http.h src/util.c src/simd.c src/simd.h $(ASMS)
+	$(CC) $(CFLAGS) -Isrc -o $@ test/test_simd.c src/http.c src/util.c src/simd.c $(ASMS)
 
 test/test_memory: test/test_memory.c src/slab.c src/slab.h src/pool.c src/pool.h src/util.c src/util.h
 	$(CC) $(CFLAGS) -Isrc -o $@ test/test_memory.c src/slab.c src/pool.c src/util.c
