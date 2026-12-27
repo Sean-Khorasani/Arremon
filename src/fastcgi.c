@@ -328,12 +328,16 @@ static void build_request(FastCGI *f, const HttpRequest *request,
     buffer_free(&params);
     fcgi_record(&f->send, FCGI_PARAMS, NULL, 0);
 
-    /* Request body as STDIN records, then the end-of-input marker. */
-    for (i = 0; i < request->body_len; i += 65535) {
-        size_t chunk = request->body_len - i < 65535 ? request->body_len - i : 65535;
-        fcgi_record(&f->send, FCGI_STDIN, request->body + i, chunk);
+    /* Request body as STDIN records, then the end-of-input marker. When
+     * the body is incomplete (streaming upload) STDIN records are appended
+     * later via fcgi_upload_feed()/fcgi_upload_finish(). */
+    if (!request->body_incomplete) {
+        for (i = 0; i < request->body_len; i += 65535) {
+            size_t chunk = request->body_len - i < 65535 ? request->body_len - i : 65535;
+            fcgi_record(&f->send, FCGI_STDIN, request->body + i, chunk);
+        }
+        fcgi_record(&f->send, FCGI_STDIN, NULL, 0);
     }
-    fcgi_record(&f->send, FCGI_STDIN, NULL, 0);
 }
 
 /* ---------- response framing ---------- */
@@ -733,9 +737,33 @@ static int fcgi_client_blocked(const Backend *b);
 static int fcgi_finished(const Backend *b);
 static const Buffer *fcgi_resp_trailers(const Backend *b);
 
+static ssize_t fcgi_upload_feed(Backend *b, const char *data, size_t len) {
+    FastCGI *f = (FastCGI *)b;
+    const size_t high = 256u * 1024u;
+    size_t room, off = 0;
+    if (!f || f->done) return -1;
+    if (f->send.len >= high) return 0;
+    room = high - f->send.len;
+    if (len > room) len = room;
+    while (off < len) {
+        size_t chunk = len - off < 65535 ? len - off : 65535;
+        fcgi_record(&f->send, FCGI_STDIN, data + off, chunk);
+        off += chunk;
+    }
+    return (ssize_t)len;
+}
+
+static int fcgi_upload_finish(Backend *b) {
+    FastCGI *f = (FastCGI *)b;
+    if (!f) return -1;
+    fcgi_record(&f->send, FCGI_STDIN, NULL, 0);
+    return 0;
+}
+
 static const BackendOps fcgi_ops = {
     fcgi_want, fcgi_event, fcgi_response, fcgi_status, fcgi_fd, fcgi_free,
-    fcgi_streams, fcgi_client_blocked, fcgi_finished, fcgi_resp_trailers
+    fcgi_streams, fcgi_client_blocked, fcgi_finished, fcgi_resp_trailers,
+    fcgi_upload_feed, fcgi_upload_finish
 };
 
 static int fcgi_try_retry(FastCGI *f) {
