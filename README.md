@@ -758,16 +758,17 @@ release/
 │   │   └── SHA256SUMS
 │   ├── minnow-0.5-linux-x86_64-openssl-3.0.13-dynamic/
 │   ├── minnow-0.5-linux-x86_64-openssl-4.1.1-dynamic/
-│   └── minnow-0.5-linux-x86_64-openssl-4.1.1-zlib-dynamic/
+│   ├── minnow-0.5-linux-x86_64-openssl-4.1.1-zlib-dynamic/
+│   └── packages/
+│       ├── minnow_0.5_amd64.deb
+│       └── minnow-0.5-1.x86_64.rpm
 ├── bundles/
 │   ├── minnow-0.5-static-site-linux-x86_64/
 │   ├── minnow-0.5-web-app-linux-x86_64/
 │   ├── minnow-0.5-api-gateway-linux-x86_64/
 │   └── minnow-0.5-reverse-proxy-linux-x86_64/
 ├── *.zip                  # one archive per variant and per bundle
-├── minnow_0.5_*.deb       # Debian package (scripts/build_deb.sh)
-├── minnow-0.5-*.rpm       # RPM package (scripts/build_rpm.sh, when rpmbuild exists)
-├── SHA256SUMS
+├── SHA256SUMS             # checksums for every archive and package
 └── README.md
 ```
 
@@ -786,7 +787,10 @@ release/
   `bash scripts/build_rpm.sh [TLS_BACKEND] [VERSION]` build distribution
   packages (default version from `src/common.h`) that install
   `/usr/bin/minnow`, `/etc/minnow/minnow.conf` (marked as a configuration
-  file) and `man/minnow.8`. A systemd unit is provided in
+  file) and `man/minnow.8`. They are written to
+  `release/<platform>/packages/`; `make release` builds them automatically
+  when `dpkg-deb`/`rpmbuild` are installed and includes them in
+  `release/SHA256SUMS`. A systemd unit is provided in
   `scripts/minnow.service`, and a minimal container image in `Dockerfile`.
 
 ## Architecture
