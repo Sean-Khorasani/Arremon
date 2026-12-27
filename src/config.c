@@ -2448,6 +2448,7 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                 tf[6].name = "tls_client_ca";
                 for (t = 0; t < 7; t++) {
                     if (!tf[t].field[0]) continue;
+                    if (t == 3 && !strcmp(tf[t].field, "auto")) continue;
                     if (resolve_relative(tf[t].field, tf[t].cap, resolve_path)) {
                         set_error(error, error_len, path,
                                   tf[t].line ? tf[t].line : site->tls_listen_line[0],
@@ -2459,6 +2460,7 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                     for (t = 0; t < 7; t++) {
                         int line;
                         if (!tf[t].field[0]) continue;
+                        if (t == 3 && !strcmp(tf[t].field, "auto")) continue;
                         line = tf[t].line ? tf[t].line : site->tls_listen_line[0];
                         if (access(tf[t].field, R_OK) != 0) {
                             set_error(error, error_len, path, line,
