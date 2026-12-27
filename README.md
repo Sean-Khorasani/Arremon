@@ -9,7 +9,7 @@ runtime control and zero-downtime configuration reloads — all in a small
 single binary with no application framework or runtime dependencies beyond
 the C library and the selected TLS implementation.
 
-[Highlights](#highlights) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Operations](#operations) · [Benchmarks](#benchmarks) · [Releases](#releases-and-example-bundles) · [Examples](#examples) · [Limitations](#limitations-and-scope) · [Documentation](#documentation)
+[Highlights](#highlights) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Operations](#operations) · [ACME and PKI](#acme-and-local-pki-simulation) · [Testing](#testing) · [Benchmarks](#benchmarks) · [Releases](#releases-and-example-bundles) · [Examples](#examples) · [Limitations](#limitations-and-scope) · [Documentation](#documentation)
 
 ## Highlights
 
@@ -20,8 +20,8 @@ the C library and the selected TLS implementation.
 | **Compression** | Built-in gzip/DEFLATE with `Accept-Encoding` negotiation; Brotli/Zstandard and `.gz` are served from precompressed sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
 | **Application offload** | HTTP reverse proxy, FastCGI (PHP-FPM, CGI wrappers), cached hostname DNS resolution, WebSocket frame tunnels and live SSE passthrough |
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
-| **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH and TLS certificate compression |
-| **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads and graceful shutdown |
+| **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression and ACME HTTP-01 challenge serving |
+| **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads, certificate-change reloads with renewal hooks, HTTP/2 server push and graceful shutdown |
 | **Reliability** | Strict request and header bounds, fail-closed configuration validation, graceful timeout handling and predictable resource usage |
 
 ## Quick Start
@@ -126,12 +126,18 @@ Rules and conventions:
 
 - One level of `server { }` blocks is supported (no nesting). A flat file
   without blocks is one implicit site.
-- Relative paths in `root`, `tls_*`, `tls_crl`, `tls_ocsp_staple`,
-  `tls_ech_*`, `tls_client_ca`, `log_file`, `chroot` and `pid_file` resolve
-  against the config file’s directory.
+- Relative paths in `root`, `acme_challenge_dir`, `tls_*`, `tls_crl`,
+  `tls_ocsp_staple`, `tls_ech_*`, `tls_client_ca`, `log_file`, `chroot` and
+  `pid_file` resolve against the config file’s directory.
+- Process-wide directives (`workers`, `max_connections`, `shutdown_grace`,
+  `admin_listen`, `admin_token`, `log_file`, `log_rotate_*`, `user`, `group`,
+  `chroot`, `pid_file`, `acme_renew_hook`) are accepted only at global scope;
+  placing one inside `server { }` is a configuration error.
 - Invalid configs and conflicting directives fail closed at startup with
   `path:line` errors.
-- `max_connections` is per worker. For `workers > 1`, the master preloads the
+- `max_connections` is a global cap: the shared control block counts
+  connections across all workers, so the limit is not multiplied by
+  `workers`. For `workers > 1`, the master preloads the
   startup docroot into its cache before fork (bounded by cache limits and
   skipped when `user`/`group`/`chroot` change worker credentials), so workers
   inherit cached entries and share untouched body/header pages copy-on-write.
@@ -143,9 +149,12 @@ Rules and conventions:
 
 | Directive | Description |
 |---|---|
-| `workers <n>` | Worker processes to fork (default `1`) |
-| `max_connections <n>` | Per-worker connection limit (default `1024`) |
+| `workers <n>` | Worker processes to fork (`1..256`, default `1`; `0` auto-detects CPUs) |
+| `max_connections <n>` | Connection limit (default `1024`), shared across workers through the control block and applied to every listener |
+| `shutdown_grace <s>` | Seconds the master waits for workers to drain in-flight requests on graceful shutdown (default `10`) |
 | `admin_listen <path>\|none` | Runtime control Unix socket; enabled by default at `/tmp/mfws-admin-<uid>.sock` |
+| `admin_token <secret>` | Require every admin command to be prefixed with `token <secret> ` (constant-time check) |
+| `acme_renew_hook "command"` | Shell command run by the master when the first site’s `tls_cert` mtime changes; quote multi-word commands |
 | `log_file <path>` | Global append-only log destination (default stderr); `SIGHUP` reopens after rotation |
 | `user <name\|uid>`, `group <name\|gid>` | Drop worker privileges after fork (master retains supervision) |
 | `chroot <dir>` | Chroot workers to this directory (requires root; roots/TLS files must be visible inside) |
@@ -176,6 +185,10 @@ wildcard, then `default_server`, then the first site on the listener.
 | `cache_max_age <seconds>` | Emits `Cache-Control: public, max-age=...` when non-zero |
 | `health_path <path>` | Built-in JSON health endpoint (`/healthz`); `200` running, `503` paused/draining |
 | `metrics_path <path>` | Built-in Prometheus text metrics endpoint (`/metrics`) |
+| `max_requests_per_conn <n>` | HTTP/1 keep-alive request cap per connection (default `0` = unlimited); the last response sends `Connection: close` |
+| `error_page <status> <path>` | Serve `<root><path>` (HTML, up to 64 KiB) for a `4xx`/`5xx` status; repeatable, up to 8 entries |
+| `deny_ip <ip>` | Return `403` for a client IPv4/IPv6 address; repeatable, up to 8 |
+| `deny_path <prefix>` | Return `403` for a decoded path prefix; repeatable, up to 8 |
 
 Static responses include strong `ETag` and `Last-Modified` validators. Minnow
 supports:
@@ -266,8 +279,11 @@ configured API gateway auth/rate limits.
 | `http2_max_streams <1..8192>` | Peer concurrent stream limit |
 | `http2_max_header_list <size>` | Decoded header-list limit |
 | `http2_prior_knowledge <0\|1>` | Cleartext h2c prior-knowledge preface (requires `http2 1`) |
+| `http2_push <0\|1>`, `http2_push_resource </path>` | Opt-in HTTP/2 server push: up to 8 static resources promised and pushed for successful static responses when present under `root` |
 | `quic_listen`, `quic_idle_timeout <1..600>` | HTTP/3 listener and idle timeout (default `30` s) |
 | `tls_early_data <0\|1>` | QUIC 0-RTT early data (requires `quic_listen`); tickets older than 60 s or replayed tickets are rejected via a bounded shared anti-replay cache |
+| `acme_challenge <token> <keyauth>` | Pre-register an HTTP-01 key authorization (up to 8 per site); served at `/.well-known/acme-challenge/<token>` |
+| `acme_challenge_dir <path>` | Serve `/.well-known/acme-challenge/<token>` from `<path>/<token>` files (webroot mode) |
 
 Example TLS + HTTP/2 + HTTP/3 site:
 
@@ -322,8 +338,11 @@ static/proxy/FastCGI/SSE dispatch. Requests map directly into the
 HTTP/1-compatible request structure without reparsing a synthesized text
 request; cached static responses emit HPACK headers and flow-controlled DATA
 frames directly from the cache entry, and file-backed static bodies read
-directly into outbound DATA frames. Server push is intentionally not
-implemented.
+directly into outbound DATA frames. HTTP/2 server push is opt-in
+(`http2_push 1` plus up to eight `http2_push_resource` entries): when a
+static response completes, each configured resource that exists under the
+site `root` is promised and pushed on a new even-numbered stream; missing
+resources and clients that disabled push (`ENABLE_PUSH=0`) are skipped.
 
 **HTTP/3** provides QUIC v1 with Retry, anti-amplification, loss recovery and
 CUBIC, RFC 9001 key updates, graceful GOAWAY drain, `NEW_CONNECTION_ID`/
@@ -346,6 +365,39 @@ certificates are enabled by backend capability. ECH uses both
 non-ECH clients continue normally. Inspect the linked build with
 `./minnow --tls-features`.
 
+### ACME HTTP-01 and certificate reload
+
+Minnow is not an ACME client (use certbot, lego, acme.sh or similar), but it
+answers HTTP-01 challenges and rotates certificates without a restart:
+
+```nginx
+acme_renew_hook "systemctl reload minnow"   # global, optional
+
+server {
+    listen 0.0.0.0:80
+    server_name example.com
+    root /var/www/example
+    acme_challenge_dir /var/www/acme        # certbot webroot
+    # or: acme_challenge <token> <key-authorization>   (repeatable, up to 8)
+}
+server {
+    tls_listen 0.0.0.0:443
+    server_name example.com
+    root /var/www/example
+    tls_cert /etc/letsencrypt/live/example.com/fullchain.pem
+    tls_key  /etc/letsencrypt/live/example.com/privkey.pem
+}
+```
+
+Requests for `/.well-known/acme-challenge/<token>` return registered
+`acme_challenge` key authorizations as `text/plain`, or are served from
+`<acme_challenge_dir>/<token>`. The master polls the first site’s `tls_cert`
+mtime every 60 seconds; when it changes it triggers a zero-downtime reload
+and runs `acme_renew_hook` (via `/bin/sh -c`). `./minnow acme list` and
+`./minnow acme clear` inspect or reset registered challenges.
+`scripts/acme_provision.sh` wraps a certbot webroot provisioning run. See
+[`docs/ACME.md`](docs/ACME.md) for details.
+
 ### Reverse proxy, FastCGI, SSE and WebSockets
 
 Routes use longest-prefix matching:
@@ -354,6 +406,8 @@ Routes use longest-prefix matching:
 proxy   /node 127.0.0.1:3000
 fastcgi /php  127.0.0.1:9000 /srv/app/index.php
 ws      /ws   127.0.0.1:4000
+route_rate_limit /node 100 60          # 100 requests per 60 s, then 429
+route_mirror     /node 127.0.0.1:3001  # best-effort shadow copy of requests
 ```
 
 - **`proxy`** forwards HTTP/1.1 requests (including POST bodies and trailers).
@@ -378,6 +432,14 @@ ws      /ws   127.0.0.1:4000
   `MFWS/1 <target> <client-ip>\n` to the backend and tunnels raw frames after
   the backend confirms. Established tunnels have no idle deadline; the backend
   owns framing, ping/pong and subprotocols.
+- **`route_rate_limit <prefix> <limit> <window>`** applies a fixed-window
+  counter to requests matching a previously declared route prefix (limit
+  `1..1000000`, window `1..86400` seconds); over-limit requests receive `429`.
+  Counters are shared across workers through the control block when available.
+- **`route_mirror <prefix> <address>`** sends a best-effort copy of each
+  matching request (headers and body) to a shadow backend over a detached
+  thread. Up to 128 copies may be in flight, connects give up after about
+  500 ms, and overflow is shed so mirroring never delays the primary path.
 
 Backend addresses accept IPv4 `host:port`, bracketed IPv6
 `[addr]:port`, Unix sockets `unix:/path`, or DNS hostnames. Hostnames are
@@ -453,9 +515,12 @@ Logs go to stderr by default; set the global `log_file <path>` directive to
 append to a file (relative paths resolve against the config directory). In
 worker processes log lines are enqueued to a bounded asynchronous queue drained
 by a dedicated writer thread, so a slow disk or full pipe never blocks the
-event loop; sustained overflow drops lines and writes a warning. Send `SIGHUP`
-to the master process (or process group) to reopen the log file after rotating
-it.
+event loop; sustained overflow drops lines and writes a warning. Global
+`log_rotate_size <size>` and `log_rotate_count <n>` (default 5) enable built-in
+size-based rotation keeping `path.1` .. `path.N`; rotation is coordinated
+across workers so all processes follow the new active file. Send `SIGHUP` to
+the master process (or process group) to reopen the log file after rotating
+it externally (for example with `logrotate`).
 
 ```text
 127.0.0.1 [24/Dec/2026:12:00:00 -0700] "GET / HTTP/1.1" 200 4375 "https://example.test/" "curl/8.5.0" req_id=3f2a9c01
@@ -498,13 +563,19 @@ The server binary is also the CLI client:
 ./minnow undrain example.com
 ./minnow log_level debug       # silent|error|warn|info|debug
 ./minnow log_format json       # common|json
+./minnow cache flush [site]    # drop cached static entries
+./minnow acme list             # registered HTTP-01 challenges and used flags
+./minnow acme clear            # forget all registered challenges
 ./minnow reload [path]
 ./minnow quit                  # graceful shutdown
 ```
 
 Socket selection: `--admin <path>` (or `-a`) overrides `MFWS_ADMIN`, which
 overrides the default socket path. When `admin_listen` is customized, pass the
-same path to CLI commands.
+same path to CLI commands. When `admin_token <secret>` is configured, prefix
+the command: `./minnow --admin /run/minnow-admin.sock token <secret> stats`.
+Multi-word commands (`cache flush example.com`) are joined into one admin
+line by the CLI.
 
 Pause/drain affects new requests while established keep-alive connections,
 cached responses and WebSocket tunnels survive. Runtime `log_level` and
@@ -549,7 +620,13 @@ be changed live.
 - `admin_listen` should point to a protected runtime directory owned by the
   service account. Use one `admin_listen` socket per concurrent instance; the
   SHM control block itself is isolated per config path and unlinked on exit.
-- Send `SIGTERM` or use `./minnow quit` for graceful shutdown.
+- Send `SIGTERM` or use `./minnow quit` for graceful shutdown: workers stop
+  accepting and drain in-flight requests while the master waits up to
+  `shutdown_grace` seconds (default `10`) before killing stragglers.
+- For renewal automation, point `tls_cert`/`tls_key` at files that are
+  replaced atomically (for example symlinks into a `live/` directory). The
+  master notices the first site’s `tls_cert` mtime change within 60 seconds
+  and reloads the config, running `acme_renew_hook` if set.
 
 ### Privilege drop, chroot, pid file and systemd
 
@@ -567,6 +644,55 @@ be changed live.
 - When `NOTIFY_SOCKET` is set by systemd, Minnow sends `READY=1` after binding
   and spawning workers, `RELOADING=1`/`READY=1` around admin `reload`, and
   `STOPPING=1` on graceful shutdown. No libsystemd dependency is required.
+
+## ACME and local PKI simulation
+
+The ACME simulation runs against local CAs only — no public ACME server is
+contacted — and exercises challenge serving, issuance, renewal, certificate
+reload and post-quantum serving end to end:
+
+```sh
+# Prereqs: Go (GOTOOLCHAIN=go1.27.0 for the ML-DSA CA), OpenSSL >= 3.5
+# (default $HOME/.local/openssl-4.1.1) for the PQ serving phase, and
+# "127.0.0.1 acme.test" in /etc/hosts.
+bash test/acme_probe.sh
+
+# Faster run: skip the 64 s mtime-based auto-reload wait.
+ACME_PROBE_SKIP_RELOAD_WAIT=1 bash test/acme_probe.sh
+```
+
+The probe starts the vendored Pebble CA (`127.0.0.1:14000` ACME,
+`:15000` management) and, when built with Go 1.27, an ML-DSA CA (`:14001`,
+`:15001`); Minnow serves HTTP-01 challenges from `acme_challenge_dir` on
+`:5002` and issued certificates over TLS on `:8443` and `:9443`. The Go
+client in `test/acme-client` issues `ec256`/`ec384`/`ec521`/`rsa2048`/
+`rsa4096` and `mldsa44`/`mldsa65`/`mldsa87` certificates, checks the
+negative paths (Ed25519 CSR rejected, blocklisted domain rejected) and
+verifies the renewal/hook reload and ML-DSA serving through `tls_cert_pq`/
+`tls_key_pq` with classical fallback. The mbedTLS build must reject the PQ
+configuration cleanly. Full prerequisites, phase coverage and direct client
+usage are in [`docs/ACME.md`](docs/ACME.md).
+
+## Testing
+
+| Command | What it verifies |
+|---|---|
+| `make test` | Full integration suite (693 checks on the 0.5 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control and config validation |
+| `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
+| `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
+| `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
+| `sh test/asan_probe.sh` | ASan/UBSan build and live request probe |
+| `python3 test/session_features_probe.py ./minnow` | New directives: WAF deny rules, `error_page`, `max_requests_per_conn`, route rate limits/mirror, `admin_token`, log rotation, `shutdown_grace`, config hardening, framing validation, HTTP/2 push |
+| `sh test/run_qa.sh ./minnow` | Full QA catalog: fuzzers, property tests, h2spec, perf/stability/benchmark gates, Valgrind, ASan, ACME simulation, static analysis and dependency scan |
+| `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
+| `make check` | Build, `make test`, static analysis and ASan/UBSan |
+
+`make test` needs `python3`, `node` and the `openssl` CLI, and uses fixed
+loopback ports starting at `18080` (plus `3000`/`9000` for the demo
+backends). The QA runner skips steps whose tools are not installed and
+reports `QA-PASS`/`QA-SKIP`/`QA-FAIL` per step. See
+[`docs/TESTING.md`](docs/TESTING.md) for every probe, its requirements and
+runner environment variables.
 
 ## Benchmarks
 
@@ -625,20 +751,22 @@ and writes zip archives:
 ```text
 release/
 ├── linux-x86_64/
-│   ├── minnow-0.4-linux-x86_64-mbedtls-3.6.5-static/
+│   ├── minnow-0.5-linux-x86_64-mbedtls-3.6.5-static/
 │   │   ├── minnow        # stripped, fully static executable
 │   │   ├── minnow.conf
 │   │   ├── README.md
 │   │   └── SHA256SUMS
-│   ├── minnow-0.4-linux-x86_64-openssl-3.0.13-dynamic/
-│   ├── minnow-0.4-linux-x86_64-openssl-4.1.1-dynamic/
-│   └── minnow-0.4-linux-x86_64-openssl-4.1.1-zlib-dynamic/
+│   ├── minnow-0.5-linux-x86_64-openssl-3.0.13-dynamic/
+│   ├── minnow-0.5-linux-x86_64-openssl-4.1.1-dynamic/
+│   └── minnow-0.5-linux-x86_64-openssl-4.1.1-zlib-dynamic/
 ├── bundles/
-│   ├── minnow-0.4-static-site-linux-x86_64/
-│   ├── minnow-0.4-web-app-linux-x86_64/
-│   ├── minnow-0.4-api-gateway-linux-x86_64/
-│   └── minnow-0.4-reverse-proxy-linux-x86_64/
+│   ├── minnow-0.5-static-site-linux-x86_64/
+│   ├── minnow-0.5-web-app-linux-x86_64/
+│   ├── minnow-0.5-api-gateway-linux-x86_64/
+│   └── minnow-0.5-reverse-proxy-linux-x86_64/
 ├── *.zip                  # one archive per variant and per bundle
+├── minnow_0.5_*.deb       # Debian package (scripts/build_deb.sh)
+├── minnow-0.5-*.rpm       # RPM package (scripts/build_rpm.sh, when rpmbuild exists)
 ├── SHA256SUMS
 └── README.md
 ```
@@ -654,6 +782,12 @@ release/
   transforms) and a **reverse proxy** with live SSE streaming.
 - Set `RELEASE_DIR=/path`, `EXTRA_OPENSSL_PREFIXES="/opt/ssl ..."` or `JOBS=N`
   to customize a release build.
+- `bash scripts/build_deb.sh [TLS_BACKEND] [VERSION]` and
+  `bash scripts/build_rpm.sh [TLS_BACKEND] [VERSION]` build distribution
+  packages (default version from `src/common.h`) that install
+  `/usr/bin/minnow`, `/etc/minnow/minnow.conf` (marked as a configuration
+  file) and `man/minnow.8`. A systemd unit is provided in
+  `scripts/minnow.service`, and a minimal container image in `Dockerfile`.
 
 ## Architecture
 
@@ -748,10 +882,13 @@ See [`examples/README.md`](examples/README.md) for setup details.
   support is bounded by OpenSSL's client API. 0-RTT is available with a 60 s
   ticket-age cap and a bounded fail-closed shared/worker anti-replay cache;
   tickets that cannot be recorded safely are not accepted for early data.
-- HTTP/2 server push is not implemented. HTTP/2 priority uses RFC 9218
-  urgency scheduling from the `priority` header and `PRIORITY_UPDATE` frames
-  (idle-stream updates are retained); the incremental flag is parsed and
-  tracked, while scheduling orders ready streams by urgency and stream ID.
+- HTTP/2 server push is opt-in and limited to up to eight static
+  `http2_push_resource` paths per site; resources are resolved under the site
+  `root` and pushed only for successful static responses when the client
+  allows push. HTTP/2 priority uses RFC 9218 urgency scheduling from the
+  `priority` header and `PRIORITY_UPDATE` frames (idle-stream updates are
+  retained); the incremental flag is parsed and tracked, while scheduling
+  orders ready streams by urgency and stream ID.
 - Dynamic compression is gzip only; Brotli/Zstandard/dictionary responses are
   served from precomputed `.br`/`.zst`/`.dcb`/`.dcz` sidecars without linking
   `libbrotli` or `libzstd`. Dictionary transport validates the embedded
@@ -785,7 +922,12 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 ## Documentation
 
+- [`docs/CONFIG.md`](docs/CONFIG.md) — complete directive reference with defaults and ranges
+- [`docs/ACME.md`](docs/ACME.md) — ACME HTTP-01 serving, certificate reload and the local PKI simulation
+- [`docs/TESTING.md`](docs/TESTING.md) — test gates, probes, fuzzing and release checks
 - [`BENCHMARKS.md`](BENCHMARKS.md) — benchmarking methodology, scenarios and results
+- [`CHANGELOG.md`](CHANGELOG.md) — release history
+- [`man/minnow.8`](man/minnow.8) — manual page (also installed by the packages)
 - [`examples/README.md`](examples/README.md) — sample applications and demos
 - [`minnow.conf`](minnow.conf) — annotated default configuration
 
