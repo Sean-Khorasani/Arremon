@@ -406,8 +406,9 @@ int http_cache_control_no_cache(Slice value) {
     return cache_control_no_cache(value);
 }
 
-int http_parse(HttpRequest *r, const char *data, size_t len,
-               size_t max_header, size_t max_body) {
+static int http_parse_headers_only(HttpRequest *r, const char *data,
+                                   size_t len, size_t max_header,
+                                   size_t *content_length_out) {
     ptrdiff_t end;
     const char *line_end, *p, *limit;
     size_t content_length = 0;
@@ -594,10 +595,19 @@ int http_parse(HttpRequest *r, const char *data, size_t len,
     if (have_te && have_length) return 400; /* RFC 9112 §6.3 TE+CL -> 400 */
     if (pragma_nc && !have_cc) r->cache_no_cache = 1; /* Pragma only w/o Cache-Control */
     if (!r->minor && (r->chunked || r->expect_continue)) return 400;
+    r->keep_alive = r->minor ? !close : keep_alive && !close;
+    *content_length_out = content_length;
+    return 0;
+}
+
+int http_parse(HttpRequest *r, const char *data, size_t len,
+               size_t max_header, size_t max_body) {
+    size_t content_length = 0;
+    int hr = http_parse_headers_only(r, data, len, max_header, &content_length);
+    if (hr != 0) return hr;
     if (r->chunked) {
         int cr = decode_chunked_body(r, (char *)data, len, max_body);
         if (cr) return cr;
-        r->keep_alive = r->minor ? !close : keep_alive && !close;
         return 0;
     }
     if (content_length > max_body) return 413;
@@ -606,7 +616,27 @@ int http_parse(HttpRequest *r, const char *data, size_t len,
     if (len < r->wire_len) return 1;
     r->body = data + r->header_len;
     r->body_len = content_length;
-    r->keep_alive = r->minor ? !close : keep_alive && !close;
+    return 0;
+}
+
+/* Parse only the request line and headers (used to start streaming uploads
+ * before the body has arrived). Returns 0 when headers are complete, 1 when
+ * more bytes are needed, or an HTTP error status. When the request declares
+ * a body, body_incomplete is set and body_len stays 0. */
+int http_parse_head(HttpRequest *r, const char *data, size_t len,
+                    size_t max_header) {
+    size_t content_length = 0;
+    int hr = http_parse_headers_only(r, data, len, max_header, &content_length);
+    if (hr != 0) return hr;
+    if (r->chunked) {
+        r->wire_len = 0;
+        r->body_incomplete = 1;
+    } else {
+        r->wire_len = r->header_len + content_length;
+        r->body = data + r->header_len;
+        r->body_len = content_length; /* declared length (body not yet complete) */
+        r->body_incomplete = content_length > 0;
+    }
     return 0;
 }
 
