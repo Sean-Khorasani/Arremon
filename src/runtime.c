@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "logging.h"
+#include "gateway.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +37,8 @@
  * addresses are rendered by the admin commands, and "<site>" arguments
  * (index or server_name) are resolved against it. */
 extern Config cfg;
+extern void mf_cache_flush_all(void);
+extern void mf_cache_flush_site(unsigned idx);
 
 MfCtl *mf_ctl; /* the shared control block; NULL = runtime control off */
 static char ctl_shm_name[80];
@@ -547,6 +550,31 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
     char word[64];
     size_t n;
     buffer_free(out);
+    /* Optional admin auth token: when configured, the command line must be
+     * prefixed with "token <secret> " (the secret is then stripped). */
+    if (cfg.admin_token[0]) {
+        const char *t = cmd;
+        while (*t == ' ' || *t == '\t') t++;
+        if (strncmp(t, "token ", 6) == 0) {
+            char secret[128];
+            const char *p2 = t + 6;
+            size_t sn = 0;
+            while (*p2 && *p2 != ' ' && *p2 != '\t' && sn + 1 < sizeof(secret)) secret[sn++] = *p2++;
+            secret[sn] = 0;
+            /* Constant-time comparison: avoid leaking the token via
+             * strcmp()'s early-exit timing. */
+            if (!mf_gateway_ct_equal(secret, strlen(secret),
+                                     cfg.admin_token, strlen(cfg.admin_token))) {
+                buffer_puts(out, "ERR auth failed");
+                return 0;
+            }
+            while (*p2 == ' ' || *p2 == '\t') p2++;
+            cmd = p2;
+        } else {
+            buffer_puts(out, "ERR auth required (prefix: token <secret>)");
+            return 0;
+        }
+    }
     while (*cmd == ' ' || *cmd == '\t') cmd++;
     sp = cmd;
     while (*sp && *sp != ' ' && *sp != '\t' && *sp != '\r' && *sp != '\n') sp++;
@@ -794,10 +822,44 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
             mf_notify("READY=1\nSTATUS=configuration reload failed");
             buffer_printf(out, "ERR %s\n", err);
         }
+    } else if (!strcmp(word, "cache")) {
+        if (!arg || strncmp(arg, "flush", 5)) {
+            buffer_puts(out, "ERR usage: cache flush [site]");
+        } else {
+            char *sp = (char *)arg + 5;
+            while (*sp == ' ' || *sp == '\t') sp++;
+            if (*sp) {
+                unsigned idx;
+                if (mf_ctl_resolve_site(sp, &idx)) buffer_printf(out, "ERR unknown site: %s", sp);
+                else { mf_cache_flush_site(idx); buffer_printf(out, "OK cache flushed site %u", idx); }
+            } else {
+                mf_cache_flush_all();
+                buffer_puts(out, "OK cache flushed all sites");
+            }
+        }
+    } else if (!strcmp(word, "acme")) {
+        if (!arg || !strcmp(arg, "list")) {
+            unsigned i, j, any = 0;
+            for (i = 0; i < cfg.site_count; i++) {
+                for (j = 0; j < cfg.sites[i].acme_challenge_count; j++) {
+                    buffer_printf(out, "site %u token=%s used=%d\n", i,
+                                  cfg.sites[i].acme_challenge_token[j],
+                                  cfg.sites[i].acme_challenge_used[j]);
+                    any = 1;
+                }
+            }
+            if (!any) buffer_puts(out, "no acme challenges registered\n");
+        } else if (!strcmp(arg, "clear")) {
+            unsigned i;
+            for (i = 0; i < cfg.site_count; i++) cfg.sites[i].acme_challenge_count = 0;
+            buffer_puts(out, "OK acme challenges cleared");
+        } else {
+            buffer_puts(out, "ERR usage: acme [list|clear]");
+        }
     } else if (!strcmp(word, "help")) {
         buffer_puts(out, "commands: ping list status <site> stats conns "
                         "pause <site> resume <site> enable <site> "
-                        "drain <site> undrain <site> quit "
+                        "drain <site> undrain <site> cache flush [site] acme [list|clear] quit "
                         "log_level [silent|error|warn|info|debug] "
                         "log_format [common|json] reload [path]");
     } else {
