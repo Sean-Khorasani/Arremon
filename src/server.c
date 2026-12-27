@@ -205,6 +205,8 @@ struct Conn {
     Buffer gw_req_headers;  /* transformed header block for upstream */
     int gw_req_headers_active;
     int gw_resp_filtered;   /* response transform applied for this request */
+    int try_files_used;     /* try_files fallback already applied */
+    int rewrite_used;       /* rewrite rule already applied */
 };
 
 static MfGateway g_gateway;
@@ -602,6 +604,8 @@ static void gateway_reset_request(Conn *c) {
     if (c->gw_req_headers.data) c->gw_req_headers.data[0] = 0;
     c->gw_req_headers_active = 0;
     c->gw_resp_filtered = 0;
+    c->try_files_used = 0;
+    c->rewrite_used = 0;
 }
 
 static void gateway_make_vars(const Conn *c, MfGatewayVars *v) {
@@ -893,6 +897,71 @@ static void send_redirect(Conn *c, const char *url) {
     c->state = 2;
     c->ctl_status = 301;
     c->ctl_bytes = 0;
+    dl_clear(c);
+    gateway_filter_response(c);
+    conn_update(c);
+}
+
+/* Site-level `return <status> [url|text]` response. A 3xx Location value may
+ * reference $uri (decoded path) or $request_uri (raw target). */
+static void send_site_return(Conn *c) {
+    const Site *site = c->site;
+    int code = site->return_code;
+    const char *arg = site->return_arg;
+    Buffer *out = &c->out;
+    const char *reqid = c->req_id[0] ? c->req_id : "-";
+    int is_head = slice_ieq(c->req.method, "HEAD");
+    int is_redirect = (code >= 300 && code <= 399);
+    conn_out_reset(c);
+    if (is_redirect) {
+        char loc[MF_PATH_LEN * 2];
+        size_t o = 0;
+        const char *p = arg;
+        while (*p && o + 1 < sizeof(loc)) {
+            if (!strncmp(p, "$request_uri", 12)) {
+                size_t vl = c->req.target.n;
+                if (o + vl >= sizeof(loc)) break;
+                memcpy(loc + o, c->req.target.p, vl);
+                o += vl;
+                p += 12;
+                continue;
+            }
+            if (!strncmp(p, "$uri", 4)) {
+                size_t vl = strlen(c->path);
+                if (o + vl >= sizeof(loc)) break;
+                memcpy(loc + o, c->path, vl);
+                o += vl;
+                p += 4;
+                continue;
+            }
+            loc[o++] = *p++;
+        }
+        loc[o] = 0;
+        buffer_printf(out, "HTTP/1.1 %d %s\r\n"
+                           "Date: %s\r\n"
+                           "Location: %s\r\n"
+                           "Content-Length: 0\r\n"
+                           "X-Request-Id: %s\r\n"
+                           "Connection: %s\r\n\r\n",
+                      code, status_text(code), http_date_now(), loc, reqid,
+                      c->req.keep_alive ? "keep-alive" : "close");
+        c->ctl_bytes = 0;
+    } else {
+        const char *body = arg[0] ? arg : status_text(code);
+        size_t blen = strlen(body);
+        buffer_printf(out, "HTTP/1.1 %d %s\r\n"
+                           "Date: %s\r\n"
+                           "Content-Type: text/plain; charset=utf-8\r\n"
+                           "Content-Length: %zu\r\n"
+                           "X-Request-Id: %s\r\n"
+                           "Connection: %s\r\n\r\n",
+                      code, status_text(code), http_date_now(), blen, reqid,
+                      c->req.keep_alive ? "keep-alive" : "close");
+        if (!is_head && blen) buffer_append(out, body, blen);
+        c->ctl_bytes = is_head ? 0 : blen;
+    }
+    c->state = 2;
+    c->ctl_status = code;
     dl_clear(c);
     gateway_filter_response(c);
     conn_update(c);
@@ -1486,6 +1555,28 @@ static int h2_serve_static_fast(Conn *c, CacheEntry *entry, int is_head);
 static void h2_push_configured(Conn *c, CacheEntry *entry);
 static void mirror_request(const Route *route, const char *data, size_t len);
 
+/* try_files candidate existence check (relative to the site root). */
+static int try_files_exists(const Site *site, const char *cand) {
+    char fs[MF_PATH_LEN * 2];
+    struct stat st;
+    size_t rl = strlen(site->root), cl = strlen(cand);
+    if (rl + cl + 2 >= sizeof(fs)) return 0;
+    memcpy(fs, site->root, rl);
+    memcpy(fs + rl, cand, cl + 1);
+    if (stat(fs, &st) == 0) {
+        if (S_ISREG(st.st_mode)) return 1;
+        if (S_ISDIR(st.st_mode) && site->index[0]) {
+            size_t fl = rl + cl;
+            if (fl + 1 + strlen(site->index) < sizeof(fs)) {
+                fs[fl] = '/';
+                strcpy(fs + fl + 1, site->index);
+                if (stat(fs, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int serve_static(Conn *c) {
     if (!c || !c->site) return 1;
     /* ACME http-01 challenge: serve registered key authorizations. */
@@ -1545,14 +1636,27 @@ static int serve_static(Conn *c) {
     }
     is_head = slice_ieq(c->req.method, "HEAD");
 
+    const char *serve_root = site->root;
+    size_t alias_skip = 0;
+    int acme_req = 0;
     {
         const char *acme_prefix = "/.well-known/acme-challenge/";
-        if (site->acme_challenge_dir[0] && c->path[0] &&
-            !strncmp(c->path, acme_prefix, strlen(acme_prefix))) {
-            root_len = strlen(site->acme_challenge_dir);
+        acme_req = (site->acme_challenge_dir[0] && c->path[0] &&
+                    !strncmp(c->path, acme_prefix, strlen(acme_prefix)));
+        if (acme_req) {
+            serve_root = site->acme_challenge_dir;
         } else {
-            root_len = strlen(site->root);
+            unsigned ai;
+            for (ai = 0; ai < site->alias_count; ai++) {
+                size_t al = strlen(site->alias_prefix[ai]);
+                if (al && !strncmp(c->path, site->alias_prefix[ai], al)) {
+                    serve_root = site->alias_path[ai];
+                    alias_skip = al;
+                    break;
+                }
+            }
         }
+        root_len = strlen(serve_root);
     }
     {
         size_t path_len = strlen(c->path);
@@ -1563,34 +1667,37 @@ static int serve_static(Conn *c) {
             return 1;
         }
         {
-            const char *root = site->root;
-            const char *acme_prefix = "/.well-known/acme-challenge/";
-            size_t acme_prefix_len = strlen(acme_prefix);
-            int acme = (site->acme_challenge_dir[0] && c->path[0] &&
-                        !strncmp(c->path, acme_prefix, acme_prefix_len));
-            if (acme) root = site->acme_challenge_dir;
-            memcpy(fs, root, root_len);
-            if (acme) {
-                const char *rest = c->path + acme_prefix_len;
+            size_t tail_len = acme_req ? 0 : path_len - alias_skip;
+            memcpy(fs, serve_root, root_len);
+            if (acme_req) {
+                const char *rest = c->path + strlen("/.well-known/acme-challenge/");
                 size_t rest_len = strlen(rest);
                 if (root_len + rest_len + 1 < sizeof(fs)) {
                     memcpy(fs + root_len, "/", 1);
                     memcpy(fs + root_len + 1, rest, rest_len + 1);
                 } else { send_error(c, 404); conn_update(c); return 1; }
             } else {
-                memcpy(fs + root_len, c->path, path_len + 1);
+                memcpy(fs + root_len, c->path + alias_skip, tail_len + 1);
             }
         }
         /* Fast path for directory URLs ending in '/': append the index file
          * before the cache lookup instead of opening the directory (403)
          * and falling back on every request. */
         if (idx_len && path_len && c->path[path_len - 1] == '/') {
-            if (root_len + path_len + idx_len + 1 > sizeof(fs)) {
+            size_t fl = strlen(fs);
+            if (fl == 0 || fs[fl - 1] != '/') {
+                if (fl + 1 + idx_len >= sizeof(fs)) {
+                    send_error(c, 403);
+                    conn_update(c);
+                    return 1;
+                }
+                fs[fl++] = '/';
+            } else if (fl + idx_len >= sizeof(fs)) {
                 send_error(c, 403);
                 conn_update(c);
                 return 1;
             }
-            memcpy(fs + root_len + path_len, site->index, idx_len + 1);
+            memcpy(fs + fl, site->index, idx_len + 1);
         }
         {
             uint64_t cnow = now_ms();
@@ -1612,6 +1719,26 @@ static int serve_static(Conn *c) {
         }
     }
     if (r || !entry) {
+        if (r == 404 && site && site->try_files_count && !c->try_files_used) {
+            unsigned ti;
+            c->try_files_used = 1;
+            for (ti = 0; ti < site->try_files_count; ti++) {
+                const char *cand = site->try_files[ti];
+                if (cand[0] == '=') {
+                    int st = atoi(cand + 1);
+                    if (st < 300 || st > 599) st = 404;
+                    send_error(c, st);
+                    conn_update(c);
+                    return 1;
+                }
+                if (ti + 1 < site->try_files_count &&
+                    !try_files_exists(site, cand))
+                    continue;
+                if (strlen(cand) >= sizeof(c->path)) continue;
+                strcpy(c->path, cand);
+                return serve_static(c);
+            }
+        }
         send_error(c, r == 404 ? 404 : r == 403 ? 403 : 500);
         conn_update(c);
         return 1;
@@ -2653,6 +2780,22 @@ static void dispatch_request(Conn *c) {
     Slice query = {NULL, 0};
     Route *route;
     int r = http_decode_path(c->req.target, c->path, sizeof(c->path), &query);
+    if (c->site && c->site->rewrite_count && !c->rewrite_used) {
+        unsigned ri;
+        for (ri = 0; ri < c->site->rewrite_count; ri++) {
+            size_t fl = strlen(c->site->rewrite_from[ri]);
+            if (fl && !strncmp(c->path, c->site->rewrite_from[ri], fl)) {
+                char np[MF_PATH_LEN];
+                int nn = snprintf(np, sizeof(np), "%s%s",
+                                  c->site->rewrite_to[ri], c->path + fl);
+                if (nn > 0 && (size_t)nn < sizeof(np)) {
+                    memcpy(c->path, np, (size_t)nn + 1);
+                    c->rewrite_used = 1;
+                }
+                break;
+            }
+        }
+    }
     if (c->site) {
         unsigned wi;
         for (wi = 0; wi < c->site->deny_ip_count; wi++) {
@@ -2721,6 +2864,12 @@ static void dispatch_request(Conn *c) {
             if (state == MF_SITE_PAUSED || state == MF_SITE_DRAINING) {
                 send_error(c, 503);
                 conn_update(c);
+                return;
+            }
+            /* Site-level `return <status> [url|text]` takes precedence
+             * over the redirect directive when both are configured. */
+            if (c->site->return_code) {
+                send_site_return(c);
                 return;
             }
             /* HTTP to HTTPS redirect (config directive 'redirect'). Applied
@@ -12759,6 +12908,31 @@ static void dump_config(FILE *out, const Config *c) {
         }
         if (s->redirect_url[0])
             fprintf(out, "    redirect %s\n", s->redirect_url);
+        if (s->return_code) {
+            if (s->return_arg[0]) {
+                fprintf(out, "    return %d ", s->return_code);
+                dump_quoted(out, s->return_arg);
+                fputc('\n', out);
+            } else {
+                fprintf(out, "    return %d\n", s->return_code);
+            }
+        }
+        for (k = 0; k < s->alias_count; k++) {
+            fprintf(out, "    alias %s ", s->alias_prefix[k]);
+            dump_quoted(out, s->alias_path[k]);
+            fputc('\n', out);
+        }
+        if (s->try_files_count) {
+            fputs("    try_files", out);
+            for (k = 0; k < s->try_files_count; k++) {
+                fputc(' ', out);
+                dump_quoted(out, s->try_files[k]);
+            }
+            fputc('\n', out);
+        }
+        for (k = 0; k < s->rewrite_count; k++)
+            fprintf(out, "    rewrite %s %s\n", s->rewrite_from[k],
+                    s->rewrite_to[k]);
         if (s->health_path[0])
             fprintf(out, "    health_path %s\n", s->health_path);
         if (s->metrics_path[0])
