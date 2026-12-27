@@ -165,8 +165,8 @@ not support ML-DSA account keys. Two Pebble quirks are handled client-side:
 Pebble omits the `Location` header on finalize-order responses, and the test
 CA uses a self-signed management endpoint (`-root` fetches the root PEM).
 
-The vendored reference snapshots (`third-party/pebble`, `lego`, `acme.sh`,
-`step-ca`) are local copies and are not committed; see
-`third-party/README.md` for pinned versions and build notes. ML-DSA account
+The vendored source snapshots (`third-party/pebble`, `lego`, `acme.sh`,
+`step-ca`) live in this repository; see `third-party/README.md` for pinned
+versions and build notes. Build outputs go to `/tmp/opencode`. ML-DSA account
 keys are supported by `lego` 5.10.x / `step-ca` and are useful for
 cross-checking CA behavior, but are not needed by Minnow itself.
