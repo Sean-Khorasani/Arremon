@@ -1,0 +1,158 @@
+# Testing Minnow
+
+This document describes the test gates, what each one covers, and the
+optional external tools used by the broader QA runner.
+
+## Quick reference
+
+| Command | Scope | Needs |
+|---|---|---|
+| `make test` | Full integration suite: HTTP/1.1, TLS, HTTP/2, HTTP/3, QUIC, gateway, logging, caching, ops, probes, ML-KEM/ML-DSA KATs | `python3`, `node`, `openssl` CLI; ports `18080–18262` and `3000`/`9000` free |
+| `make test-codecs` | Standalone codec and data-structure unit tests (HPACK, HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory pools, gateway, resolver, QUIC recovery, QUIC) | C compiler |
+| `make test-pq`, `make test-dsa` | ML-KEM / ML-DSA known-answer tests against the NIST ACVP vector subset | C compiler |
+| `sh test/static_analysis.sh` | Clang Static Analyzer over all C sources (zero-warning gate) | `clang` |
+| `sh test/asan_probe.sh` | Builds an ASan/UBSan server and exercises static + gateway paths | `gcc`, OpenSSL headers |
+| `python3 test/session_features_probe.py ./minnow` | WAF, error pages, keep-alive cap, route rate limit/mirror, admin token, log rotation, shutdown grace, config hardening, framing validation, HTTP/2 push | `python3` |
+| `sh test/run_qa.sh ./minnow` | Full QA catalog (see below) | `python3`, plus optional tools |
+| `bash test/acme_probe.sh` | Local ACME/PKI simulation (Pebble + ML-DSA CA + certificate serving) | Go, OpenSSL ≥ 3.5 for PQ serving; see `docs/ACME.md` |
+| `make fuzz` | Deterministic + seed-mutated parser stress harness with ASan/UBSan | `gcc` |
+| `make fuzz-libfuzzer FUZZ_SECONDS=30` | libFuzzer target over parsers, config, WS, DEFLATE, addresses and gateway | `clang` |
+| `make fuzz-afl` | Builds the AFL++ target (`fuzz_target_afl`; run with `afl-fuzz`) | AFL++ |
+| `make check` | `make` + `make test` + static analysis + ASan/UBSan | All of the above except fuzzers |
+
+Live tests start their own Minnow processes with temporary configurations and
+stop them on exit. `make test` uses fixed ports (starting at `18080`, with
+TLS on `18095`, `18098` and QUIC/HTTP/3 on higher ports); the
+session-features, ACME and QA probes use ephemeral ports or their own fixed
+ports. Stop any other Minnow instance before running the integration suite.
+
+## Integration suite (`make test`)
+
+`test/run_tests.sh` copies `minnow.conf` into a temporary directory, enables
+a Node proxy backend and a Python FastCGI responder, and runs a long series
+of curl/Python/OpenSSL checks covering:
+
+- static files, caching and revalidation, conditional requests, ranges,
+  `Expect: 100-continue`, chunked uploads and request-smuggling rejection;
+- reverse proxy, FastCGI, SSE and WebSocket routes;
+- TLS 1.2/1.3, SNI virtual hosts, session resumption, mTLS/CRL, OCSP stapling,
+  certificate compression, ECH, HTTP/2 and HTTP/3/QUIC (backend-gated);
+- API gateway authentication, rate limits, HMAC signing and transforms;
+- logging formats, rotation, runtime control, privilege drop, chroot and
+  config validation;
+- the probes below, plus the ML-KEM and ML-DSA known-answer tests.
+
+The final line is `passed: N failed: 0`; the suite exits nonzero on any
+failure. The 0.5 tree runs 693 checks on this host.
+
+## Codec and property tests
+
+`make test-codecs` builds and runs the standalone C unit tests:
+
+| Test | Covers |
+|---|---|
+| `test/test_hpack_h2` | RFC 7541 HPACK and RFC 9113 HTTP/2 frame codecs |
+| `test/test_qpack` | QPACK encoder/decoder |
+| `test/test_http3` | HTTP/3 framing and stream state |
+| `test/test_deflate` | DEFLATE/zlib/gzip implementation |
+| `test/test_simd` | Runtime-dispatched header scanning |
+| `test/test_memory` | Slab/pool allocators |
+| `test/test_gateway` | Gateway HMAC signing and transforms |
+| `test/test_resolver` | Backend hostname resolver |
+| `test/test_quic_recovery` | QUIC loss recovery and CUBIC |
+| `test/test_quic`, `test/test_quic_crypto` | QUIC transport and TLS integration |
+
+`test/test_properties.py` (Hypothesis, run by the QA runner) checks URL
+percent-decoding, traversal safety, response framing and HMAC signing against
+a live server. `test/install_qa_tools.sh` installs Hypothesis and `h2spec`
+into user locations.
+
+## Probe scripts
+
+Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
+
+| Script | Scope |
+|---|---|
+| `test/endpoint_probe.py` | Built-in `health_path` and Prometheus `metrics_path` endpoints (including `minnow_build_info{version="..."}`) |
+| `test/session_features_probe.py` | `deny_ip`/`deny_path`, `error_page`, `strict_host`, `max_requests_per_conn`, `route_rate_limit`, `route_mirror`, `admin_token`, `log_rotate_*`, `shutdown_grace`, config hardening (negative sizes, unset `${ENV}` secrets, oversized unix paths), backend `Content-Length` framing, HTTP/2 push |
+| `test/ops_probe.py` | `user`/`group`, `chroot`, `pid_file`, sd_notify readiness/reload/shutdown, fail-closed validation |
+| `test/priv_probe.py` | Root-only privilege drop/chroot in a user namespace (skips without unshare) |
+| `test/cache_probe.py` | Pre-fork cache preload and copy-on-write serving |
+| `test/gzip_probe.py` | Dynamic gzip, `Accept-Encoding` negotiation, `.br`/`.zst`/`.gz` sidecars, variant ETags |
+| `test/dict_probe.py` | RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
+| `test/h2_probe.py` | Wire-level HTTP/2 multiplexing, flow control, abuse cases |
+| `test/http_semantics_probe.py` | RFC 9110 preconditions and ranges over HTTP/1.1, h2c and h2 TLS |
+| `test/tls_probe.py`, `test/tls_reload_probe.py` | SNI, ALPN, resumption; live certificate/key/OCSP reload |
+| `test/mtls_probe.py` | Client-certificate modes, CRL revocation, per-SNI policy |
+| `test/cert_comp_probe.py` | RFC 8879 certificate compression (backend-gated) |
+| `test/ech_probe.py` | ECH configuration and handshake (OpenSSL ≥ 4) |
+| `test/quic_udp_probe.py`, `test/quic_tls_probe.py` | QUIC UDP ingress and QUIC TLS interop |
+| `test/http3_probe.py`, `test/aioquic_probe.py` | HTTP/3 client suite (compiled `test/h3_client.c`) and aioquic interop |
+| `test/gateway_probe.py` | API keys, rate limits, HMAC signing, transforms over HTTP/1.1, HTTP/2 and HTTP/3 |
+| `test/logging_probe.py` | JSON logging, SIGHUP rotation, async queue under backpressure |
+| `test/upload_cache_probe.py` | `100-continue`, chunked bodies, smuggling and cache-control overrides |
+| `test/dns_probe.py` | Backend DNS resolution and fail-closed validation |
+| `test/sse_probe.py`, `test/ws_probe.py` | SSE passthrough and WebSocket frame tunnels |
+| `test/perf_suite.py`, `test/stability_probe.py` | Throughput snapshots; slowloris, timeouts, reloads, pause/drain and resource-lease soak |
+| `test/bench_matrix.py`, `test/bench_regression.py`, `test/compare_probe.py` | Benchmark matrix, baseline regression gate, nginx/Caddy comparison |
+| `test/leak_probe.py` | Valgrind leak check |
+| `test/dependency_scan.py` | OSV lookup for vendored/system dependency versions |
+
+## Full QA runner
+
+```sh
+sh test/run_qa.sh ./minnow
+```
+
+Runs, in order: `make test-codecs`, `fuzz_lite`, libFuzzer (short),
+AFL++ (when installed), Hypothesis properties, h2spec conformance, perf
+suite, stability probe, benchmark matrix, benchmark regression, nginx/Caddy
+comparison, Valgrind leak check, ASan/UBSan probe, ACME simulation, Clang
+Static Analyzer and the OSV dependency scan. A step whose prerequisite tool
+is missing is reported as `QA-SKIP`; a failing step is `QA-FAIL` and the
+runner exits nonzero.
+
+Environment:
+
+- `FUZZ_SECONDS` — libFuzzer duration (default 5 in QA);
+- `QA_BENCH_COUNT` — request count for the benchmark regression gate
+  (default 800);
+- `OPENSSL_PREFIX` — OpenSSL install used by the ASan build and ACME probe.
+
+The benchmark regression gate compares against `test/bench_baseline.json`,
+which was recorded with a stripped OpenSSL-backend build. Run the gate with an
+OpenSSL build (for example `make TLS_BACKEND=openssl`) for an apples-to-apples
+result; an mbedTLS build lacks QUIC and differs in binary size. The ACME
+simulation step needs Go and is skipped when the toolchain is absent.
+
+## ACME and PKI simulation
+
+`bash test/acme_probe.sh` starts the vendored Pebble CA, an optional ML-DSA
+CA, a Minnow challenge server and TLS serving instances, and issues
+classical and post-quantum certificates through `test/acme-client`. See
+[`ACME.md`](ACME.md) for prerequisites, phases, ports and direct client
+usage.
+
+## Fuzzing
+
+- `test/fuzz_lite.c` (`make fuzz`) runs random and seed-mutated inputs
+  through the HTTP/1, HPACK, HTTP/2, QPACK, HTTP/3, QUIC and recovery codecs
+  with ASan/UBSan. Usage: `./test/fuzz_lite [iterations]`.
+- `test/fuzz_target.c` is the persistent harness for libFuzzer and AFL++. The
+  first input byte selects the target (`byte % 12`): 0 HTTP/1, 1 HPACK,
+  2 HTTP/2, 3 QPACK, 4 HTTP/3, 5 QUIC, 6 recovery, 7 config parser, 8
+  WebSocket handshake, 9 DEFLATE, 10 address parsing, 11 gateway.
+  - `make fuzz-libfuzzer FUZZ_SECONDS=30` runs libFuzzer.
+  - `make fuzz-afl` builds `test/fuzz_target_afl`; run it under `afl-fuzz`
+    (the QA runner does this for a few seconds when AFL++ is installed).
+  - `test/fuzz-corpus/` holds small seed inputs for the HTTP/1, chunked,
+    HTTP/2, JSON and POST paths; pass it to libFuzzer
+    (`./test/fuzz_target -max_total_time=30 test/fuzz-corpus`).
+
+## Release checks
+
+`make release` builds the stripped release variants, example bundles and zip
+archives under `release/`, smoke-testing each binary. `scripts/build_deb.sh`
+and `scripts/build_rpm.sh` produce distribution packages from the current
+tree (both default to the version in `src/common.h`, or take an explicit
+second argument). `release/SHA256SUMS` lists checksums for all artifacts.
