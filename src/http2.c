@@ -455,3 +455,49 @@ done:
     buffer_free(&block);
     return rc;
 }
+
+int http2_pack_push_promise(Hpack *enc, Buffer *out, uint32_t stream_id,
+                            uint32_t promised_stream_id,
+                            const HpackField *fields, size_t field_count,
+                            size_t max_frame_size, int use_huffman) {
+    Buffer block = {0};
+    Buffer payload = {0};
+    size_t off = 0;
+    int first = 1, rc = -1;
+    uint8_t psid[4];
+    if (!enc || !out || stream_id == 0 || (stream_id & 0x80000000u) ||
+        promised_stream_id == 0 || (promised_stream_id & 0x80000000u))
+        return -1;
+    if (max_frame_size < H2_DEFAULT_MAX_FRAME_SIZE)
+        max_frame_size = H2_DEFAULT_MAX_FRAME_SIZE;
+    if (max_frame_size > H2_MAX_FRAME_SIZE_LIMIT)
+        max_frame_size = H2_MAX_FRAME_SIZE_LIMIT;
+    if (hpack_encode(&block, enc, fields, field_count, use_huffman)) {
+        buffer_free(&block);
+        return -1;
+    }
+    /* Promised stream id prefix (4 bytes, R bit clear). */
+    psid[0] = (uint8_t)((promised_stream_id >> 24) & 0x7fu);
+    psid[1] = (uint8_t)((promised_stream_id >> 16) & 0xffu);
+    psid[2] = (uint8_t)((promised_stream_id >> 8) & 0xffu);
+    psid[3] = (uint8_t)(promised_stream_id & 0xffu);
+    if (buffer_append(&payload, psid, 4)) goto done2;
+    if (block.len && buffer_append(&payload, block.data, block.len)) goto done2;
+    while (first || off < payload.len) {
+        size_t n = payload.len - off;
+        uint8_t flags = 0;
+        uint8_t type = first ? H2_FRAME_PUSH_PROMISE : H2_FRAME_CONTINUATION;
+        if (n > max_frame_size) n = max_frame_size;
+        if (off + n == payload.len) flags |= H2_FLAG_END_HEADERS;
+        if (http2_pack_frame(out, type, flags, stream_id,
+                             payload.data ? payload.data + off : NULL, n))
+            goto done2;
+        off += n;
+        first = 0;
+    }
+    rc = 0;
+done2:
+    buffer_free(&block);
+    buffer_free(&payload);
+    return rc;
+}
