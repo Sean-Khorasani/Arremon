@@ -24,6 +24,7 @@
 #include "util.h"
 
 #include <stddef.h>
+#include <sys/types.h>
 
 #define MF_TLS_BACKEND_NONE    0 /* built without TLS (stub) */
 #define MF_TLS_BACKEND_MBEDTLS 1
@@ -270,5 +271,26 @@ int mf_quic_tls_handshake(MfQuicTls *qt);
 int mf_quic_tls_done(const MfQuicTls *qt);
 /* Negotiated ALPN protocol, or NULL before/without selection. */
 const char *mf_quic_tls_alpn(const MfQuicTls *qt);
+
+/* ---- Client-side TLS for upstream proxy connections ---- */
+typedef struct MfTlsClient MfTlsClient;
+
+/* Create a nonblocking TLS client over an already-connected fd.
+ * host: SNI/hostname to verify (may be NULL for no SNI/verification).
+ * verify: 1 = verify peer chain (and hostname when host is given),
+ *         0 = do not verify.
+ * ca_file: optional PEM CA bundle; NULL/"" uses the system trust store.
+ * Returns NULL on failure with a message in err. */
+MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
+                               const char *ca_file, char *err, size_t err_len);
+/* 0 = handshake complete, 1 = needs I/O (check want_read/want_write), -1 = error */
+int mf_tls_client_handshake(MfTlsClient *c);
+int mf_tls_client_want_read(const MfTlsClient *c);
+int mf_tls_client_want_write(const MfTlsClient *c);
+/* >0 bytes written, 0 = would block, -1 = error */
+ssize_t mf_tls_client_write(MfTlsClient *c, const void *data, size_t len);
+/* >0 bytes read, 0 = would block, -2 = clean EOF, -1 = error */
+ssize_t mf_tls_client_read(MfTlsClient *c, void *buf, size_t len);
+void mf_tls_client_free(MfTlsClient *c);
 
 #endif /* MF_TLS_API_H */
