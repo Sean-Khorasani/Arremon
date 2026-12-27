@@ -11,6 +11,12 @@ Process-wide directives are **global-only**: they are rejected inside
 `pid_file` and `acme_renew_hook`. Everything else may be set globally (as a
 default for every site) or inside a `server { }` block.
 
+`include <path|glob>` loads another configuration file (or every match of a
+shell glob) at global or block scope; relative paths resolve against the
+including file's directory, include nesting is limited to 16 levels, and
+relative *asset* paths inside included files still resolve against the main
+configuration file's directory.
+
 Sizes accept an optional `k`, `m` or `g` suffix (`16k`, `8m`, `1g`). Paths in
 `root`, `acme_challenge_dir`, `tls_*`, `log_file`, `chroot`, `pid_file` and
 route scripts/unix sockets are resolved relative to the configuration file’s
@@ -24,10 +30,10 @@ directory.
 | `max_connections N` | `1024` | Connection limit (`1..1048576`); enforced across workers through the shared control block and shared by every listener |
 | `shutdown_grace S` | `10` | Seconds (`0..3600`) the master waits for workers to drain in-flight requests on `SIGTERM`/`SIGINT`/`SIGUSR1`/`quit` before killing them |
 | `admin_listen none\|path` | `/tmp/mfws-admin-<uid>.sock` | Runtime control Unix socket (mode 0600); `none` disables runtime control |
-| `admin_token <secret>` | unset | When set, every admin command must be prefixed with `token <secret> ` (constant-time comparison) |
+| `admin_token <secret>` | unset | When set, every admin command must be prefixed with `token <secret> ` (constant-time comparison); the CLI accepts the secret via `MF_ADMIN_TOKEN` instead of argv |
 | `log_file path` | stderr | Append-only access/error log destination |
 | `log_rotate_size size` | `0` | Rotate `log_file` at this size (`0` disables built-in rotation) |
-| `log_rotate_count N` | `5` | Number of rotated generations kept as `path.1` .. `path.N` (`0..100`) |
+| `log_rotate_count N` | `5` | Number of rotated generations kept as `path.1` .. `path.N` (`1..100`) |
 | `user name`, `group name` | unset | Drop worker privileges after binding listeners (names or numeric ids) |
 | `chroot path` | unset | Chroot workers after startup (requires root; workers only) |
 | `pid_file path` | unset | Write and remove the master PID file |
@@ -61,8 +67,9 @@ directory.
 - `error_page <status> <path>` — serve `<root><path>` (HTML, first 64 KiB) for
   a `4xx`/`5xx` status; repeatable, up to 8 entries. HEAD requests and
   unreadable files use the built-in text error
-- `deny_ip <ip>` — block an IPv4/IPv6 literal with `403`; repeatable, up to 8.
-  Addresses are validated and canonicalized at config load
+- `deny_ip <ip>[\/<prefix>]` — block an IPv4/IPv6 literal or CIDR prefix
+  (for example `10.0.0.0/8`, `2001:db8::/32`) with `403`; repeatable, up to 8.
+  Addresses are validated, canonicalized and range-checked at config load
 - `deny_path <prefix>` — block a decoded path prefix with `403`; repeatable,
   up to 8 (plain string-prefix match, so `/admin` also blocks `/administrator`)
 
@@ -145,8 +152,8 @@ and the local Pebble-based ACME/PKI simulation.
 - `request_signing 0|1`, `signing_max_skew seconds` (default `300`),
   `signing_key <id> <secret>` (up to 16; environment expansion supported)
 - `request_header_set <name> <value>`, `request_header_remove <name>`,
-  `response_header_set <name> <value>`, `response_header_remove <name>` —
-  up to 16 rules each
+  `response_header_set <name> <value>` (alias: `add_header <name> <value>`),
+  `response_header_remove <name>` — up to 16 rules each
 - `response_body_replace <from> <to>` — up to 4 rules
 
 ### Upstreams and routes
