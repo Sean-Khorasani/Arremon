@@ -1450,6 +1450,144 @@ server {
         be.server_close()
 
 
+def scenario_proxy_cache(tmp):
+    """proxy_cache TTL caching and explicit purge through cache flush."""
+    counter = {'n': 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            counter['n'] += 1
+            body = ('cached-%d' % counter['n']).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    be = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=be.serve_forever, daemon=True).start()
+    port = free_port()
+    sock = os.path.join('/tmp', 'mf-sf-pcache-%d.sock' % os.getpid())
+    conf = '''workers 1
+admin_listen %s
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy_cache 30
+}
+''' % (sock, port, tmp, be.server_port)
+    proc = start(conf, name='pcache')
+    try:
+        if not wait_port(port) or not wait_file(sock):
+            bad('proxy cache: server did not start')
+            return
+        r1 = http1(port, '/api/x')
+        r2 = http1(port, '/api/x')
+        check('proxy_cache serves repeated GET from cache',
+              r1.status == 200 and r1.body == r2.body,
+              'r1=%r r2=%r' % (r1.body[:20], r2.body[:20]))
+        check('proxy_cache preserves X-Request-Id on hits',
+              r2.headers.get('x-request-id') not in (None, '-', ''),
+              'headers=%r' % (r2.headers,))
+        out = admin_cmd(sock, 'cache flush')
+        check('cache flush purges the proxy cache', 'OK' in out, 'got %r' % out)
+        r3 = http1(port, '/api/x')
+        check('proxy_cache refetches after purge', r3.body != r1.body,
+              'r1=%r r3=%r' % (r1.body[:20], r3.body[:20]))
+    finally:
+        stop(proc)
+        try:
+            os.unlink(sock)
+        except OSError:
+            pass
+        be.shutdown()
+        be.server_close()
+
+
+def scenario_upstream_tls(tmp):
+    """https:// proxy upstreams with CA verification and verify-off mode."""
+    import ssl
+    openssl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    if not openssl:
+        bad('upstream TLS: openssl CLI missing')
+        return
+    cert = os.path.join(tmp, 'up-cert.pem')
+    key = os.path.join(tmp, 'up-key.pem')
+    rc = subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048',
+                         '-keyout', key, '-out', cert, '-days', '1', '-nodes',
+                         '-subj', '/CN=localhost',
+                         '-addext', 'subjectAltName=DNS:localhost'],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if rc.returncode != 0:
+        bad('upstream TLS: could not generate test certificate')
+        return
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = b'tls-upstream-ok'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    be = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    be.socket = ctx.wrap_socket(be.socket, server_side=True)
+    threading.Thread(target=be.serve_forever, daemon=True).start()
+    port = free_port()
+    base = ('''workers 1
+admin_listen none
+%s
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api https://localhost:%d
+}
+''', port)
+    try:
+        conf = (base[0] % ('proxy_tls_ca ' + cert, port, tmp, be.server_port))
+        proc = start(conf, name='uptls')
+        try:
+            if not wait_port(port):
+                bad('upstream TLS: server did not start')
+                return
+            r = http1(port, '/api/x')
+            check('https proxy upstream verifies with proxy_tls_ca',
+                  r.status == 200 and r.body == b'tls-upstream-ok',
+                  'status=%s body=%r' % (r.status, r.body[:30]))
+        finally:
+            stop(proc)
+        conf2 = (base[0] % ('', port, tmp, be.server_port))
+        proc = start(conf2, name='uptls-noca')
+        try:
+            if wait_port(port):
+                r = http1(port, '/api/x')
+                check('https proxy upstream rejects untrusted certificate',
+                      r.status == 502, 'status=%s' % r.status)
+        finally:
+            stop(proc)
+        conf3 = (base[0] % ('proxy_tls_verify 0', port, tmp, be.server_port))
+        proc = start(conf3, name='uptls-insecure')
+        try:
+            if wait_port(port):
+                r = http1(port, '/api/x')
+                check('https proxy upstream works with proxy_tls_verify 0',
+                      r.status == 200 and r.body == b'tls-upstream-ok',
+                      'status=%s body=%r' % (r.status, r.body[:30]))
+        finally:
+            stop(proc)
+    finally:
+        be.shutdown()
+        be.server_close()
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1466,6 +1604,8 @@ def main():
         scenario_config_language,
         scenario_upstream_pool,
         scenario_route_limits_metrics,
+        scenario_proxy_cache,
+        scenario_upstream_tls,
     ]
     try:
         for fn in scenarios:
