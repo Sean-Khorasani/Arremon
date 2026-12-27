@@ -8,6 +8,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <glob.h>
 
 #ifndef _WIN32
 #include <sys/un.h> /* sockaddr_un: bound unix socket paths at config time */
@@ -668,7 +670,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (parse_size(words[1], &cfg->log_rotate_size)) BAD_VALUE();
     } else if (!strcmp(words[0], "log_rotate_count")) {
         REQUIRE(2);
-        if (parse_uint(words[1], 100, &cfg->log_rotate_count)) BAD_VALUE();
+        if (parse_uint(words[1], 100, &cfg->log_rotate_count) ||
+            !cfg->log_rotate_count) BAD_VALUE();
     } else if (!strcmp(words[0], "admin_token")) {
         REQUIRE(2);
         if (strlen(words[1]) >= sizeof(cfg->admin_token)) BAD_VALUE();
@@ -1111,22 +1114,48 @@ static int apply_directive(Parser *ps, char **words, int n) {
             copy_string(site->index, sizeof(site->index), words[1])) BAD_VALUE();
     } else if (!strcmp(words[0], "deny_ip")) {
         unsigned char bin[16];
-        char *dst;
+        char *dst, spec[64];
+        const char *slash;
+        int prefix = -1, family_bits = 0;
         if (!site) site = &cfg->sites[0];
-        if (n != 2) return parser_fail_at(ps, ps->line_no, "deny_ip expects <ip>");
+        if (n != 2) return parser_fail_at(ps, ps->line_no, "deny_ip expects <ip>[/<prefix>]");
         if (site->deny_ip_count >= 8) return parser_fail_at(ps, ps->line_no, "too many deny_ip");
+        if (strlen(words[1]) >= sizeof(spec))
+            return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal or CIDR prefix");
+        strcpy(spec, words[1]);
+        slash = strchr(spec, '/');
+        if (slash) {
+            char *end = NULL;
+            long pv;
+            if (slash == spec) return parser_fail_at(ps, ps->line_no, "deny_ip: missing address before '/'");
+            *((char *)slash) = 0;
+            errno = 0;
+            pv = strtol(slash + 1, &end, 10);
+            if (errno || !end || *end || end == slash + 1 || pv < 0 || pv > 128)
+                return parser_fail_at(ps, ps->line_no, "deny_ip: invalid CIDR prefix length");
+            prefix = (int)pv;
+        }
         dst = site->deny_ips[site->deny_ip_count];
         /* Validate and canonicalize the address so deny_ip catches typos at
          * startup instead of silently never matching, and so equivalent
          * IPv6 spellings compare equal to the peer address string. */
-        if (inet_pton(AF_INET, words[1], bin) == 1) {
+        if (inet_pton(AF_INET, spec, bin) == 1) {
+            family_bits = 32;
             if (!inet_ntop(AF_INET, bin, dst, 48))
                 return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
-        } else if (inet_pton(AF_INET6, words[1], bin) == 1) {
+        } else if (inet_pton(AF_INET6, spec, bin) == 1) {
+            family_bits = 128;
             if (!inet_ntop(AF_INET6, bin, dst, 48))
                 return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
         } else {
             return parser_fail_at(ps, ps->line_no, "deny_ip expects a valid IPv4/IPv6 literal");
+        }
+        if (prefix >= 0) {
+            if (prefix > family_bits) return parser_fail_at(ps, ps->line_no, "deny_ip: CIDR prefix too long for address family");
+            {
+                size_t dl = strlen(dst);
+                snprintf(dst + dl, 48 - dl, "/%d", prefix);
+            }
         }
         site->deny_ip_count++;
     } else if (!strcmp(words[0], "deny_path")) {
@@ -1401,9 +1430,12 @@ static int apply_directive(Parser *ps, char **words, int n) {
                                   "signing_max_skew expects 1..86400 seconds");
         site->signing_max_skew_line = ps->line_no;
     } else if (!strcmp(words[0], "request_header_set") ||
-               !strcmp(words[0], "response_header_set")) {
+               !strcmp(words[0], "response_header_set") ||
+               !strcmp(words[0], "add_header")) {
         MfHeaderRule *hr;
         int is_req = strncmp(words[0], "request_header_", 15) == 0;
+        /* add_header <Name> <Value> is an alias for response_header_set
+         * (response header injection, including HSTS/security headers). */
         if (!site) site = &cfg->sites[0];
         if (n != 3) return parser_fail_at(ps, ps->line_no,
                                           "%s expects <Name> <Value>", words[0]);
@@ -1842,42 +1874,32 @@ static char *find_block_delim(char *line, int want_open) {
     return NULL;
 }
 
-int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
+static int config_parse_file(Parser *ps, const char *path, int depth);
+
+/* Parse one configuration file (or an included fragment) into ps->cfg.
+ * `include <path|glob>` pulls in additional files; relative include paths
+ * are resolved against the including file's directory. */
+static int config_parse_file(Parser *ps, const char *path, int depth) {
+    Config *cfg = ps->cfg;
     FILE *file;
     char line[4096];
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
-    char abs_path[PATH_MAX]; /* glibc FORTIFY requires >= PATH_MAX for realpath */
-    const char *resolve_path = path;
-    Parser ps;
     int line_no = 0;
+    const char *saved_path = ps->path;
+    int saved_line = ps->line_no;
     file = fopen(path, "rb");
     if (!file) {
-        snprintf(error, error_len, "%s: %s", path, strerror(errno));
+        snprintf(ps->error, ps->error_len, "%s: %s", path, strerror(errno));
         return -1;
     }
-    /* Resolve the config file's own location so that relative paths written
-     * in it (root, FastCGI script, unix socket) join against an absolute
-     * directory regardless of the process working directory. */
-    if (realpath(path, abs_path)) resolve_path = abs_path;
-    ps.cfg = cfg;
-    ps.path = path;
-    ps.error = error;
-    ps.error_len = error_len;
-    ps.cur = NULL;
-    ps.in_block = 0;
-    ps.block_line = 0;
-    ps.depth = 0;
-    ps.line_no = 0;
+    ps->path = path;
     while (fgets(line, sizeof(line), file)) {
         char *words[5];
         int n;
         size_t len = strlen(line);
         line_no++;
-        ps.line_no = line_no;
+        ps->line_no = line_no;
         if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
-            set_error(error, error_len, path, line_no, "line too long");
+            set_error(ps->error, ps->error_len, path, line_no, "line too long");
             fclose(file);
             return -1;
         }
@@ -1897,19 +1919,19 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                 }
                 n = split_line(line, words, 4);
                 if (n != 1 || strcmp(words[0], "server")) {
-                    set_error(error, error_len, path, line_no,
+                    set_error(ps->error, ps->error_len, path, line_no,
                              "only \"server {\" blocks are supported");
                     fclose(file);
                     return -1;
                 }
                 if (cfg->site_count >= MF_MAX_SITES) {
-                    set_error(error, error_len, path, line_no,
+                    set_error(ps->error, ps->error_len, path, line_no,
                              "too many server blocks (max %d)", MF_MAX_SITES);
                     fclose(file);
                     return -1;
                 }
-                if (ps.depth) {
-                    set_error(error, error_len, path, line_no,
+                if (ps->depth) {
+                    set_error(ps->error, ps->error_len, path, line_no,
                              "server blocks cannot nest");
                     fclose(file);
                     return -1;
@@ -1971,24 +1993,24 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                 cfg->sites[cfg->site_count].tls_ech_config_line = 0;
                 cfg->sites[cfg->site_count].tls_first_line = 0;
                 cfg->site_count++;
-                ps.cur = &cfg->sites[cfg->site_count - 1];
-                ps.in_block = 1;
-                ps.block_line = line_no;
-                ps.depth = 1;
+                ps->cur = &cfg->sites[cfg->site_count - 1];
+                ps->in_block = 1;
+                ps->block_line = line_no;
+                ps->depth = 1;
                 continue;
             }
             if (close) {
                 int closes = 0;
                 char *p = close;
                 while ((p = strchr(p, '}'))) { closes++; p++; }
-                if (!ps.cur || ps.depth < 1) {
-                    set_error(error, error_len, path, line_no,
+                if (!ps->cur || ps->depth < 1) {
+                    set_error(ps->error, ps->error_len, path, line_no,
                              "unexpected '}' (no open server block)");
                     fclose(file);
                     return -1;
                 }
                 if (closes != 1) {
-                    set_error(error, error_len, path, line_no,
+                    set_error(ps->error, ps->error_len, path, line_no,
                              "server block must close with a single '}' on its own line");
                     fclose(file);
                     return -1;
@@ -1997,7 +2019,7 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                     char *p2 = line;
                     while (*p2 == ' ' || *p2 == '\t') p2++;
                     if (*p2 != '}') {
-                        set_error(error, error_len, path, line_no,
+                        set_error(ps->error, ps->error_len, path, line_no,
                                  "stray content before '}'");
                         fclose(file);
                         return -1;
@@ -2005,36 +2027,111 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                     p2++;
                     while (*p2 == ' ' || *p2 == '\t' || *p2 == '\r' || *p2 == '\n') p2++;
                     if (*p2 && *p2 != '#') {
-                        set_error(error, error_len, path, line_no,
+                        set_error(ps->error, ps->error_len, path, line_no,
                                  "stray content after '}'");
                         fclose(file);
                         return -1;
                     }
                 }
-                ps.depth = 0;
-                ps.cur = NULL;
-                ps.in_block = 0;
+                ps->depth = 0;
+                ps->cur = NULL;
+                ps->in_block = 0;
                 continue;
             }
         }
         n = split_line(line, words, 5);
         if (n < 0) {
-            set_error(error, error_len, path, line_no, "invalid quoting or too many fields");
+            set_error(ps->error, ps->error_len, path, line_no, "invalid quoting or too many fields");
             fclose(file);
             return -1;
         }
         if (!n) continue;
-        if (apply_directive(&ps, words, n)) {
+        if (!strcmp(words[0], "include")) {
+            if (n != 2 || !words[1][0]) {
+                set_error(ps->error, ps->error_len, path, line_no,
+                          "include expects a file path or glob pattern");
+                fclose(file);
+                return -1;
+            }
+            {
+                char pattern[MF_PATH_LEN * 2];
+                glob_t g;
+                size_t gi;
+                int gr;
+                if (words[1][0] == '/') {
+                    snprintf(pattern, sizeof(pattern), "%s", words[1]);
+                } else {
+                    const char *slash = strrchr(path, '/');
+                    if (slash) {
+                        size_t dl = (size_t)(slash - path + 1);
+                        if (dl + strlen(words[1]) >= sizeof(pattern)) {
+                            set_error(ps->error, ps->error_len, path, line_no,
+                                      "include path is too long");
+                            fclose(file);
+                            return -1;
+                        }
+                        memcpy(pattern, path, dl);
+                        strcpy(pattern + dl, words[1]);
+                    } else {
+                        snprintf(pattern, sizeof(pattern), "%s", words[1]);
+                    }
+                }
+                if (depth >= 16) {
+                    set_error(ps->error, ps->error_len, path, line_no,
+                              "include nesting too deep");
+                    fclose(file);
+                    return -1;
+                }
+                memset(&g, 0, sizeof(g));
+                gr = glob(pattern, 0, NULL, &g);
+                if (gr != 0 || g.gl_pathc == 0) {
+                    set_error(ps->error, ps->error_len, path, line_no,
+                              "include: no files match %s", words[1]);
+                    globfree(&g);
+                    fclose(file);
+                    return -1;
+                }
+                for (gi = 0; gi < g.gl_pathc; gi++) {
+                    if (config_parse_file(ps, g.gl_pathv[gi], depth + 1)) {
+                        globfree(&g);
+                        fclose(file);
+                        return -1;
+                    }
+                }
+                globfree(&g);
+            }
+            continue;
+        }
+        if (apply_directive(ps, words, n)) {
             fclose(file);
             return -1;
         }
     }
     if (ferror(file)) {
-        snprintf(error, error_len, "%s: read failed", path);
+        snprintf(ps->error, ps->error_len, "%s: read failed", path);
         fclose(file);
         return -1;
     }
     fclose(file);
+    ps->path = saved_path;
+    ps->line_no = saved_line;
+    return 0;
+}
+
+int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+    char abs_path[PATH_MAX]; /* glibc FORTIFY requires >= PATH_MAX for realpath */
+    const char *resolve_path = path;
+    Parser ps;
+    if (realpath(path, abs_path)) resolve_path = abs_path;
+    memset(&ps, 0, sizeof(ps));
+    ps.cfg = cfg;
+    ps.path = path;
+    ps.error = error;
+    ps.error_len = error_len;
+    if (config_parse_file(&ps, path, 0)) return -1;
     if (ps.cur) {
         set_error(error, error_len, path, ps.block_line, "unterminated server block");
         return -1;
