@@ -23,6 +23,9 @@
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 2
+# Local (git-ignored) build/tool cache used by the probe.
+LOCAL_DIR="${MF_LOCAL_DIR:-$ROOT/local}"
+mkdir -p "$LOCAL_DIR/acme-client"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/acme-probe-XXXXXX")
 PIDS=""
@@ -61,7 +64,7 @@ wait_port() { # wait_port <host:port> <timeout_s>
 
 # ---------------------------------------------------------------- build bits
 CLIENT_SRC="$ROOT/test/acme-client/main.go"
-CLIENT_BIN="/tmp/opencode/acme-client/acmeclient"
+CLIENT_BIN="$LOCAL_DIR/acme-client/acmeclient"
 if command -v go >/dev/null 2>&1; then
     if [ ! -x "$CLIENT_BIN" ] || [ "$CLIENT_SRC" -nt "$CLIENT_BIN" ]; then
         (cd "$ROOT/test/acme-client" && GOTOOLCHAIN=auto go build -o "$CLIENT_BIN" . ) \
@@ -73,8 +76,8 @@ else
     fail "go toolchain missing (needed to build the ACME client)"
 fi
 
-PEBBLE="/tmp/opencode/pebble-classical"
-PEBBLE_MLDSA="/tmp/opencode/pebble-mldsa"
+PEBBLE="$LOCAL_DIR/pebble-classical"
+PEBBLE_MLDSA="$LOCAL_DIR/pebble-mldsa"
 if [ -x "$PEBBLE" ]; then pass "pebble (classical CA) present"; else
     (cd "$ROOT/third-party/pebble" && GOTOOLCHAIN=auto go build -o "$PEBBLE" ./cmd/pebble) \
         && pass "build pebble" || fail "build pebble"
@@ -99,7 +102,7 @@ fi
 
 # OpenSSL-backend Minnow (needed for ML-DSA serving; OpenSSL >= 3.5 required)
 OSL_PREFIX="${OPENSSL_PREFIX:-$HOME/.local/openssl-4.1.1}"
-MINNOW_OSL="/tmp/opencode/minnow-openssl"
+MINNOW_OSL="$LOCAL_DIR/minnow-openssl"
 HAVE_OSL=0
 if [ -x "$OSL_PREFIX/bin/openssl" ] && [ -x "$ROOT/minnow" ]; then
     if [ ! -x "$MINNOW_OSL" ] || \
