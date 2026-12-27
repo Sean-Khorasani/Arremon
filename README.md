@@ -879,9 +879,13 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 ## Limitations and Scope
 
-- Linux is the primary platform; request bodies are bounded by `max_body` and
-  buffered before dispatch (no streaming upload relay). HTTP/1/HTTP/2/HTTP/3
-  requests over the cap are rejected with `413`. Proxy and FastCGI upstream
+- Linux is the primary platform; request bodies are bounded by `max_body`.
+  HTTP/1 requests to proxy/FastCGI routes with a body still arriving are
+  dispatched with headers only and the body is streamed to the upstream as it
+  arrives (bounded 256 KiB upload buffer, backpressure from the backend socket
+  and Content-Length/chunked framing relayed as received; `max_body` still
+  caps the total). Other routes and HTTP/2/HTTP/3 bodies are buffered before
+  dispatch, and requests over the cap are rejected with `413`. Proxy and FastCGI upstream
   connections are pooled per worker (up to 32 idle connections each, 30 s idle
   timeout, keep-alive reused). Upstream response header blocks are capped at
   64 KiB; responses above the 256 KiB streaming threshold use close-delimited
