@@ -191,6 +191,11 @@ wildcard, then `default_server`, then the first site on the listener.
 | `error_page <status> <path>` | Serve `<root><path>` (HTML, up to 64 KiB) for a `4xx`/`5xx` status; repeatable, up to 8 entries |
 | `deny_ip <ip>[\/<prefix>]` | Return `403` for a client IPv4/IPv6 address or CIDR prefix (e.g. `10.0.0.0/8`); repeatable, up to 8 |
 | `deny_path <prefix>` | Return `403` for a decoded path prefix; repeatable, up to 8 |
+| `alias <url-prefix> <dir>` | Serve URLs matching the prefix from `<dir>` instead of `root` (up to 4) |
+| `try_files <uri> ... <uri>\|=NNN` | When a static file is missing, try each candidate URI in order; the last value is a URI or a `=NNN` status |
+| `rewrite <prefix> <replacement>` | Replace a decoded path prefix before routing (up to 4 rules, applied once per request) |
+| `return <status> [url\|text]` | Answer every request directly: 3xx uses `url` as `Location` (with `$uri`/`$request_uri` expansion), others use `text` as the body |
+| `expires <duration>\|off` | Set static `Cache-Control: public, max-age=N` from a duration (`1h`, `30d`, `3600`) |
 
 Static responses include strong `ETag` and `Last-Modified` validators. Minnow
 supports:
