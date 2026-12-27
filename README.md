@@ -157,6 +157,9 @@ Rules and conventions:
 | `admin_listen <path>\|none` | Runtime control Unix socket; enabled by default at `/tmp/mfws-admin-<uid>.sock` |
 | `admin_token <secret>` | Require every admin command to be prefixed with `token <secret> ` (constant-time check) |
 | `acme_renew_hook "command"` | Shell command run by the master when the first site’s `tls_cert` mtime changes; quote multi-word commands |
+| `health_check_interval <s>` | Seconds between TCP health probes for proxy upstreams (default `5`; `0` disables active probing) |
+| `health_check_failures <n>` | Consecutive connect failures before an upstream is marked down (default `8`) |
+| `health_check_cooldown <s>` | Seconds a failed upstream stays marked down before traffic is retried (default `10`) |
 | `log_file <path>` | Global append-only log destination (default stderr); `SIGHUP` reopens after rotation |
 | `user <name\|uid>`, `group <name\|gid>` | Drop worker privileges after fork (master retains supervision) |
 | `chroot <dir>` | Chroot workers to this directory (requires root; roots/TLS files must be visible inside) |
@@ -411,13 +414,14 @@ Routes use longest-prefix matching:
 
 ```nginx
 proxy   /node 127.0.0.1:3000
+proxy   /node 127.0.0.1:3001   # second upstream: round-robin pool
 fastcgi /php  127.0.0.1:9000 /srv/app/index.php
 ws      /ws   127.0.0.1:4000
 route_rate_limit /node 100 60          # 100 requests per 60 s, then 429
-route_mirror     /node 127.0.0.1:3001  # best-effort shadow copy of requests
+route_mirror     /node 127.0.0.1:3002  # best-effort shadow copy of requests
 ```
 
-- **`proxy`** forwards HTTP/1.1 requests (including POST bodies and trailers).
+- **`proxy`** forwards HTTP/1.1 requests (including POST bodies and trailers). Repeating a `proxy` directive with the same prefix adds another upstream target (up to 5 total) and requests are distributed round-robin, skipping upstreams currently marked down by the health tracker (`health_check_*` globals).
   It rewrites `Host` to the upstream authority, preserves the client Host in
   `X-Forwarded-Host`, appends the client address to `X-Forwarded-For`, and sets
   `X-Real-IP` and `X-Forwarded-For-Server` (the local listener address).
