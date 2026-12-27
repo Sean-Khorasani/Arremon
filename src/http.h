@@ -32,6 +32,7 @@ typedef struct {
     int keep_alive;
     int priority_urgency;  /* 0-7 (default 7) */
     int priority_incremental;  /* non-negative */
+    int body_incomplete;       /* streaming upload: headers only, body pending */
 } HttpRequest;
 
 typedef struct { const char *p, *end; } HttpHeaderIter;
@@ -43,6 +44,10 @@ ptrdiff_t mf_header_end_c(const char *data, size_t len);
 /* 0 = complete, 1 = more input required, otherwise an HTTP error status. */
 int http_parse(HttpRequest *request, const char *data, size_t len,
                size_t max_header, size_t max_body);
+/* Parse request line + headers only (streaming uploads); sets body_incomplete
+ * when the request declares a body. Returns 0, 1 (more needed) or an HTTP error. */
+int http_parse_head(HttpRequest *request, const char *data, size_t len,
+                    size_t max_header);
 void http_header_iter_init(const HttpRequest *request, const char *data,
                            HttpHeaderIter *iter);
 int http_header_next(HttpHeaderIter *iter, Slice *name, Slice *value);
