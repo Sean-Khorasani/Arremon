@@ -2370,6 +2370,27 @@ if [ "$CERTC_PASSES" -lt 5 ]; then
 fi
 fuser -k 18146/tcp 18147/tcp 18148/tcp 18149/tcp >/dev/null 2>&1 || true
 
+# --- Automatic OCSP fetching / stapling (tls_ocsp_staple auto) --------------
+echo
+echo "--- Automatic OCSP fetch and stapling ---"
+OCSP_RC=0
+OCSP_OUT=$(timeout 180 python3 test/ocsp_probe.py 2>$TMP/ocsp.err) || OCSP_RC=$?
+if [ "$OCSP_RC" -eq 2 ]; then
+    ok "ocsp auto-fetch skipped ($(head -1 $TMP/ocsp.err))"
+else
+    while IFS= read -r oline; do
+        case "$oline" in
+            OCSP-PASS\ *) ok "ocsp: ${oline#OCSP-PASS }" ;;
+            OCSP-FAIL\ *) bad "ocsp: ${oline#OCSP-FAIL }" ;;
+        esac
+    done <<EOF
+$OCSP_OUT
+EOF
+    if [ "$OCSP_RC" -ne 0 ]; then
+        bad "ocsp_probe exited rc=$OCSP_RC ($(head -2 $TMP/ocsp.err))"
+    fi
+fi
+
 # --- mTLS client certificates & CRL enforcement -----------------------------
 echo
 echo "--- mTLS client certificates & CRL enforcement ---"
