@@ -125,7 +125,9 @@ server {
 Rules and conventions:
 
 - One level of `server { }` blocks is supported (no nesting). A flat file
-  without blocks is one implicit site.
+  without blocks is one implicit site. `include <path|glob>` pulls in another
+  config file or a set of snippets at global or block scope (relative paths
+  resolve against the including file, nesting up to 16 levels).
 - Relative paths in `root`, `acme_challenge_dir`, `tls_*`, `tls_crl`,
   `tls_ocsp_staple`, `tls_ech_*`, `tls_client_ca`, `log_file`, `chroot` and
   `pid_file` resolve against the config file’s directory.
@@ -187,7 +189,7 @@ wildcard, then `default_server`, then the first site on the listener.
 | `metrics_path <path>` | Built-in Prometheus text metrics endpoint (`/metrics`) |
 | `max_requests_per_conn <n>` | HTTP/1 keep-alive request cap per connection (default `0` = unlimited); the last response sends `Connection: close` |
 | `error_page <status> <path>` | Serve `<root><path>` (HTML, up to 64 KiB) for a `4xx`/`5xx` status; repeatable, up to 8 entries |
-| `deny_ip <ip>` | Return `403` for a client IPv4/IPv6 address; repeatable, up to 8 |
+| `deny_ip <ip>[\/<prefix>]` | Return `403` for a client IPv4/IPv6 address or CIDR prefix (e.g. `10.0.0.0/8`); repeatable, up to 8 |
 | `deny_path <prefix>` | Return `403` for a decoded path prefix; repeatable, up to 8 |
 
 Static responses include strong `ETag` and `Last-Modified` validators. Minnow
@@ -466,6 +468,7 @@ signing_max_skew 300
 request_header_remove X-API-Key
 request_header_set X-Gateway-Key $api_key_id
 response_header_set X-Gateway-Key $api_key_id
+add_header X-Frame-Options DENY   # alias of response_header_set
 response_body_replace hello world
 ```
 
@@ -573,7 +576,9 @@ The server binary is also the CLI client:
 Socket selection: `--admin <path>` (or `-a`) overrides `MFWS_ADMIN`, which
 overrides the default socket path. When `admin_listen` is customized, pass the
 same path to CLI commands. When `admin_token <secret>` is configured, prefix
-the command: `./minnow --admin /run/minnow-admin.sock token <secret> stats`.
+the command: `./minnow --admin /run/minnow-admin.sock token <secret> stats`,
+or set `MF_ADMIN_TOKEN=<secret>` in the environment (keeps the secret out of
+argv).
 Multi-word commands (`cache flush example.com`) are joined into one admin
 line by the CLI.
 
