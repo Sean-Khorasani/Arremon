@@ -516,13 +516,15 @@ static H3Stream *h3_get_stream(H3Conn *h3, uint64_t id, int is_uni) {
             victim = i;
             break;
         }
-        if (victim == SIZE_MAX && h3->streams[i].finished) victim = i;
+        if (victim == SIZE_MAX && h3->streams[i].finished &&
+            h3->streams[i].resp_body_fd < 0) victim = i;
     }
     if (victim == SIZE_MAX) {
         /* Reclaim a stream that already completed its request/response so
          * a long-lived HTTP/3 connection is not capped at 64 streams. */
         for (i = 0; i < H3_MAX_STREAMS; i++) {
-            if (h3->streams[i].in_use && h3->streams[i].finished) {
+            if (h3->streams[i].in_use && h3->streams[i].finished &&
+                h3->streams[i].resp_body_fd < 0) {
                 victim = i;
                 break;
             }
@@ -586,7 +588,7 @@ static uint64_t h3_stream_add_data(H3Conn *h3, H3Stream *st, uint64_t off,
         if (!covered) break;
     }
     if (off == expected) {
-        if (st->in.len > H3_STREAM_RX_MAX - len)
+        if (len > H3_STREAM_RX_MAX || st->in.len > H3_STREAM_RX_MAX - len)
             return H3_ERR_EXCESSIVE_LOAD;
         if (buffer_append(&st->in, data, len) != 0)
             return H3_ERR_INTERNAL_ERROR;
@@ -598,7 +600,8 @@ static uint64_t h3_stream_add_data(H3Conn *h3, H3Stream *st, uint64_t off,
             if (cend > expected) {
                 size_t skip = (size_t)(expected - c->off);
                 size_t add = c->len - skip;
-                if (st->in.len > H3_STREAM_RX_MAX - add)
+                if (add > H3_STREAM_RX_MAX ||
+                    st->in.len > H3_STREAM_RX_MAX - add)
                     return H3_ERR_EXCESSIVE_LOAD;
                 if (buffer_append(&st->in, c->data + skip, add) != 0)
                     return H3_ERR_INTERNAL_ERROR;
@@ -614,7 +617,7 @@ static uint64_t h3_stream_add_data(H3Conn *h3, H3Stream *st, uint64_t off,
         return 0;
     }
     /* off > expected: buffer out of order */
-    if (st->ooo_count >= H3_OOO_MAX_CHUNKS ||
+    if (st->ooo_count >= H3_OOO_MAX_CHUNKS || len > H3_OOO_MAX_BYTES ||
         st->ooo_bytes > H3_OOO_MAX_BYTES - len)
         return H3_ERR_EXCESSIVE_LOAD;
     {
@@ -1233,7 +1236,7 @@ static uint64_t h3_feed_capsules(H3Conn *h3, H3Stream *st,
                                  const uint8_t *data, size_t len) {
     size_t pos = 0;
     if (len) {
-        if (st->capsule_buf.len > 65536 - len)
+        if (len > 65536 || st->capsule_buf.len > 65536 - len)
             return H3_ERR_EXCESSIVE_LOAD;
         if (buffer_append(&st->capsule_buf, data, len) != 0)
             return H3_ERR_INTERNAL_ERROR;
@@ -1450,7 +1453,8 @@ static uint64_t h3_process_request(H3Conn *h3, H3Stream *st) {
             }
             if (st->req_trailers_done)
                 return H3_ERR_FRAME_UNEXPECTED;
-            if (st->req_body.len > H3_REQ_BODY_MAX - f.payload_len)
+            if (f.payload_len > H3_REQ_BODY_MAX ||
+                st->req_body.len > H3_REQ_BODY_MAX - f.payload_len)
                 return H3_ERR_EXCESSIVE_LOAD;
             if (f.payload_len &&
                 buffer_append(&st->req_body, f.payload, f.payload_len) != 0)
