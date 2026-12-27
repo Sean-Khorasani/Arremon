@@ -179,10 +179,11 @@ and the local Pebble-based ACME/PKI simulation.
   skipped using the global `health_check_*` settings
 - `fastcgi <prefix> <address> <script>`
 - `ws <prefix> <address>`
-- `route_rate_limit <prefix> <limit> <window>` — per-route fixed-window limit
-  (`limit 1..1000000`, `window 1..86400` seconds) for an already-declared
-  route prefix; excess requests get `429`. Counters are shared across workers
-  when the control block is available
+- `route_rate_limit <prefix> <limit> <window>` — per-client (client IP),
+  per-route fixed-window limit (`limit 1..1000000`, `window 1..86400`
+  seconds) for an already-declared route prefix; excess requests get `429`
+  with a `Retry-After` header. Buckets use a bounded 1024-entry per-worker
+  hash table and fail open if exhausted
 - `route_mirror <prefix> <address>` — best-effort copy of each request for an
   already-declared route prefix (max 128 in-flight copies, ~500 ms connect
   timeout, dropped when saturated)
