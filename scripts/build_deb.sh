@@ -6,6 +6,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TLS=${1:-mbedtls}
 VER=${2:-0.5}
 ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+OUT="$ROOT/release/$PLATFORM/packages"
 PKG=minnow_${VER}_${ARCH}
 STAGE=/tmp/${PKG}
 rm -rf "$STAGE"
@@ -27,5 +29,6 @@ Description: Fast compact web server for modern protocols
  Minnow is an event-driven web server supporting HTTP/1.1, HTTP/2,
  HTTP/3 over QUIC, TLS, reverse proxy, FastCGI, WebSocket, and more.
 CTRL
-dpkg-deb --build "$STAGE" "$ROOT/release/${PKG}.deb"
-echo "built: $ROOT/release/${PKG}.deb"
+mkdir -p "$OUT"
+dpkg-deb --build "$STAGE" "$OUT/${PKG}.deb"
+echo "built: $OUT/${PKG}.deb"
