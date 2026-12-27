@@ -1588,6 +1588,127 @@ server {
         be.server_close()
 
 
+def scenario_streaming_upload(tmp):
+    """HTTP/1 streaming request bodies to proxy routes: Content-Length and
+    chunked uploads larger than the in-memory threshold are relayed as they
+    arrive."""
+    import socketserver
+
+    class Backend(socketserver.BaseRequestHandler):
+        def handle(self):
+            data = b''
+            while b'\r\n\r\n' not in data:
+                b = self.request.recv(65536)
+                if not b:
+                    return
+                data += b
+            head, _, rest = data.partition(b'\r\n\r\n')
+            hdrs = {}
+            for ln in head.split(b'\r\n')[1:]:
+                if b':' in ln:
+                    k, v = ln.split(b':', 1)
+                    hdrs[k.strip().lower()] = v.strip()
+            n = 0
+            if b'content-length' in hdrs:
+                total = int(hdrs[b'content-length'])
+                buf = rest
+                while len(buf) < total:
+                    b = self.request.recv(65536)
+                    if not b:
+                        break
+                    buf += b
+                n = total
+            elif hdrs.get(b'transfer-encoding', b'').lower() == b'chunked':
+                buf = rest
+                while True:
+                    while b'\r\n' not in buf:
+                        buf += self.request.recv(65536)
+                    line, _, buf = buf.partition(b'\r\n')
+                    size = int(line.split(b';')[0], 16)
+                    if size == 0:
+                        while not buf.startswith(b'\r\n'):
+                            buf += self.request.recv(65536)
+                        break
+                    while len(buf) < size + 2:
+                        buf += self.request.recv(65536)
+                    n += size
+                    buf = buf[size + 2:]
+            te = 'chunked' if b'transfer-encoding' in hdrs else 'cl'
+            body = ('got=%d te=%s' % (n, te)).encode()
+            self.request.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'
+                                 % len(body) + body)
+
+    srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Backend)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    listen 127.0.0.1:%d
+    root %s
+    max_body 4m
+    proxy /up 127.0.0.1:%d
+}
+''' % (port, tmp, srv.server_address[1])
+    proc = start(conf, name='streamup')
+
+    def send_raw(req_bytes):
+        s = socket.create_connection(('127.0.0.1', port), 10)
+        s.settimeout(10)
+        s.sendall(req_bytes)
+        data = b''
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            data += b
+        s.close()
+        head, _, body = data.partition(b'\r\n\r\n')
+        return head.split(b'\r\n')[0], body
+
+    try:
+        if not wait_port(port):
+            bad('streaming upload: server did not start')
+            return
+        payload = b'x' * (600 * 1024)  # larger than the 256 KiB upload buffer
+        rep = (b'POST /up/x HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n'
+               b'Connection: close\r\n\r\n' % len(payload)) + payload
+        line, body = send_raw(rep)
+        check('streaming upload: Content-Length body relayed',
+              line == b'HTTP/1.1 200 OK' and body == b'got=614400 te=cl',
+              'line=%r body=%r' % (line, body[:30]))
+        # Chunked body split across many small writes to exercise the
+        # incremental chunk scanner.
+        chunked = b''
+        for off in range(0, len(payload), 65536):
+            part = payload[off:off + 65536]
+            chunked += b'%x\r\n' % len(part) + part + b'\r\n'
+        chunked += b'0\r\n\r\n'
+        s = socket.create_connection(('127.0.0.1', port), 10)
+        s.settimeout(10)
+        s.sendall(b'POST /up/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n'
+                  b'Connection: close\r\n\r\n')
+        for off in range(0, len(chunked), 4096):
+            s.sendall(chunked[off:off + 4096])
+        data = b''
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            data += b
+        s.close()
+        head, _, body = data.partition(b'\r\n\r\n')
+        check('streaming upload: chunked body relayed',
+              head.split(b'\r\n')[0] == b'HTTP/1.1 200 OK' and
+              body == b'got=614400 te=chunked',
+              'head=%r body=%r' % (head[:40], body[:30]))
+    finally:
+        stop(proc)
+        srv.shutdown()
+        srv.server_close()
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1606,6 +1727,7 @@ def main():
         scenario_route_limits_metrics,
         scenario_proxy_cache,
         scenario_upstream_tls,
+        scenario_streaming_upload,
     ]
     try:
         for fn in scenarios:
