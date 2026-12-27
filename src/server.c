@@ -209,6 +209,16 @@ struct Conn {
     int rewrite_used;       /* rewrite rule already applied */
     unsigned retry_after;   /* seconds; Retry-After for a 429 response */
     int proxy_cache_candidate; /* response may be stored in the proxy cache */
+    /* Streaming request upload (HTTP/1 proxy/FastCGI) */
+    int stream_upload;
+    int upload_chunked;
+    uint64_t upload_remaining; /* Content-Length bytes left to relay */
+    uint64_t upload_total;     /* raw body bytes relayed so far */
+    int upload_done;
+    unsigned upload_chunk_state;
+    uint64_t upload_chunk_rem;
+    unsigned upload_chunk_line;
+    int upload_chunk_have_digit;
 };
 
 static MfGateway g_gateway;
@@ -354,6 +364,8 @@ static void backend_ep_detach(Conn *c) {
 
 static void conn_close(Conn *c);
 static void handle_write(Conn *c);
+static void dispatch_request(Conn *c);
+static void send_interim_100(Conn *c);
 static void send_error(Conn *c, int status);
 static void conn_update(Conn *c);
 static void arm_request_deadline(Conn *c);
@@ -614,6 +626,15 @@ static void gateway_reset_request(Conn *c) {
     c->rewrite_used = 0;
     c->retry_after = 0;
     c->proxy_cache_candidate = 0;
+    c->stream_upload = 0;
+    c->upload_chunked = 0;
+    c->upload_remaining = 0;
+    c->upload_total = 0;
+    c->upload_done = 0;
+    c->upload_chunk_state = 0;
+    c->upload_chunk_rem = 0;
+    c->upload_chunk_line = 0;
+    c->upload_chunk_have_digit = 0;
 }
 
 static void gateway_make_vars(const Conn *c, MfGatewayVars *v) {
@@ -1089,6 +1110,7 @@ static void conn_update(Conn *c) {
          * for it. TLS connections may also need EPOLLIN/EPOLLOUT to flush
          * the record layer or process post-handshake messages. */
         int blk = (c->backend && backend_client_blocked(c->backend)) ? 1 : 0;
+        if (c->stream_upload && !c->upload_done) events |= EPOLLIN;
         c->watch_out = blk;
         if (!c->tls) {
             if (blk) events |= EPOLLOUT;
@@ -3031,6 +3053,49 @@ static void mirror_request(const Route *route, const char *data, size_t len) {
     pthread_mutex_unlock(&g_mirror_mu);
 }
 
+/* Resolve the virtual host from the Host header (SNI-aware). Sets
+ * c->site/c->cache; returns 0 on success, -1 when the host is rejected. */
+static int dispatch_resolve_host(Conn *c) {
+    {
+        char buf[MF_NAME_LEN];
+        Slice host = c->req.host;
+        const Listener *ln = &listeners[c->listener];
+        const Site *picked = NULL;
+        Slice norm = {NULL, 0};
+        int single = ln->site_mask && !(ln->site_mask & (ln->site_mask - 1));
+        if (single) {
+            unsigned idx = ln->default_site;
+            if (!(ln->site_mask & ((uint64_t)1 << idx))) idx = ln->first_site;
+            picked = &cfg.sites[idx];
+        }
+        if (!single || (picked && picked->strict_host)) {
+            const char *colon = memchr(host.p, ':', host.n);
+            size_t n = colon ? (size_t)(colon - host.p) : host.n;
+            size_t cap = sizeof(buf) - 1, i;
+            if (n > cap) n = cap;
+            for (i = 0; i < n; i++) {
+                char ch = host.p[i];
+                if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+                buf[i] = ch;
+            }
+            buf[n] = 0;
+            norm.p = buf;
+            norm.n = n;
+            if (!single)
+                picked = pick_site(ln, norm, c->tls ? c->site : NULL);
+        }
+        if (!picked || site_rejects_host(picked, norm))
+            return -1;
+        if (picked != c->site) {
+            c->site = picked;
+            c->cache = &caches[picked - cfg.sites];
+            if (c->ctl_slot != UINT32_MAX)
+                mf_conn_set_site(c->ctl_slot, (unsigned)(picked - cfg.sites));
+        }
+    }
+    return 0;
+}
+
 /* deny_ip matches a peer address against an exact IPv4/IPv6 literal or a
  * CIDR prefix ("10.0.0.0/8", "2001:db8::/32"). */
 static int deny_ip_matches(const char *client, const char *rule) {
@@ -3065,6 +3130,167 @@ static int deny_ip_matches(const char *client, const char *rule) {
         if ((ca[full] & mask) != (ra[full] & mask)) return 0;
     }
     return 1;
+}
+
+/* ---------- streaming request bodies (HTTP/1 proxy/FastCGI) ---------- */
+/* Advance the chunked-body completion scanner over relayed bytes.
+ * Returns 1 when the terminating chunk and trailers are complete, 0 when
+ * more bytes are needed, -1 on malformed chunk framing. */
+static int upload_chunk_scan(Conn *c, const char *data, size_t len) {
+    size_t i = 0;
+    while (i < len && c->upload_chunk_state != 8) {
+        unsigned char ch = (unsigned char)data[i++];
+        switch (c->upload_chunk_state) {
+        case 0: /* chunk-size line */
+            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                (ch >= 'A' && ch <= 'F')) {
+                unsigned d = (ch <= '9') ? (unsigned)(ch - '0')
+                                         : (unsigned)((ch | 0x20) - 'a' + 10);
+                if (c->upload_chunk_rem > (UINT64_MAX >> 4)) return -1;
+                c->upload_chunk_rem = (c->upload_chunk_rem << 4) | d;
+                c->upload_chunk_have_digit = 1;
+            } else if (ch == ';' || ch == ' ' || ch == '\t') {
+                if (!c->upload_chunk_have_digit) return -1;
+            } else if (ch == '\r') {
+                if (!c->upload_chunk_have_digit) return -1;
+                c->upload_chunk_state = 1;
+            } else {
+                return -1;
+            }
+            break;
+        case 1: /* LF after chunk-size line */
+            if (ch != '\n') return -1;
+            if (c->upload_chunk_rem == 0) {
+                c->upload_chunk_state = 5; /* trailer section */
+                c->upload_chunk_line = 0;
+            } else {
+                c->upload_chunk_state = 2;
+            }
+            break;
+        case 2: /* chunk data */
+            c->upload_chunk_rem--;
+            if (c->upload_chunk_rem == 0) c->upload_chunk_state = 3;
+            break;
+        case 3: /* CR after chunk data */
+            if (ch != '\r') return -1;
+            c->upload_chunk_state = 4;
+            break;
+        case 4: /* LF after chunk data */
+            if (ch != '\n') return -1;
+            c->upload_chunk_state = 0;
+            c->upload_chunk_rem = 0;
+            c->upload_chunk_have_digit = 0;
+            break;
+        case 5: /* trailer line */
+            if (ch == '\r') {
+                c->upload_chunk_state = (c->upload_chunk_line == 0) ? 7 : 6;
+            } else {
+                c->upload_chunk_line++;
+                if (c->upload_chunk_line > 8192) return -1;
+            }
+            break;
+        case 6: /* LF after a trailer line */
+            if (ch != '\n') return -1;
+            c->upload_chunk_state = 5;
+            c->upload_chunk_line = 0;
+            break;
+        case 7: /* LF ending the empty trailer line */
+            if (ch != '\n') return -1;
+            c->upload_chunk_state = 8;
+            break;
+        default:
+            break;
+        }
+    }
+    return c->upload_chunk_state == 8 ? 1 : 0;
+}
+
+/* Relay buffered client body bytes into the backend's upload queue,
+ * honouring its backpressure (accepted == 0 means wait for a write event). */
+static void stream_upload_drive(Conn *c) {
+    if (!c || !c->stream_upload || c->upload_done || c->closing) return;
+    while (c->in.len > 0) {
+        size_t want = c->in.len;
+        ssize_t acc;
+        if (!c->upload_chunked && (uint64_t)want > c->upload_remaining)
+            want = (size_t)c->upload_remaining;
+        if (!want) break;
+        acc = backend_upload_feed(c->backend, c->in.data, want);
+        if (acc < 0) { conn_close(c); return; }
+        if (acc == 0) break; /* backend send queue full: backpressure */
+        c->upload_total += (uint64_t)acc;
+        if (c->upload_total > c->site->max_body) {
+            conn_close(c); /* streamed body exceeds max_body */
+            return;
+        }
+        if (c->upload_chunked) {
+            int done = upload_chunk_scan(c, c->in.data, (size_t)acc);
+            memmove(c->in.data, c->in.data + acc, c->in.len - (size_t)acc);
+            c->in.len -= (size_t)acc;
+            if (c->in.data) c->in.data[c->in.len] = 0;
+            if (done < 0) { conn_close(c); return; }
+            if (done == 1) {
+                c->upload_done = 1;
+                backend_upload_finish(c->backend);
+                break;
+            }
+        } else {
+            memmove(c->in.data, c->in.data + acc, c->in.len - (size_t)acc);
+            c->in.len -= (size_t)acc;
+            if (c->in.data) c->in.data[c->in.len] = 0;
+            c->upload_remaining -= (uint64_t)acc;
+            if (c->upload_remaining == 0) {
+                c->upload_done = 1;
+                backend_upload_finish(c->backend);
+                break;
+            }
+        }
+    }
+}
+
+/* One nonblocking read of client body bytes during a streaming upload. */
+static void stream_upload_read(Conn *c) {
+    ssize_t n;
+    if (buffer_reserve(&c->in, 16384)) { conn_close(c); return; }
+    n = read(c->fd, c->in.data + c->in.len, c->in.cap - c->in.len - 1);
+    if (n > 0) {
+        c->in.len += (size_t)n;
+        c->in.data[c->in.len] = 0;
+    } else if (n == 0) {
+        conn_close(c);
+    }
+}
+
+/* Called when headers are complete but the body is still arriving. If the
+ * request targets a proxy/FastCGI route it is dispatched immediately and
+ * the body is streamed to the upstream (returns 1); otherwise returns 0 and
+ * the normal buffered path waits for the complete body. */
+static int try_stream_upload(Conn *c) {
+    HttpRequest hr;
+    char path[MF_PATH_LEN];
+    Slice q;
+    Route *route;
+    if (c->is_h2 || c->fake || c->stream_upload) return 0;
+    if (slice_ieq(c->req.method, "GET") || slice_ieq(c->req.method, "HEAD") ||
+        slice_ieq(c->req.method, "OPTIONS"))
+        return 0;
+    if (http_parse_head(&hr, c->in.data, c->in.len, c->site->max_header) != 0 ||
+        !hr.body_incomplete)
+        return 0;
+    if (hr.wire_len > hr.header_len &&
+        hr.wire_len - hr.header_len > c->site->max_body)
+        return 0; /* the normal parser rejects this with 413 */
+    if (dispatch_resolve_host(c) != 0) return 0;
+    if (c->site->request_signing) return 0; /* needs the complete body */
+    if (http_decode_path(hr.target, path, sizeof(path), &q) != 0) return 0;
+    route = config_route(c->site, path);
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI))
+        return 0;
+    if (hr.expect_continue && !c->sent_100_continue)
+        send_interim_100(c);
+    c->req = hr;
+    dispatch_request(c);
+    return (c->stream_upload || c->state != 0 || c->closing) ? 1 : 0;
 }
 
 static void dispatch_request(Conn *c) {
@@ -3106,50 +3332,10 @@ static void dispatch_request(Conn *c) {
         }
     }
 
-    /* Name-based vhost routing: resolve the server block from
-     * the Host header. HTTP/1.0 requests may omit Host, which is fine:
-     * pick_site falls back to the default_server / first site.
-     * Single-site listeners can skip Host normalization unless strict_host
-     * is enabled. */
-    {
-        char buf[MF_NAME_LEN];
-        Slice host = c->req.host;
-        const Listener *ln = &listeners[c->listener];
-        const Site *picked = NULL;
-        Slice norm = {NULL, 0};
-        int single = ln->site_mask && !(ln->site_mask & (ln->site_mask - 1));
-        if (single) {
-            unsigned idx = ln->default_site;
-            if (!(ln->site_mask & ((uint64_t)1 << idx))) idx = ln->first_site;
-            picked = &cfg.sites[idx];
-        }
-        if (!single || (picked && picked->strict_host)) {
-            const char *colon = memchr(host.p, ':', host.n);
-            size_t n = colon ? (size_t)(colon - host.p) : host.n;
-            size_t cap = sizeof(buf) - 1, i;
-            if (n > cap) n = cap;
-            for (i = 0; i < n; i++) {
-                char ch = host.p[i];
-                if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
-                buf[i] = ch;
-            }
-            buf[n] = 0;
-            norm.p = buf;
-            norm.n = n;
-            if (!single)
-                picked = pick_site(ln, norm, c->tls ? c->site : NULL);
-        }
-        if (!picked || site_rejects_host(picked, norm)) {
-            send_error(c, 421);
-            conn_update(c);
-            return;
-        }
-        if (picked != c->site) {
-            c->site = picked;
-            c->cache = &caches[picked - cfg.sites];
-            if (c->ctl_slot != UINT32_MAX)
-                mf_conn_set_site(c->ctl_slot, (unsigned)(picked - cfg.sites));
-        }
+    if (dispatch_resolve_host(c) != 0) {
+        send_error(c, 421);
+        conn_update(c);
+        return;
     }
     /* Built-in health/metrics endpoints bypass pause/redirect but still run
      * through API gateway rules below. */
@@ -3212,7 +3398,7 @@ static void dispatch_request(Conn *c) {
         if (have_stat)
             __atomic_fetch_add(&mf_ctl->sites[site_i].route_requests[route_i],
                                1, __ATOMIC_RELAXED);
-        if (route->has_mirror)
+        if (route->has_mirror && !c->req.body_incomplete)
             mirror_request(route, c->in.data, c->in.len);
         if (route->rl_enabled) {
             unsigned retry_after = 1;
@@ -3304,6 +3490,49 @@ static void dispatch_request(Conn *c) {
         dl_set(c, now_ms() + (uint64_t)c->site->backend_timeout * 1000);
         ws_update(c);
         conn_update(c);
+        return;
+    }
+    if (c->req.body_incomplete) {
+        /* Streaming request upload (route type was verified by
+         * try_stream_upload): send headers now, relay the body as it arrives. */
+        c->backend = backend_create(route->type, route, &req2, raw_headers,
+                                    c->client, c->local_addr, actual_port,
+                                    c->path, &c->client_io);
+        if (!c->backend) {
+            send_error(c, 502);
+            conn_update(c);
+            return;
+        }
+        c->stream_upload = 1;
+        c->upload_chunked = c->req.chunked;
+        c->upload_remaining = c->req.chunked ? 0 :
+            (c->req.wire_len > c->req.header_len
+                 ? (uint64_t)(c->req.wire_len - c->req.header_len) : 0);
+        c->upload_total = 0;
+        c->upload_done = 0;
+        c->upload_chunk_state = 0;
+        c->upload_chunk_rem = 0;
+        c->upload_chunk_line = 0;
+        c->upload_chunk_have_digit = 0;
+        c->state = 1;
+        c->be_fd = backend_fd(c->backend);
+        c->be_ep_done = 0;
+        dl_set(c, now_ms() + (uint64_t)c->site->backend_timeout * 1000);
+        backend_update(c);
+        /* Drop the header bytes: c->in now holds only body/pipelined data. */
+        if (c->in.len > c->req.header_len) {
+            memmove(c->in.data, c->in.data + c->req.header_len,
+                    c->in.len - c->req.header_len);
+            c->in.len -= c->req.header_len;
+            c->in.data[c->in.len] = 0;
+        } else {
+            c->in.len = 0;
+        }
+        stream_upload_drive(c);
+        if (!c->closing) {
+            backend_update(c);
+            conn_update(c);
+        }
         return;
     }
     c->backend = backend_create(route->type, route, &req2, raw_headers,
@@ -3509,6 +3738,10 @@ static int parse_and_dispatch(Conn *c) {
     int r = http_parse(&c->req, c->in.data, c->in.len, c->site->max_header,
                        c->site->max_body);
     if (r == 1) { /* need more data: emit 100 Continue if headers complete */
+        if (c->req.header_len > 0 && !c->is_h2 && !c->fake &&
+            (c->req.chunked || c->req.wire_len > c->req.header_len)) {
+            if (try_stream_upload(c)) return 0;
+        }
         if (c->req.header_len > 0 && !c->body_deadline_armed && !c->is_h2) {
             c->body_deadline_armed = 1;
             dl_set(c, now_ms() +
@@ -6356,6 +6589,10 @@ static void finish_request(Conn *c) {
                                         : (c->req.header_len + c->req.body_len);
     int keep = c->req.keep_alive && !stopping &&
                !(c->tls && (c->tls_eof || c->sock_eof));
+    if (c->stream_upload) {
+        consumed = 0; /* body bytes were removed from c->in as they arrived */
+        if (!c->upload_done) keep = 0;
+    }
     uint64_t finish_lat_us = c->req_start_us
                                  ? now_us() - c->req_start_us : 0;
 
@@ -11463,6 +11700,10 @@ static void handle_backend_events(Conn *c, uint32_t evts) {
         }
         if (r < 0) { send_error(c, backend_status(c->backend)); return; }
     }
+    if (c->stream_upload && !c->upload_done && !c->closing) {
+        stream_upload_drive(c);
+        if (c->closing) return;
+    }
     if (c->state == 1 && c->backend && !c->closing) {
         /* A streaming backend may have become blocked on a full client
          * socket: re-arm EPOLLOUT/EPOLLIN interest on the client fd. */
@@ -12335,6 +12576,20 @@ static void worker_loop(void) {
                     if (c->state == 0) {
                         if (c->tls) handle_tls_progress(c, 1);
                         else handle_request_bytes(c);
+                    } else if (c->state == 1 && c->stream_upload &&
+                               !c->upload_done) {
+                        if (c->tls) {
+                            if (tls_feed_and_decrypt(c)) {
+                                conn_close(c);
+                                continue;
+                            }
+                        } else {
+                            stream_upload_read(c);
+                        }
+                        stream_upload_drive(c);
+                        if (c->closing) continue;
+                        if (c->backend && c->state == 1) backend_update(c);
+                        conn_update(c);
                     } else if (c->tls && c->state == 1) {
                         if (tls_feed_and_decrypt(c)) {
                             conn_close(c);
