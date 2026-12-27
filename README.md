@@ -288,7 +288,7 @@ gateway auth/rate limits.
 | `tls_crl <file>` | CRL for client-certificate verification (enforced when mTLS is active) |
 | `tls_client_ca <file>` | CA bundle used to verify client certificates |
 | `tls_verify_client <0\|1\|optional\|required>` | Client certificate policy: off, required, or optional (default `0`) |
-| `tls_ocsp_staple <der>` | DER OCSP response; reloaded when the file mtime/size changes (OpenSSL backend; invalid replacements keep the last valid staple) |
+| `tls_ocsp_staple <der\|auto>` | DER OCSP response file (reloaded when mtime/size changes) or `auto` to fetch/refresh the staple from the certificate's AIA OCSP URL (OpenSSL backend; invalid replacements keep the last valid staple) |
 | `tls_cert_compression <0\|1>` | RFC 8879 zlib certificate compression (OpenSSL ≥ 4.0 built with zlib) |
 | `tls_cert_pq`, `tls_key_pq` | Optional ML-DSA dual-certificate pair (OpenSSL ≥ 3.5) |
 | `tls_ech_config`, `tls_ech_key` | Server-side ECH config and private key (OpenSSL ≥ 4.0) |
@@ -337,7 +337,10 @@ loaded per site and enforced as part of client-certificate verification.
 | OpenSSL ≥ 3.5 (tested 4.1.1) | yes | yes | yes | yes | yes | OpenSSL ≥ 4 |
 
 Unsupported directives fail closed with line-numbered configuration errors.
-`tls_ocsp_staple` is validated as a DER `OCSPResponse`; the OpenSSL backend
+`tls_ocsp_staple` is validated as a DER `OCSPResponse` (or `auto` to fetch it
+from the certificate's AIA OCSP responder, validating the signature against
+the issuer and the GOOD status, then refreshing every 30 minutes in a
+background thread); the OpenSSL backend
 periodically checks the file (about every 500 ms) and swaps in a new response
 without a config reload, retaining the previous valid response if a replacement
 is invalid. mbedTLS has no server OCSP stapling API, so `tls_ocsp_staple`
