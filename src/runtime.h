@@ -65,7 +65,9 @@ typedef struct {
      * re-reads the config file and swaps its own copy. */
     char config_path[MF_PATH_LEN];
     uint64_t config_gen;
-    volatile uint32_t config_lock; /* serializes config_path/config_gen publish */
+    volatile uint32_t config_lock;
+    /* Shared cache invalidation generation. */
+    volatile uint64_t cache_gen; /* serializes config_path/config_gen publish */
     /* Runtime logging state shared by every worker (logging.c):
      * log_level/log_format are the current global values; the bits in
      * log_override (MF_LOG_OVERRIDE_*) mark values explicitly changed via
@@ -82,6 +84,8 @@ typedef struct {
         volatile uint64_t err_4xx;
         volatile uint64_t err_5xx;
         volatile uint64_t bytes_out;
+        volatile uint32_t route_rl_count[MF_MAX_ROUTES];
+        volatile uint64_t route_rl_window[MF_MAX_ROUTES];
     } sites[MF_MAX_SITES];
     /* Shared API-gateway rate-limit state (used when workers > 1). */
     volatile uint32_t gateway_lock;               /* protects gateway */
