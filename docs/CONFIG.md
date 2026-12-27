@@ -176,6 +176,10 @@ and the local Pebble-based ACME/PKI simulation.
 
 ### Upstreams and routes
 
+- Request bodies for `proxy` and `fastcgi` routes are streamed on HTTP/1 when
+  the headers arrive before the body (Content-Length and chunked framing are
+  relayed as-is with end-to-end backpressure; the total is still capped by
+  `max_body`).
 - `proxy <prefix> <address|https://address>` — repeat with the same prefix
   to add more upstreams to a round-robin pool (up to 5 targets); unhealthy
   targets are skipped using the global `health_check_*` settings. Prefix the
