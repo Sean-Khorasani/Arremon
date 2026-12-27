@@ -151,8 +151,10 @@ usage.
 
 ## Release checks
 
-`make release` builds the stripped release variants, example bundles and zip
-archives under `release/`, smoke-testing each binary. `scripts/build_deb.sh`
-and `scripts/build_rpm.sh` produce distribution packages from the current
-tree (both default to the version in `src/common.h`, or take an explicit
-second argument). `release/SHA256SUMS` lists checksums for all artifacts.
+`make release` builds the stripped release variants, example bundles, zip
+archives and (when `dpkg-deb`/`rpmbuild` are installed) distribution packages
+under `release/`, smoke-testing each binary. `scripts/build_deb.sh` and
+`scripts/build_rpm.sh` produce the packages from the current tree (both
+default to the version in `src/common.h`, or take an explicit second
+argument) and write them to `release/<platform>/packages/`.
+`release/SHA256SUMS` lists checksums for all archives and packages.
