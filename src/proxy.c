@@ -859,10 +859,13 @@ static int proxy_client_blocked(const Backend *b);
 static int proxy_finished(const Backend *b);
 static const Buffer *proxy_resp_trailers(const Backend *b);
 
+static ssize_t proxy_upload_feed(Backend *b, const char *data, size_t len);
+static int proxy_upload_finish(Backend *b);
+
 static const BackendOps proxy_ops = {
     proxy_want, proxy_event, proxy_response, proxy_status, proxy_fd,
     proxy_free, proxy_streams, proxy_client_blocked, proxy_finished,
-    proxy_resp_trailers
+    proxy_resp_trailers, proxy_upload_feed, proxy_upload_finish
 };
 
 /* Formats the upstream address for the rewritten Host header. */
@@ -1010,7 +1013,8 @@ Backend *backend_create_proxy(const Route *route,
         buffer_free(&names);
         buffer_puts(&p->send, "\r\n");
     }
-    if (!fwd_trailers && !saw_cl && (request->body_len || request->chunked))
+    if (!fwd_trailers && !saw_cl && (request->body_len || request->chunked) &&
+        !(request->body_incomplete && request->chunked))
         buffer_printf(&p->send, "Content-Length: %zu\r\n", request->body_len);
     if (!saw_tp) {
         unsigned char rnd[24];
@@ -1041,6 +1045,8 @@ Backend *backend_create_proxy(const Route *route,
             }
         }
     }
+    if (request->body_incomplete && request->chunked)
+        buffer_puts(&p->send, "Transfer-Encoding: chunked\r\n");
     buffer_puts(&p->send, "Connection: keep-alive\r\n\r\n");
     if (fwd_trailers) {
         if (request->body_len) {
@@ -1051,11 +1057,13 @@ Backend *backend_create_proxy(const Route *route,
         buffer_puts(&p->send, "0\r\n");
         buffer_append(&p->send, request->trailers.p, request->trailers.n);
         buffer_puts(&p->send, "\r\n");
-    } else if (request->body_len) {
+    } else if (request->body_len && !request->body_incomplete) {
         buffer_append(&p->send, request->body, request->body_len);
     }
 
-    if (buffer_append(&p->req, p->send.data ? p->send.data : "", p->send.len)) {
+    if (request->body_incomplete) {
+        p->retried = 1; /* streaming uploads cannot replay the body */
+    } else if (buffer_append(&p->req, p->send.data ? p->send.data : "", p->send.len)) {
         proxy_destroy(p);
         return NULL;
     }
@@ -1134,6 +1142,24 @@ static int proxy_tls_advance(Proxy *p) {
 static ssize_t proxy_write_upstream(Proxy *p, const char *data, size_t len) {
     if (p->tls) return mf_tls_client_write(p->tc, data, len);
     return write(p->fd, data, len);
+}
+
+#define PROXY_UPLOAD_HIGH_WATER (256u * 1024u)
+
+static ssize_t proxy_upload_feed(Backend *b, const char *data, size_t len) {
+    Proxy *p = (Proxy *)b;
+    size_t room;
+    if (!p || p->done) return -1;
+    if (p->send.len >= PROXY_UPLOAD_HIGH_WATER) return 0;
+    room = PROXY_UPLOAD_HIGH_WATER - p->send.len;
+    if (len > room) len = room;
+    if (len && buffer_append(&p->send, data, len)) return -1;
+    return (ssize_t)len;
+}
+
+static int proxy_upload_finish(Backend *b) {
+    (void)b;
+    return 0; /* Content-Length framing completes the request implicitly */
 }
 
 static int proxy_want(const Backend *b) {
