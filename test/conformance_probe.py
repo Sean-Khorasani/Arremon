@@ -22,10 +22,13 @@ PORT = int(os.environ.get('MF_H2SPEC_PORT', '18220'))
 
 
 def find_h2spec():
+    repo_local = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        'local', 'bin', 'h2spec')
     for cand in (os.environ.get('H2SPEC'), os.environ.get('MF_H2SPEC'),
                  shutil.which('h2spec'),
                  os.path.expanduser('~/.local/bin/h2spec'),
-                 '/tmp/opencode/bin/h2spec'):
+                 repo_local):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return None
