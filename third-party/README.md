@@ -3,7 +3,7 @@
 Vendored third-party components used by Minnow's tests and TLS backends.
 The source snapshots are included in this repository with nested git metadata
 removed; pinned versions are recorded below. Build outputs (such as the
-Pebble binaries) are generated on demand under `/tmp/opencode`.
+Pebble binaries) are generated on demand under the git-ignored `local/` directory.
 
 | Directory | Project | Pinned | Role |
 |-----------|---------|--------|------|
@@ -15,15 +15,15 @@ Pebble binaries) are generated on demand under `/tmp/opencode`.
 
 ## Build notes
 
-- **pebble (classical CA):** `cd third-party/pebble && go build -o /tmp/opencode/pebble-classical ./cmd/pebble`.
+- **pebble (classical CA):** `cd third-party/pebble && go build -o ../../local/pebble-classical ./cmd/pebble`.
   Its config references test certs by relative path, so run it with
   `third-party/pebble` as the cwd — `test/acme_probe.sh` handles this and
-  builds `/tmp/opencode/pebble-classical` on demand.
+  builds `local/pebble-classical` on demand.
 - **pebble (ML-DSA CA):** requires `GOTOOLCHAIN=go1.27.0`; Pebble gates
   `crypto/mldsa` behind a `go1.27` build tag. Built to
-  `/tmp/opencode/pebble-mldsa` by the probe script.
+  `local/pebble-mldsa` by the probe script.
 - **OpenSSL-backend Minnow:** `make TLS_BACKEND=openssl
-  OPENSSL_PREFIX=$HOME/.local/openssl-4.1.1 TARGET=/tmp/opencode/minnow-openssl`.
+  OPENSSL_PREFIX=$HOME/.local/openssl-4.1.1 TARGET=local/minnow-openssl`.
   OpenSSL >= 3.5 is required for ML-DSA sig alg negotiation.
 
 ## Probe
