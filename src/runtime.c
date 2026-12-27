@@ -185,6 +185,22 @@ void mf_stat_request(unsigned idx, int status, uint64_t bytes) {
                            __ATOMIC_RELAXED);
 }
 
+/* Record one request duration into the per-site Prometheus histogram. */
+void mf_stat_latency(unsigned idx, uint64_t us) {
+    static const uint64_t bounds[MF_LAT_BUCKETS] = {
+        1000, 2500, 5000, 10000, 25000, 50000,
+        100000, 250000, 500000, 1000000, 2500000, 5000000
+    };
+    unsigned b = MF_LAT_BUCKETS;
+    unsigned i;
+    if (!mf_ctl || idx >= cfg.site_count) return;
+    for (i = 0; i < MF_LAT_BUCKETS; i++)
+        if (us <= bounds[i]) { b = i; break; }
+    __atomic_fetch_add(&mf_ctl->sites[idx].lat_buckets[b], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&mf_ctl->sites[idx].lat_sum_us, us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&mf_ctl->sites[idx].lat_count, 1u, __ATOMIC_RELAXED);
+}
+
 /* Process-shared spinlocks (short critical sections only). */
 static inline void ctl_spin_lock(volatile uint32_t *lock) {
     while (__atomic_exchange_n(lock, 1u, __ATOMIC_ACQUIRE)) {
