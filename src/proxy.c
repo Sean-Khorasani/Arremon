@@ -10,6 +10,7 @@
 #include <poll.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #ifndef _WIN32
+#include <sys/random.h>
 #include <sys/un.h>
 #include "resolver.h"
 #endif
@@ -40,6 +42,34 @@ typedef struct {
 } ProxyPoolEntry;
 
 static uint64_t proxy_now_ms(void);
+
+/* Fill buf with cryptographically random bytes (W3C traceparent IDs).
+ * Prefers getrandom(); falls back to /dev/urandom. */
+static int proxy_random_bytes(unsigned char *buf, size_t len) {
+    size_t off = 0;
+#ifdef __linux__
+    while (off < len) {
+        ssize_t n = getrandom(buf + off, len - off, 0);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    if (off == len) return 0;
+#endif
+    {
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        while (off < len) {
+            ssize_t n = read(fd, buf + off, len - off);
+            if (n > 0) { off += (size_t)n; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        close(fd);
+    }
+    return 0;
+}
 /* Backend health tracking: consecutive failures mark an upstream as down
  * for a cooldown window so we fail fast instead of hammering a dead backend. */
 #define PROXY_HEALTH_MAX 64
@@ -47,8 +77,11 @@ static uint64_t proxy_now_ms(void);
 #define PROXY_HEALTH_COOLDOWN_MS 10000ull
 typedef struct { Address addr; int failures; uint64_t down_until; int used; } ProxyHealth;
 static ProxyHealth proxy_health[PROXY_HEALTH_MAX];
+/* Shared between the worker event loop and the background probe thread. */
+static pthread_mutex_t proxy_health_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static ProxyHealth *proxy_health_of(const Address *a) {
+/* Caller must hold proxy_health_mu. */
+static ProxyHealth *proxy_health_of_locked(const Address *a) {
     unsigned i;
     for (i = 0; i < PROXY_HEALTH_MAX; i++)
         if (proxy_health[i].used && address_equal(&proxy_health[i].addr, a))
@@ -65,28 +98,38 @@ static ProxyHealth *proxy_health_of(const Address *a) {
 }
 
 static int proxy_health_is_down(const Address *a) {
-    ProxyHealth *h = proxy_health_of(a);
-    if (!h) return 0;
-    if (h->down_until && proxy_now_ms() < h->down_until) return 1;
-    if (h->down_until && proxy_now_ms() >= h->down_until) {
-        h->down_until = 0;
-        h->failures = 0;
+    ProxyHealth *h;
+    int down = 0;
+    pthread_mutex_lock(&proxy_health_mu);
+    h = proxy_health_of_locked(a);
+    if (h) {
+        if (h->down_until && proxy_now_ms() < h->down_until) down = 1;
+        if (h->down_until && proxy_now_ms() >= h->down_until) {
+            h->down_until = 0;
+            h->failures = 0;
+        }
     }
-    return 0;
+    pthread_mutex_unlock(&proxy_health_mu);
+    return down;
 }
 
 static void proxy_health_fail(const Address *a) {
-    ProxyHealth *h = proxy_health_of(a);
-    if (!h) return;
-    if (++h->failures >= PROXY_HEALTH_FAIL_THRESHOLD) {
+    ProxyHealth *h;
+    pthread_mutex_lock(&proxy_health_mu);
+    h = proxy_health_of_locked(a);
+    if (h && ++h->failures >= PROXY_HEALTH_FAIL_THRESHOLD) {
         h->down_until = proxy_now_ms() + PROXY_HEALTH_COOLDOWN_MS;
         h->failures = 0;
     }
+    pthread_mutex_unlock(&proxy_health_mu);
 }
 
 static void proxy_health_ok(const Address *a) {
-    ProxyHealth *h = proxy_health_of(a);
+    ProxyHealth *h;
+    pthread_mutex_lock(&proxy_health_mu);
+    h = proxy_health_of_locked(a);
     if (h) { h->failures = 0; h->down_until = 0; }
+    pthread_mutex_unlock(&proxy_health_mu);
 }
 
 #define PROXY_PROBE_INTERVAL_MS 5000
@@ -155,19 +198,21 @@ static void proxy_probe_run(void) {
 static void *proxy_probe_thread(void *arg) {
     (void)arg;
     for (;;) {
-        unsigned i;
+        unsigned i, n = 0;
+        Address addrs[PROXY_HEALTH_MAX];
         /* sleep in small chunks to allow process exit */
         for (int w = 0; w < PROXY_PROBE_INTERVAL_MS / 100; w++) {
             usleep(100000);
         }
-        for (i = 0; i < PROXY_HEALTH_MAX; i++) {
-            if (!proxy_health[i].used) continue;
-            if (probe_connect(&proxy_health[i].addr, PROXY_PROBE_TIMEOUT_MS) == 0) {
-                proxy_health[i].failures = 0;
-                proxy_health[i].down_until = 0;
-            } else {
-                proxy_health_fail(&proxy_health[i].addr);
-            }
+        pthread_mutex_lock(&proxy_health_mu);
+        for (i = 0; i < PROXY_HEALTH_MAX; i++)
+            if (proxy_health[i].used) addrs[n++] = proxy_health[i].addr;
+        pthread_mutex_unlock(&proxy_health_mu);
+        for (i = 0; i < n; i++) {
+            if (probe_connect(&addrs[i], PROXY_PROBE_TIMEOUT_MS) == 0)
+                proxy_health_ok(&addrs[i]);
+            else
+                proxy_health_fail(&addrs[i]);
         }
     }
     return NULL;
@@ -918,13 +963,33 @@ Backend *backend_create_proxy(const Route *route,
     if (!fwd_trailers && !saw_cl && (request->body_len || request->chunked))
         buffer_printf(&p->send, "Content-Length: %zu\r\n", request->body_len);
     if (!saw_tp) {
-        char tp[128];
-        /* Generate a W3C traceparent (trace-id 16 bytes, span-id 8 bytes). */
-        snprintf(tp, sizeof(tp),
-                 "traceparent: 00-%016llx%016llx-%016llx-01\r\n",
-                 (unsigned long long)proxy_now_ms(), (unsigned long long)(proxy_now_ms() ^ 0x9e3779b97f4a7c15ULL),
-                 (unsigned long long)(proxy_now_ms() * 31 + 7));
-        buffer_puts(&p->send, tp);
+        unsigned char rnd[24];
+        /* Generate a W3C traceparent: random 16-byte trace-id + 8-byte
+         * span-id (version 00, sampled). */
+        if (proxy_random_bytes(rnd, sizeof(rnd)) == 0) {
+            static const char hexd[] = "0123456789abcdef";
+            char tid[33], sid[17];
+            size_t bi;
+            int all_zero = 1;
+            for (bi = 0; bi < 16; bi++) {
+                tid[bi * 2] = hexd[rnd[bi] >> 4];
+                tid[bi * 2 + 1] = hexd[rnd[bi] & 0x0f];
+                if (rnd[bi]) all_zero = 0;
+            }
+            tid[32] = 0;
+            if (all_zero) tid[31] = '1';
+            for (bi = 0; bi < 8; bi++) {
+                sid[bi * 2] = hexd[rnd[16 + bi] >> 4];
+                sid[bi * 2 + 1] = hexd[rnd[16 + bi] & 0x0f];
+            }
+            sid[16] = 0;
+            {
+                char tp[128];
+                snprintf(tp, sizeof(tp), "traceparent: 00-%s-%s-01\r\n",
+                         tid, sid);
+                buffer_puts(&p->send, tp);
+            }
+        }
     }
     buffer_puts(&p->send, "Connection: keep-alive\r\n\r\n");
     if (fwd_trailers) {
