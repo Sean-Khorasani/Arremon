@@ -184,5 +184,12 @@ int http2_pack_headers(Hpack *enc, Buffer *out, uint32_t stream_id,
                        int end_stream, const HpackField *fields,
                        size_t field_count, size_t max_frame_size,
                        int use_huffman);
+/* Emits PUSH_PROMISE (+ CONTINUATION) on stream_id for promised_stream_id,
+ * with HPACK-encoded request fields (":method","path",":scheme",":authority").
+ * Returns 0 on success, -1 on error. */
+int http2_pack_push_promise(Hpack *enc, Buffer *out, uint32_t stream_id,
+                            uint32_t promised_stream_id,
+                            const HpackField *fields, size_t field_count,
+                            size_t max_frame_size, int use_huffman);
 
 #endif /* MF_HTTP2_H */
