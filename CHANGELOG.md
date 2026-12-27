@@ -25,8 +25,12 @@
   HTTP/1 header-count limit (128); removed the unused io_uring module.
 - Tests and packaging: `test/session_features_probe.py`, ACME simulation in
   `test/run_qa.sh`, libFuzzer dispatch covers config/WebSocket/DEFLATE/address/
-  gateway with a seed corpus, CI workflow, Debian/RPM packaging scripts,
-  systemd unit, Dockerfile, man page.
+  gateway with a seed corpus, CI workflow, Debian/RPM packaging scripts
+  (packages written to `release/<platform>/packages/` and included in
+  `release/SHA256SUMS`), systemd unit, Dockerfile, man page.
+- Vendored ACME reference sources (`third-party/pebble`, `lego`, `acme.sh`,
+  `step-ca`) are included in the repository so the ACME simulation can be
+  rebuilt from a clone.
 - Docs: `README.md`, `docs/CONFIG.md`, `docs/ACME.md`, `docs/TESTING.md`,
   `CHANGELOG.md`.
 
