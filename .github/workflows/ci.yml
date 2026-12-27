@@ -1,0 +1,31 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        tls: [mbedtls, openssl]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          if [ "${{ matrix.tls }}" = "openssl" ]; then
+            sudo apt-get update && sudo apt-get install -y libssl-dev
+            make TLS_BACKEND=openssl -j$(nproc)
+          else
+            make -j$(nproc)
+          fi
+      - name: Unit tests
+        run: make test-codecs
+      - name: Integration tests
+        run: make test
+      - name: Static analysis
+        run: sh test/static_analysis.sh
+      - name: ASan/UBSan
+        run: sh test/asan_probe.sh
+      - name: Fuzz (libFuzzer, 30s)
+        run: |
+          mkdir -p /tmp/minnow-corpus
+          make fuzz-libfuzzer FUZZ_SECONDS=30
+          ./test/fuzz_target -max_total_time=30 -artifact_prefix=/tmp/minnow-corpus/ test/fuzz-corpus || true
