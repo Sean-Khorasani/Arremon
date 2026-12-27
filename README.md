@@ -228,10 +228,13 @@ redirect https://example.com/
 Prometheus text metrics (`minnow_up`, `minnow_uptime_seconds`,
 `minnow_workers`, `minnow_build_info`, and per-site `minnow_requests_total`,
 `minnow_requests_4xx_total`, `minnow_requests_5xx_total`,
-`minnow_bytes_sent_total`, `minnow_active_connections`, `minnow_site_state`
-labelled by `site` and `server_name`). They work over HTTP/1.1, HTTP/2 and
-HTTP/3, bypass pause/redirect/response transforms, and still pass through
-configured API gateway auth/rate limits.
+`minnow_bytes_sent_total`, `minnow_active_connections`, `minnow_site_state`,
+a `minnow_request_duration_seconds` histogram (1 ms–5 s buckets plus sum and
+count), and per-route `minnow_route_requests_total` /
+`minnow_route_rate_limited_total` series labelled by `site`, `server_name`
+and `route`). They work over HTTP/1.1, HTTP/2 and HTTP/3, bypass
+pause/redirect/response transforms, and still pass through configured API
+gateway auth/rate limits.
 
 ### Compression and precompressed assets
 
@@ -443,10 +446,11 @@ route_mirror     /node 127.0.0.1:3002  # best-effort shadow copy of requests
   `MFWS/1 <target> <client-ip>\n` to the backend and tunnels raw frames after
   the backend confirms. Established tunnels have no idle deadline; the backend
   owns framing, ping/pong and subprotocols.
-- **`route_rate_limit <prefix> <limit> <window>`** applies a fixed-window
-  counter to requests matching a previously declared route prefix (limit
-  `1..1000000`, window `1..86400` seconds); over-limit requests receive `429`.
-  Counters are shared across workers through the control block when available.
+- **`route_rate_limit <prefix> <limit> <window>`** applies a per-client
+  fixed-window counter (keyed by route and client IP) to requests matching a
+  previously declared route prefix (limit `1..1000000`, window `1..86400`
+  seconds); over-limit requests receive `429` with `Retry-After`. Buckets live
+  in a bounded 1024-entry hash table per worker (overflow fails open).
 - **`route_mirror <prefix> <address>`** sends a best-effort copy of each
   matching request (headers and body) to a shadow backend over a detached
   thread. Up to 128 copies may be in flight, connects give up after about
