@@ -245,6 +245,32 @@ def main():
               flush=True)
         return 1
 
+    def run_client_mode(args, env, label, timeout=45):
+        try:
+            cp = subprocess.run([client_bin] + args, capture_output=True,
+                                text=True, timeout=timeout, env=env)
+            out = (cp.stdout or '') + (cp.stderr or '')
+            rc = cp.returncode
+        except subprocess.TimeoutExpired as ex:
+            out = ((ex.stdout or b'').decode(errors='replace')
+                   if isinstance(ex.stdout, bytes) else (ex.stdout or ''))
+            out += ((ex.stderr or b'').decode(errors='replace')
+                    if isinstance(ex.stderr, bytes) else (ex.stderr or ''))
+            rc = -1
+        if os.environ.get('MF_H3_DEBUG'):
+            print(out, file=sys.stderr)
+        seen = 0
+        for line in out.splitlines():
+            if line.startswith('H3C-PASS '):
+                check(label + ':' + line[len('H3C-PASS '):].strip(), True)
+                seen += 1
+            elif line.startswith('H3C-FAIL '):
+                check(label + ':' + line[len('H3C-FAIL '):].strip(), False)
+                seen += 1
+        check(label + ':ran', seen > 0 and rc == 0,
+              'rc=%d out=%s' % (rc, out[-500:]))
+        return out, rc
+
     root = os.path.join(TMP, 'root')
     os.makedirs(root, exist_ok=True)
     with open(os.path.join(root, 'index.html'), 'w') as f:
@@ -364,6 +390,96 @@ def main():
         stop_proc(p)
         for bp in (b_node, b_fcgi, b_ws, b_stream):
             stop_proc(bp)
+
+    # HTTP/3 async module pause/resume, timeout and disconnect cleanup.
+    async_mod = os.path.join(ROOT_DIR, 'build', 'modules',
+                             'libminnow_mod_test_async.so')
+    if not (os.path.exists(async_mod) and
+            os.path.exists(async_mod + '.manifest')):
+        print('H3-SKIP async module tests (build/modules test_async missing)')
+    else:
+        env = dict(os.environ)
+        env['LD_LIBRARY_PATH'] = (os.path.join(prefix, 'lib') + ':' +
+                                  env.get('LD_LIBRARY_PATH', ''))
+        b_async = start_backend(['node', os.path.join(HERE, 'node_backend.js'),
+                                 '18190'], 'node_async.log')
+        async_conf = ('workers 1\n'
+                      'module_dir %s\n'
+                      'module test_async {\n'
+                      '    async_path /node\n'
+                      '    delay_ms 150\n'
+                      '    header_name X-Mod-Injected\n'
+                      '    header_value async-ok\n'
+                      '}\n'
+                      'server {\n'
+                      '    listen 127.0.0.1:%d\n'
+                      '    root %s\n'
+                      '    tls_cert %s\n'
+                      '    tls_key %s\n'
+                      '    quic_listen 127.0.0.1:%d\n'
+                      '    quic_idle_timeout 10\n'
+                      '    proxy /node 127.0.0.1:18190\n'
+                      '}\n' % (os.path.join(ROOT_DIR, 'build', 'modules'),
+                                TCP_PORT, root, CERT, KEY, UDP_PORT))
+        wait_port(18190)
+        p_async = start_server(async_conf)
+        try:
+            run_client_mode([str(UDP_PORT), 'async'], env, 'h3async', 30)
+            run_client_mode([str(UDP_PORT), 'fetch', '/index.html', '200'],
+                            env, 'h3async-after', 20)
+            check('h3async:server-alive', p_async.poll() is None)
+        finally:
+            stop_proc(p_async)
+            stop_proc(b_async)
+
+        deny_conf = ('workers 1\n'
+                     'module_dir %s\n'
+                     'module test_async {\n'
+                     '    async_path /async\n'
+                     '    delay_ms 60\n'
+                     '    deny 1\n'
+                     '}\n'
+                     'server {\n'
+                     '    listen 127.0.0.1:%d\n'
+                     '    root %s\n'
+                     '    tls_cert %s\n'
+                     '    tls_key %s\n'
+                     '    quic_listen 127.0.0.1:%d\n'
+                     '    quic_idle_timeout 10\n'
+                     '}\n' % (os.path.join(ROOT_DIR, 'build', 'modules'),
+                               TCP_PORT, root, CERT, KEY, UDP_PORT))
+        p_deny = start_server(deny_conf)
+        try:
+            run_client_mode([str(UDP_PORT), 'fetch', '/async', '403',
+                             'async denied'], env, 'h3deny', 20)
+        finally:
+            stop_proc(p_deny)
+
+        timeout_conf = ('workers 1\n'
+                        'module_timeout 200\n'
+                        'module_dir %s\n'
+                        'module test_async {\n'
+                        '    async_path /async\n'
+                        '    delay_ms 800\n'
+                        '}\n'
+                        'server {\n'
+                        '    listen 127.0.0.1:%d\n'
+                        '    root %s\n'
+                        '    tls_cert %s\n'
+                        '    tls_key %s\n'
+                        '    quic_listen 127.0.0.1:%d\n'
+                        '    quic_idle_timeout 10\n'
+                        '}\n' % (os.path.join(ROOT_DIR, 'build', 'modules'),
+                                  TCP_PORT, root, CERT, KEY, UDP_PORT))
+        p_to = start_server(timeout_conf)
+        try:
+            run_client_mode([str(UDP_PORT), 'fetch', '/async', '504'],
+                            env, 'h3timeout', 20)
+            run_client_mode([str(UDP_PORT), 'fetch', '/index.html', '200'],
+                            env, 'h3timeout-after', 20)
+            check('h3timeout:server-alive', p_to.poll() is None)
+        finally:
+            stop_proc(p_to)
 
     # Graceful shutdown: GOAWAY advertises the last accepted request stream
     # (stream 0) on the control stream while the server drains on SIGTERM.
