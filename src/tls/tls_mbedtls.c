@@ -376,6 +376,13 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
         if (error && error_len) snprintf(error, error_len, "missing cert or key path");
         return -1;
     }
+    if (!strncmp(source->key_path, "pkcs11:", 7) ||
+        !strncmp(source->key_path, "provider:", 9)) {
+        if (error && error_len)
+            snprintf(error, error_len,
+                     "external TLS key providers require the OpenSSL backend");
+        return -1;
+    }
     if (source->pq_cert_path[0] || source->pq_key_path[0]) {
         if (error && error_len)
             snprintf(error, error_len,
