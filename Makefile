@@ -83,7 +83,7 @@ $(TLS_STAMP): FORCE
 FORCE:
 
 $(TARGET): $(OBJS) $(TLS_DEPS) $(TLS_STAMP)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--gc-sections -o $@ $(LINK_OBJS) $(TLS_LIBS) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--gc-sections -o $@ $(LINK_OBJS) $(TLS_LIBS) $(LDFLAGS) -ldl
 
 MBEDTLS_PATCHES := $(wildcard $(MBEDTLS_DIR)/patches/*.patch)
 $(MBEDTLS_A): $(MBEDTLS_DIR)/Makefile $(MBEDTLS_PATCHES) $(MBEDTLS_DIR)/entropy_alt.c $(wildcard $(MBEDTLS_DIR)/library/*.c $(MBEDTLS_DIR)/library/*.h $(MBEDTLS_DIR)/include/mbedtls/*.h)
