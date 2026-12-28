@@ -2573,6 +2573,10 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                 for (t = 0; t < 7; t++) {
                     if (!tf[t].field[0]) continue;
                     if (t == 3 && !strcmp(tf[t].field, "auto")) continue;
+                    if ((t == 1 || t == 5) &&
+                        (!strncmp(tf[t].field, "pkcs11:", 7) ||
+                         !strncmp(tf[t].field, "provider:", 9)))
+                        continue;
                     if (resolve_relative(tf[t].field, tf[t].cap, resolve_path)) {
                         set_error(error, error_len, path,
                                   tf[t].line ? tf[t].line : site->tls_listen_line[0],
@@ -2585,6 +2589,10 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
                         int line;
                         if (!tf[t].field[0]) continue;
                         if (t == 3 && !strcmp(tf[t].field, "auto")) continue;
+                        if ((t == 1 || t == 5) &&
+                            (!strncmp(tf[t].field, "pkcs11:", 7) ||
+                             !strncmp(tf[t].field, "provider:", 9)))
+                            continue;
                         line = tf[t].line ? tf[t].line : site->tls_listen_line[0];
                         if (access(tf[t].field, R_OK) != 0) {
                             set_error(error, error_len, path, line,
