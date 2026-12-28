@@ -24,6 +24,9 @@
 #define H3_OOO_MAX_CHUNKS   256
 #define H3_OOO_MAX_BYTES    (2u * 1024u * 1024u)
 #define H3_REQ_BODY_MAX     (1024u * 1024u)
+/* Hard ceiling for early-dispatched streamed bodies; configured site
+ * max_body is enforced by the server-side upload sink. */
+#define H3_STREAMED_BODY_MAX (64u * 1024u * 1024u)
 
 /* ---------- QUIC variable-length integers (RFC 9000 §16) ---------- */
 
@@ -312,6 +315,8 @@ typedef struct {
     size_t req_trailer_count;
     Buffer capsule_buf;
     int req_deferred;         /* serve() returned H3_SERVE_DEFERRED */
+    int req_streamed;         /* serve_stream() took ownership of request */
+    uint64_t req_body_total;  /* DATA payload octets seen (streamed path) */
     int req_denied;           /* request-body filter rejected the request */
     int req_deny_status;
     int req_body_released;
@@ -1187,6 +1192,18 @@ static uint64_t h3_finalize_request(H3Conn *h3, H3Stream *st) {
         st->req_served = 1;
         return rc;
     }
+    if (st->req_streamed) {
+        H3Request req;
+        if (st->has_content_length &&
+            st->content_length != st->req_body_total)
+            return H3_ERR_MESSAGE_ERROR;
+        h3_fill_head_req(st, &req);
+        if (h3->cb.req_stream_end)
+            h3->cb.req_stream_end(h3->cb.arg, st->id, &req);
+        h3_stream_release_request(h3, st);
+        st->req_served = 1;
+        return 0;
+    }
     if (st->has_content_length && st->content_length != st->req_body.len)
         return H3_ERR_MESSAGE_ERROR;
     if (h3_invoke_serve(h3, st, &resp)) {
@@ -1497,6 +1514,33 @@ static uint64_t h3_process_request(H3Conn *h3, H3Stream *st) {
                 return H3_ERR_FRAME_UNEXPECTED;
             if (st->req_denied)
                 break;
+            if (st->req_streamed) {
+                if (f.payload_len > H3_STREAMED_BODY_MAX ||
+                    st->req_body_total > H3_STREAMED_BODY_MAX - f.payload_len)
+                    return H3_ERR_EXCESSIVE_LOAD;
+                st->req_body_total += f.payload_len;
+                if (f.payload_len && h3->cb.req_body) {
+                    unsigned char stack[4096];
+                    unsigned char *buf = f.payload_len <= sizeof(stack)
+                                             ? stack : malloc(f.payload_len);
+                    H3Request hreq;
+                    int br;
+                    if (!buf) return H3_ERR_INTERNAL_ERROR;
+                    memcpy(buf, f.payload, f.payload_len);
+                    h3_fill_head_req(st, &hreq);
+                    br = h3->cb.req_body(h3->cb.arg, &hreq, buf,
+                                         f.payload_len, 0);
+                    if (buf != stack) free(buf);
+                    if (br < 0) return H3_ERR_INTERNAL_ERROR;
+                    if (br == 1 || br == 2 || br == 3) {
+                        st->req_denied = 1;
+                        st->req_deny_status = br == 2 ? 413 : (br == 3 ? 502 : 403);
+                        buffer_clear(&st->req_body);
+                        break;
+                    }
+                }
+                break; /* streamed path: server relayed, do not buffer */
+            }
             if (f.payload_len > H3_REQ_BODY_MAX ||
                 st->req_body.len > H3_REQ_BODY_MAX - f.payload_len)
                 return H3_ERR_EXCESSIVE_LOAD;
@@ -1515,10 +1559,10 @@ static uint64_t h3_process_request(H3Conn *h3, H3Stream *st) {
                     if (buf != stack) free(buf);
                     return H3_ERR_INTERNAL_ERROR;
                 }
-                if (br == 1) {
+                if (br == 1 || br == 2 || br == 3) {
                     if (buf != stack) free(buf);
                     st->req_denied = 1;
-                    st->req_deny_status = 403;
+                    st->req_deny_status = br == 2 ? 413 : (br == 3 ? 502 : 403);
                     buffer_clear(&st->req_body);
                     break;
                 }
@@ -1545,6 +1589,13 @@ static uint64_t h3_process_request(H3Conn *h3, H3Stream *st) {
                         rc = h3_start_connect(h3, st);
                         if (rc) return rc;
                     }
+                } else if (h3->cb.serve_stream) {
+                    H3Request hreq;
+                    int sr;
+                    h3_fill_head_req(st, &hreq);
+                    sr = h3->cb.serve_stream(h3->cb.arg, &hreq);
+                    if (sr < 0) return H3_ERR_INTERNAL_ERROR;
+                    if (sr == 1) st->req_streamed = 1;
                 }
             } else if (st->is_connect) {
                 return H3_ERR_FRAME_UNEXPECTED;
@@ -1869,7 +1920,8 @@ uint64_t h3_conn_on_stream(H3Conn *h3, uint64_t stream_id, uint64_t offset,
             return h3_fail(h3, H3_ERR_FRAME_ERROR);
         rc = h3_finalize_request(h3, st);
         if (rc) return h3_fail(h3, rc);
-        if (st->resp_body_fd < 0 && !st->req_deferred) st->finished = 1;
+        if (st->resp_body_fd < 0 && !st->req_deferred && !st->req_streamed)
+            st->finished = 1;
     }
     return 0;
 }
