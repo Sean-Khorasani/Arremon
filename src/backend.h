@@ -39,6 +39,14 @@ typedef struct BackendOps {
      * signal end-of-body. Implemented by proxy and FastCGI. */
     ssize_t (*upload_feed)(Backend *, const char *data, size_t len);
     int (*upload_finish)(Backend *);
+    /* Decoded request-body streaming (HTTP/2 and HTTP/3): data holds body
+     * octets after framing removal. Backends add their own upstream framing
+     * (chunked HTTP/1.1 when request->chunked, FastCGI STDIN records) and
+     * upload_finish_decoded completes the body and forwards optional raw
+     * HTTP/1-style trailer lines. */
+    ssize_t (*upload_feed_decoded)(Backend *, const char *data, size_t len);
+    int (*upload_finish_decoded)(Backend *, const char *trailers,
+                                 size_t trailers_len);
 } BackendOps;
 
 struct Backend { const BackendOps *ops; };
@@ -60,6 +68,20 @@ static inline ssize_t backend_upload_feed(Backend *b, const char *data,
     return (b && b->ops->upload_feed) ? b->ops->upload_feed(b, data, len) : -1;
 }
 static inline int backend_upload_finish(Backend *b) {
+    return (b && b->ops->upload_finish) ? b->ops->upload_finish(b) : 0;
+}
+static inline ssize_t backend_upload_feed_decoded(Backend *b,
+                                                  const char *data,
+                                                  size_t len) {
+    if (b && b->ops->upload_feed_decoded)
+        return b->ops->upload_feed_decoded(b, data, len);
+    return (b && b->ops->upload_feed) ? b->ops->upload_feed(b, data, len) : -1;
+}
+static inline int backend_upload_finish_decoded(Backend *b,
+                                                const char *trailers,
+                                                size_t trailers_len) {
+    if (b && b->ops->upload_finish_decoded)
+        return b->ops->upload_finish_decoded(b, trailers, trailers_len);
     return (b && b->ops->upload_finish) ? b->ops->upload_finish(b) : 0;
 }
 
