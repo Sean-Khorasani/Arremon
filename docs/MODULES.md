@@ -47,6 +47,8 @@ libraries are dependencies of individual modules, never core:
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
 | `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
 | `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
+| `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
+| `test_tls_hello` | `modules/test_tls_hello` | TLS_HELLO phase SNI/ALPN fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -127,11 +129,21 @@ server {
 
 ## Filter phases and shared KV
 
-`MF_FILTER_PHASE_REQUEST`, `AUTHN`, `AUTHZ`, `UPSTREAM`, `RESPONSE` and `LOG`
-give modules distinct pipeline points. The request, authn and authz phases run
-in priority order and support async pause/resume; `auth_basic`, `oidc` and
-`auth_ldap` register on `AUTHN`. The `UPSTREAM` phase runs after routing and
-before a backend request is constructed (request/path/header mutation or deny).
+`MF_FILTER_PHASE_REQUEST`, `AUTHN`, `AUTHZ`, `UPSTREAM`, `STREAM`, `TLS_HELLO`,
+`RESPONSE` and `LOG` give modules distinct pipeline points. The request,
+authn and authz phases run in priority order and support async pause/resume;
+`auth_basic`, `oidc` and `auth_ldap` register on `AUTHN`. The `UPSTREAM` phase
+runs after routing and before a backend request is constructed
+(request/path/header mutation or deny). The `STREAM` phase inspects/rewrites
+streaming HTTP response bodies (SSE, gRPC, streamed proxy/FastCGI over
+HTTP/1.1, HTTP/2 and HTTP/3) and decoded WebSocket frames (HTTP/1.1 upgrade and
+HTTP/3 extended CONNECT); the `waf` module uses it for streamed response
+rewrites/blocking, and `test_stream` covers both body and frame transformations.
+The `TLS_HELLO` phase receives SNI and the client's offered ALPN list during
+the TLS handshake, can select another loaded site/certificate (both TLS
+backends) and select an offered ALPN protocol (OpenSSL backend); `test_tls_hello`
+covers this.
+
 Host `kv_get`/`kv_set`/`kv_delete`/`kv_incr` expose a small shared-memory
 namespace/key store (256-byte max value, optional TTL, atomic int64 increment)
 that is consistent across workers and survives config reloads; `test_kv`
@@ -479,10 +491,10 @@ must release everything. See `docs/ABI.md` and the example modules under
 * WASM/component plugin tier (`mod-wasm`) and Proxy-Wasm adapter.
 * Async handshake offload/kTLS for external TLS keys (EC/RSA external key
   handshakes work synchronously through the generic provider API).
-* Non-buffered streaming request/response body filters (current filters
-  inspect buffered bodies; async hook pause/resume and non-blocking `extproc`
-  are implemented).
-* TLS_HELLO and STREAM/SSE/WS frame filter phases (AUTHN/AUTHZ/UPSTREAM are
-  implemented).
+* Non-buffered streaming request-body filters and H2/H3 request-body streaming
+  hooks (response streaming STREAM and SSE/WS frame filters are implemented;
+  HTTP body chunks preserve length).
+* WebSocket frame filtering for HTTP/2 extended CONNECT tunnels (H1/H3 wired).
+* Async external-key handshake offload/kTLS (synchronous EC/RSA keys work).
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
