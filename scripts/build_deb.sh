@@ -4,7 +4,7 @@
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TLS=${1:-mbedtls}
-VER=${2:-0.5}
+VER=${2:-0.6}
 ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 OUT="$ROOT/release/$PLATFORM/packages"
