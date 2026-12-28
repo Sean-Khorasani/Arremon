@@ -15,6 +15,7 @@ struct mf_site_cfg {
     char resp_name[MAX_HDR][64], resp_val[MAX_HDR][256];
     int nresp;
     char deny_path[256];
+    char upstream_deny_path[256];
     char replace_from[256], replace_to[256];
     char block_response[256];
     int status_override;
@@ -74,6 +75,8 @@ static int parse_cfg(const char *global_cfg, size_t glen,
                     }
                 } else if (!strcmp(kw, "deny_path")) {
                     snprintf(out->deny_path, sizeof(out->deny_path), "%s", a);
+                } else if (!strcmp(kw, "upstream_deny_path")) {
+                    snprintf(out->upstream_deny_path, sizeof(out->upstream_deny_path), "%s", a);
                 } else if (!strcmp(kw, "replace")) {
                     char *v = strchr(line, ' ');
                     if (v) while (*v == ' ') v++;
@@ -136,6 +139,20 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
     return c->nreq ? MF_FLOW_MODIFIED : MF_FLOW_CONTINUE;
 }
 
+static mf_flow on_upstream(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
+    ModCtx *ctx = (ModCtx *)m;
+    struct mf_site_cfg *c = (struct mf_site_cfg *)cfgp;
+    const char *path;
+    if (!c || !c->upstream_deny_path[0]) return MF_FLOW_CONTINUE;
+    path = ctx->host->req_path(req);
+    if (!strncmp(path, c->upstream_deny_path, strlen(c->upstream_deny_path))) {
+        ctx->host->req_respond(req, 403, "text/plain; charset=utf-8",
+                               "upstream denied\n", 16);
+        return MF_FLOW_DENY;
+    }
+    return MF_FLOW_CONTINUE;
+}
+
 static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
                            mf_response *resp) {
     (void)req;
@@ -189,13 +206,15 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ops.size = sizeof(ops);
     ops.version = 1;
     ops.name = "headers";
-    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE | MF_FILTER_PHASE_LOG;
+    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE |
+                 MF_FILTER_PHASE_LOG | MF_FILTER_PHASE_UPSTREAM;
     ops.priority = 10;
     ops.compile = compile_cfg;
     ops.free_site_cfg = free_cfg;
     ops.on_request = on_request;
     ops.on_response = on_response;
     ops.on_log = on_log;
+    ops.on_upstream = on_upstream;
     if (host->register_filter((mf_module *)ctx, &ops, err) != MF_STATUS_OK) {
         free(ctx);
         return MF_STATUS_ERR;
