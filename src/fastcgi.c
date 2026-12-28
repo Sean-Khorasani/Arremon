@@ -485,6 +485,29 @@ static int fcgi_client_sink(FastCGI *f, const char *data, size_t len) {
     return 0;
 }
 
+static void fcgi_filtered_sink(FastCGI *f, const char *data, size_t len) {
+    unsigned char stack[4096];
+    unsigned char *buf;
+    if (!len) return;
+    if (!f->client || !f->client->stream_body) {
+        fcgi_client_sink(f, data, len);
+        return;
+    }
+    buf = len <= sizeof(stack) ? stack : malloc(len);
+    if (!buf) {
+        fcgi_fail(f, 502);
+        return;
+    }
+    memcpy(buf, data, len);
+    if (f->client->stream_body(f->client->ctx, buf, len)) {
+        if (buf != stack) free(buf);
+        fcgi_fail(f, 502);
+        return;
+    }
+    (void)fcgi_client_sink(f, (const char *)buf, len);
+    if (buf != stack) free(buf);
+}
+
 static void fcgi_stream_body(FastCGI *f, const char *data, size_t len) {
     if (!len || f->done) return;
     if (f->stream_has_cl) {
@@ -494,10 +517,10 @@ static void fcgi_stream_body(FastCGI *f, const char *data, size_t len) {
             take = len < rem ? len : (size_t)rem;
         }
         if (take < len) f->stream_mismatch = 1;
-        if (take) fcgi_client_sink(f, data, take);
+        if (take) fcgi_filtered_sink(f, data, take);
         f->body_done += len;
     } else {
-        fcgi_client_sink(f, data, len);
+        fcgi_filtered_sink(f, data, len);
         f->body_done += len;
     }
 }
