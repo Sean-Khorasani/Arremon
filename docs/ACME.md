@@ -1,12 +1,31 @@
 # ACME certificates and local PKI simulation
 
-Minnow is not an ACME client: it does not create accounts, orders or CSRs.
-Instead it provides the server-side pieces needed to obtain and rotate
-certificates with any RFC 8555 client (certbot, lego, acme.sh, step-ca, ...):
+Minnow provides the server-side pieces needed to obtain and rotate
+certificates with any RFC 8555 client (certbot, lego, acme.sh, step-ca, ...),
+and (in OpenSSL builds) ships a built-in ACME HTTP-01 client:
 
 1. **HTTP-01 challenge serving** at `/.well-known/acme-challenge/<token>`,
 2. **zero-downtime certificate reload** when the certificate file changes,
 3. an optional **renewal hook** command.
+
+## Built-in ACME client (`--acme-issue`)
+
+OpenSSL builds include a self-contained RFC 8555 client:
+
+```sh
+./minnow --acme-issue <directory-url> <domain> <challenge-webroot> \
+         <cert-out> <key-out> [account-key.pem]
+```
+
+It registers an ECDSA P-256 account (key persisted in `account-key.pem`,
+default `<cert-out>.account.pem`), creates an order, writes the http-01 key
+authorization into `<challenge-webroot>/<token>` (point `acme_challenge_dir`
+at that directory with Minnow running on the CA's validation port), responds
+to the challenge, polls the authorization, finalizes with a freshly generated
+P-256 CSR and writes the PEM certificate chain and private key. Set
+`MF_ACME_INSECURE=1` to skip verification of the ACME server certificate (for
+local test CAs) or `MF_ACME_CA=<bundle.pem>` to trust a private CA. The same
+CA config is exercised by `test/acme_c_probe.py` against Pebble.
 
 ## Serving HTTP-01 challenges
 
