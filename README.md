@@ -723,7 +723,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 | `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
 | `sh test/asan_probe.sh` | ASan/UBSan build and live request probe |
 | `python3 test/session_features_probe.py ./minnow` | New directives: WAF deny rules, `error_page`, `max_requests_per_conn`, route rate limits/mirror, `admin_token`, log rotation, `shutdown_grace`, config hardening, framing validation, HTTP/2 push |
-| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd modules, regex, sandboxed WASM filter host and ACME module issuance |
+| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules and protocol hooks: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, streamed H2 request-body relay to proxy/FastCGI, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd modules, regex, sandboxed WASM filter host and ACME module issuance |
 | `sh test/run_qa.sh ./minnow` | Full QA catalog: fuzzers, property tests, h2spec, perf/stability/benchmark gates, Valgrind, ASan, ACME simulation, static analysis and dependency scan |
 | `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
 | `make check` | Build, `make test`, static analysis and ASan/UBSan |
