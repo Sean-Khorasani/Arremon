@@ -58,6 +58,7 @@ void mf_modules_shutdown(void);
 #define MF_MODCAP_RESPONSE (1u << 1)
 #define MF_MODCAP_LOG      (1u << 2)
 #define MF_MODCAP_STREAM   (1u << 3)
+#define MF_MODCAP_REQUEST_BODY (1u << 4)
 unsigned mf_modules_site_caps(unsigned site_index);
 int mf_modules_any(void);
 
@@ -82,6 +83,15 @@ int mf_modules_upstream_hook(MfModRequest *req);
 int mf_modules_stream_body(MfModRequest *req, unsigned char *data, size_t len);
 int mf_modules_stream_ws(MfModRequest *req, int direction, int opcode, int fin,
                          Buffer *payload);
+/* Allocate a request context for STREAM-only consumers that have request
+ * metadata but do not run the normal REQUEST/AUTHN/AUTHZ pipeline (e.g.
+ * HTTP/2 extended-CONNECT WebSocket tunnels). Free with request_end. */
+int mf_modules_stream_ws_open(const MfModReqCtx *ctx, MfModRequest **out);
+/* Non-buffered request-body chunk phase (HTTP/2 + HTTP/3 DATA frames). */
+int mf_modules_request_body_open(const MfModReqCtx *ctx, MfModRequest **out);
+/* Returns 0 continue, 1 denied (answer 403), -1 error/abort. */
+int mf_modules_request_body_chunk(MfModRequest *req, unsigned char *data,
+                                  size_t len, int fin);
 /* TLS_HELLO phase: run site/ALPN selection filters. current_site and
  * site_mask restrict allowed site indices; returns 0 on success, -1 fatal. */
 int mf_modules_tls_hello(const char *sni, const char *alpn_offered,
