@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 4u
+#define MF_ABI_MINOR 5u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -101,6 +101,7 @@ typedef struct mf_module_desc {
 #define MF_FILTER_PHASE_UPSTREAM   (1u << 5)
 #define MF_FILTER_PHASE_STREAM     (1u << 6)
 #define MF_FILTER_PHASE_TLS_HELLO  (1u << 7)
+#define MF_FILTER_PHASE_REQUEST_BODY (1u << 8)
 #define MF_FILTER_FLAG_BODY        (1u << 3) /* require buffered request body */
 #define MF_FILTER_FLAG_RESP_MODIFY (1u << 4) /* may modify buffered response */
 #define MF_FILTER_FLAG_RESP_ANY    (1u << 5) /* apply to non-bufferable/stream responses too */
@@ -174,6 +175,13 @@ typedef struct mf_filter_ops {
                          mf_stream_chunk *chunk);
     mf_flow (*on_tls_hello)(mf_module *m, mf_site_cfg *cfg,
                             mf_tls_hello *hello);
+    /* v1.5: non-buffered request-body chunk filter (HTTP/2 and HTTP/3 DATA
+     * frames as they arrive). direction is MF_STREAM_DIR_REQUEST, flags may
+     * carry MF_STREAM_FLAG_FIN on the final chunk, and chunk.len must stay
+     * unchanged (in-place rewrite). Return MF_FLOW_DENY to reject the request
+     * with 403, MF_FLOW_ERROR to fail the stream/connection. */
+    mf_flow (*on_request_body)(mf_module *m, mf_site_cfg *cfg,
+                               mf_request *req, mf_stream_chunk *chunk);
 } mf_filter_ops;
 
 /* Content codec interface (dynamic Brotli/Zstd etc.). Output buffer is
