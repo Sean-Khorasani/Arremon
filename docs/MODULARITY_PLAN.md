@@ -1295,18 +1295,18 @@ the authoritative status snapshot for this iteration.
 | Phase | Items |
 |---|---|
 | **P0** | ADRs under `docs/adr/` (tiers, ABI, hot reload, crypto provider, config, WASM deferral); benchmark gate contract `test/module_bench_gates.json`; baseline host/platform constraints recorded in tests/docs. Full BLAKE2 benchmark re-run is still a release-gate task. |
-| **P1** | Public headers `include/minnow/{abi,module,host,http,config,crypto,protocol,observability}.h`; ABI v1 entry/descriptors/filters/codecs/crypto/WT interfaces; module kernel in `src/module.c` + `src/module_sys.h`; manifest `name`/`sha256` verification with `allow_unsigned_modules`; content-addressed copy to `/tmp/minnow-modules-<uid>/<sha>.so`; `dlopen` in workers only; forked startup validation; per-worker config reload builds new module sets before swap, generation refcount/drain/retire, pinned request handles; admin `module list`; `minnow -t` module validation; config parser support for global/server `module <name> { raw }` blocks with implicit-site scope remapping; module dirs search; tests `test/module_probe.py`. |
-| **P2 (partial)** | Host memory/string/log/request/response/state/cleanup APIs; utility crypto (SHA-256/HMAC/random/base64url); blocking HTTP client for module background threads; external crypto provider dispatch (`crypto_sign`/`crypto_verify`); request path rewrite (`req_set_path`) with upstream request-line/query updates; request header mutation; response header/body mutation with Content-Length recomputation; HTTP/2 module hooks verified; HTTP/3 bridge hooks wired for request/response/cleanup. **Not done:** async hook pause/resume, host thread pool/SHM arena, H2/H3 streaming body refactor, TLS key provider/kTLS, HTTP/2 client. |
+| **P1** | Public headers `include/minnow/{abi,module,host,http,config,crypto,protocol,observability}.h`; ABI v1.1 entry/descriptors/filters/codecs/crypto/WT/async interfaces; module kernel in `src/module.c` + `src/module_sys.h`; manifest `name`/`sha256` verification with `allow_unsigned_modules`; **Ed25519-signed manifests** (pure-C RFC 8032 verifier `src/ed25519.c`, `sig=ed25519:`/`key_id=`, `module_trust_dir`, `require_signed_modules`, `scripts/sign_module_manifest.sh`, raw/hex/base64/PEM trust keys); content-addressed copy to `/tmp/minnow-modules-<uid>/<sha>.so`; `dlopen` in workers only; forked startup validation; **all-worker two-phase reload** in SHM (`MF_RELOAD_STAGE/COMMIT/ABORT`, per-worker ack/done arrays, master coordinator that never executes module code, staged Config+modules+TLS context, atomic swap or full abort) with generation refcount/drain/retire and pinned request handles; admin `module list`; `minnow -t` module validation; config parser support for global/server `module <name> { raw }` blocks with implicit-site scope remapping; module dirs search; tests `test/module_probe.py`. |
+| **P2 (partial)** | Host memory/string/log/request/response/state/cleanup APIs; utility crypto (SHA-256/HMAC/random/base64url); blocking HTTP client for module background threads; external crypto provider dispatch (`crypto_sign`/`crypto_verify`); request path rewrite (`req_set_path`) with upstream request-line/query updates; request header mutation; response header/body mutation with Content-Length recomputation; HTTP/2 module hooks verified; HTTP/3 bridge hooks wired for request/response/cleanup; **async request hook pause/resume** (`MF_FLOW_PAUSE`, host worker thread pool, eventfd wake, `req_resume`, `req_is_alive`, `module_timeout` 504, client-disconnect cleanup, HTTP/1.1+HTTP/2); `extproc` now non-blocking via `async_submit`/`req_resume`; **external TLS keys** on OpenSSL builds for EC (`ECDSA-RAW`) and RSA (`RSA-RAW`, TLS 1.2 PKCS#1/PSS + TLS 1.3 PSS) through generic crypto-provider API. **Not done:** SHM arena/KV host APIs, H2/H3 streaming request body refactor, async handshake offload/kTLS, HTTP/2 client. |
 | **P3 (core hooks)** | Request, response and log hooks; ordered priority; deny/redirect/header/body/path mutation; generation pinning; WebTransport handler interface + adapter bridging QUIC callbacks; `mod-wt-echo` handler. **Not done:** separate AUTHN/AUTHZ/UPSTREAM/TLS_HELLO/STREAM phase interfaces (auth modules use the request phase), SSE/WS frame filters, ALPN/cert-selection hooks. |
 | **P4** | `src/dyncomp.c` removed from core; dynamic Brotli/Zstd are now `modules/codec_brotli` + `modules/codec_zstd` (core cache compresses through registered codec modules); ACME HTTP-01 issuance/challenge serving implemented as `modules/acme` with background thread (legacy core `--acme-issue` retained for compatibility tests); WebTransport demo logic moved to `modules/wt_echo` (core keeps a fallback echo when no handler module is loaded). |
 | **P5** | `modules/waf` (inline request/response inspection, blocking/detection modes, presets, custom patterns/PCRE, response body rewriting/blocking, request header injection, TLS-terminating reverse proxy with HTTPS upstream verified in tests); `modules/auth_oidc` (JWKS file/URL, RS*/ES* JWT validation, iss/aud/exp/nbf/required_claim, claim headers); `modules/auth_basic`; `modules/auth_ldap` (libldap via dlopen, service bind → search → user bind → group check, mock BER LDAP tested); `modules/extproc` (forward-auth sidecar client, header copy, deny response forwarding, fail-open/closed); `modules/pkcs11` (generic crypto provider via dlopen, SoftHSM tested); `modules/otel` (OTLP/HTTP JSON metrics from background thread); `modules/acme`; `modules/regex` (PCRE2 rewrite/deny via `req_set_path`). Native libmodsecurity integration and full browser OIDC login flow are not included; use the native WAF rule engine/extproc sidecar and extproc/IdP for browser SSO. |
 | **P6 (partial)** | `modules/regex` with PCRE2 rewrite/deny (including capture substitution and query preservation), `modules/wt_echo`. **Not done:** `mod-wasm` / WASI component host, Proxy-Wasm adapter, additional cache/session/geo/LB/upstream-protocol modules — explicitly deferred in `docs/MODULES.md` and ADR 0006. |
-| **P7 (partial)** | `docs/MODULES.md`, `docs/ABI.md`, `docs/CONFIG.md` module section, `docs/TESTING.md`, README, man page; `make modules`; install target installs modules/manifests/headers/docs; `make test` builds modules and runs 45 module checks (781 total passed, 0 failed); static analyzer 0 warnings; manifest hash requirement enforced by default. **Not done:** Ed25519 signed manifests, cross-worker two-phase ack protocol, release-archive module packaging/SBOM, WASM optional build target, dedicated benchmark run. |
+| **P7 (partial)** | `docs/MODULES.md`, `docs/ABI.md`, `docs/CONFIG.md` module section, `docs/TESTING.md`, README, man page; `make modules` (optional signing via `MODULE_SIGNING_KEY`); install target installs modules/manifests/headers/docs; `make test` builds modules and runs 58 active module checks on the default mbedTLS build (OpenSSL build: 60 checks); full suite 794 passed, 0 failed; static analyzer 0 warnings; manifest hash requirement enforced by default plus Ed25519 signature verification/trust store. **Not done:** release-archive module packaging/SBOM execution, WASM optional build target, dedicated benchmark gate run. |
 
 ### Verification snapshot
 
-* `make test` → `passed: 781 failed: 0`
-* `python3 test/module_probe.py ./minnow` → `45 passed, 0 failed, 0 skipped` (default mbedTLS; `46 passed` with an OpenSSL binary including the PKCS#11 external EC TLS-key handshake check)
+* `make test` → `passed: 794  failed: 0` (default mbedTLS build; includes 58 active module checks + 1 explicit EC/RSA TLS-key skip)
+* `python3 test/module_probe.py ./minnow` → `58 passed, 0 failed, 1 skipped` on default mbedTLS (external EC/RSA TLS keys need OpenSSL); OpenSSL build `60 passed, 0 failed, 0 skipped` (including external EC/RSA TLS 1.2+1.3 handshakes)
 * `sh test/static_analysis.sh` → `1 passed, 0 failed` (clang-analyzer 0 warnings)
 * WAF TLS MITM and HTTP/2 checks are in `test/module_probe.py`; SoftHSM and
   Pebble ACME module checks skip gracefully only when optional tools are
@@ -1314,14 +1314,14 @@ the authoritative status snapshot for this iteration.
 
 ### Remaining backlog
 
-1. Async hook pause/resume + host thread pool; make `extproc` non-blocking and
-   allow streaming body inspection in WAF.
-2. RSA external TLS keys, async handshake offload and kTLS (EC external keys via
-   PKCS#11 now work on OpenSSL builds); keep PKCS#11 consumer-agnostic.
-3. Ed25519-signed manifests/trust directory and an all-worker two-phase
-   stage/commit/ack transaction in SHM.
+1. Async handshake offload/kTLS for external TLS keys (synchronous EC/RSA
+   provider handshakes are done); keep PKCS#11 consumer-agnostic.
+2. Host SHM arena/KV/metrics/trace APIs and HTTP/2 module client; separate
+   AUTHN/AUTHZ/UPSTREAM/TLS_HELLO/STREAM phase callbacks.
+3. H2/H3 streaming request bodies and streaming response/SSE/WS body filters
+   (filters currently force buffering; async pause/resume and non-blocking
+   `extproc` are done).
 4. Optional `mod-wasm` (WASM Component/WASI 0.3 host with capability limits and
    AOT cache) and Proxy-Wasm adapter.
-5. H2/H3 streaming request bodies (filters currently force buffering), plus
-   response inspection for streamed/SSE responses.
-6. Release packaging of modules, SBOM/signing, module benchmark gate runs.
+5. Release-archive module packaging/SBOM run and module benchmark gate runs;
+   H3 async module pause path (HTTP/1.1 + HTTP/2 are implemented).
