@@ -94,7 +94,7 @@ Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
 | `test/cert_comp_probe.py` | RFC 8879 certificate compression (backend-gated) |
 | `test/ech_probe.py` | ECH configuration and handshake (OpenSSL ≥ 4) |
 | `test/quic_udp_probe.py`, `test/quic_tls_probe.py` | QUIC UDP ingress and QUIC TLS interop |
-| `test/http3_probe.py`, `test/aioquic_probe.py` | HTTP/3 client suite (compiled `test/h3_client.c`; includes incremental streamed request-body uploads to proxy with chunked+trailers and 512 KiB flow control, and FastCGI incremental STDIN) and aioquic interop |
+| `test/http3_probe.py`, `test/aioquic_probe.py` | HTTP/3 client suite (compiled `test/h3_client.c`; includes incremental streamed request-body uploads to proxy with chunked+trailers and 512 KiB flow control, FastCGI incremental STDIN, and async module pause/resume with event-loop responsiveness, deny response, `module_timeout` 504 plus health check, and paused-request cleanup on client disconnect) and aioquic interop |
 | `test/gateway_probe.py` | API keys, rate limits, HMAC signing, transforms over HTTP/1.1, HTTP/2 and HTTP/3 |
 | `test/logging_probe.py` | JSON logging, SIGHUP rotation, async queue under backpressure |
 | `test/upload_cache_probe.py` | `100-continue`, chunked bodies, smuggling and cache-control overrides |
