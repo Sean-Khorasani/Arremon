@@ -149,6 +149,10 @@ void config_defaults(Config *cfg) {
     cfg->health_cooldown = 10;
     cfg->proxy_tls_verify = 1;
     cfg->proxy_tls_ca[0] = 0;
+    cfg->module_dir_count = 0;
+    cfg->allow_unsigned_modules = 0;
+    cfg->module_timeout_ms = 5000;
+    cfg->mod_block_count = 0;
     site_defaults(&cfg->sites[0]);
     cfg->site_count = 1;
     cfg->site_implicit = 1;
@@ -449,6 +453,8 @@ typedef struct {
     int in_block;           /* inside a server { } block */
     int block_line;         /* line where the open block started */
     int depth;              /* brace nesting depth */
+    int in_module;          /* inside a module <name> { } block */
+    unsigned mod_block_idx; /* index into cfg->mod_blocks while in_module */
 } Parser;
 
 #define MAX_LISTEN 8
@@ -689,6 +695,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
+            "module_dir", "allow_unsigned_modules", "module_timeout",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -736,6 +743,24 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (!words[1][0] ||
             copy_string(cfg->proxy_tls_ca, sizeof(cfg->proxy_tls_ca), words[1]))
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "module_dir")) {
+        REQUIRE(2);
+        if (cfg->module_dir_count >= MF_MAX_MODULE_DIRS ||
+            !words[1][0] ||
+            copy_string(cfg->module_dirs[cfg->module_dir_count],
+                        sizeof(cfg->module_dirs[0]), words[1]))
+            BAD_VALUE();
+        cfg->module_dir_count++;
+    } else if (!strcmp(words[0], "allow_unsigned_modules")) {
+        unsigned v;
+        REQUIRE(2);
+        if (parse_uint(words[1], 1, &v)) BAD_VALUE();
+        cfg->allow_unsigned_modules = (int)v;
+    } else if (!strcmp(words[0], "module_timeout")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 600000, &cfg->module_timeout_ms) ||
+            cfg->module_timeout_ms < 100)
             BAD_VALUE();
     } else if (!strcmp(words[0], "admin_token")) {
         REQUIRE(2);
@@ -2108,6 +2133,36 @@ static char *find_block_delim(char *line, int want_open) {
 
 static int config_parse_file(Parser *ps, const char *path, int depth);
 
+/* Detect "module <name> {" (only whitespace/comment may follow '{').
+ * Returns 1 and fills name when matched. Does not accept a closing brace or
+ * content on the same line. */
+static int module_block_open(const char *line, char *name, size_t cap) {
+    const char *p = line;
+    size_t n = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "module", 6) != 0) return 0;
+    if (p[6] != ' ' && p[6] != '\t') return 0;
+    p += 6;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t' && *p != '{' && *p != '\r' && *p != '\n') {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return 0;
+        if (n + 1 >= cap) return 0;
+        name[n++] = (char)c;
+        p++;
+    }
+    if (!n) return 0;
+    name[n] = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '{') return 0;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p && *p != '#') return 0;
+    return 1;
+}
+
 /* Parse one configuration file (or an included fragment) into ps->cfg.
  * `include <path|glob>` pulls in additional files; relative include paths
  * are resolved against the including file's directory. */
@@ -2134,6 +2189,60 @@ static int config_parse_file(Parser *ps, const char *path, int depth) {
             set_error(ps->error, ps->error_len, path, line_no, "line too long");
             fclose(file);
             return -1;
+        }
+        if (ps->in_module) {
+            /* Close a module block with a single '}' line optionally followed
+             * by whitespace/comment. Everything else is captured verbatim. */
+            const char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '}') {
+                const char *q = p + 1;
+                while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+                if (*q != 0 && *q != '#') {
+                    set_error(ps->error, ps->error_len, path, line_no,
+                              "stray content after '}' in module block");
+                    fclose(file);
+                    return -1;
+                }
+                ps->in_module = 0;
+                ps->mod_block_idx = 0;
+                continue;
+            }
+            {
+                MfModuleBlock *mb = &cfg->mod_blocks[ps->mod_block_idx];
+                if (mb->len + len >= sizeof(mb->text)) {
+                    set_error(ps->error, ps->error_len, path, line_no,
+                              "module block too large (max %zu bytes)",
+                              sizeof(mb->text) - 1);
+                    fclose(file);
+                    return -1;
+                }
+                memcpy(mb->text + mb->len, line, len);
+                mb->len += len;
+                mb->text[mb->len] = 0;
+            }
+            continue;
+        }
+        {
+            char mod_name[64];
+            if (module_block_open(line, mod_name, sizeof(mod_name))) {
+                MfModuleBlock *mb;
+                if (cfg->mod_block_count >= MF_MAX_MODULE_BLOCKS) {
+                    set_error(ps->error, ps->error_len, path, line_no,
+                              "too many module blocks (max %d)", MF_MAX_MODULE_BLOCKS);
+                    fclose(file);
+                    return -1;
+                }
+                mb = &cfg->mod_blocks[cfg->mod_block_count];
+                memset(mb, 0, sizeof(*mb));
+                snprintf(mb->name, sizeof(mb->name), "%s", mod_name);
+                mb->scope = ps->cur ? (int)(ps->cur - cfg->sites) : -1;
+                mb->line = line_no;
+                ps->mod_block_idx = cfg->mod_block_count;
+                cfg->mod_block_count++;
+                ps->in_module = 1;
+                continue;
+            }
         }
         /* Brace handling: "server {" opens a block, "}" closes it. Only
          * one nesting level is supported (blocks cannot nest). */
@@ -2364,6 +2473,10 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
     ps.error = error;
     ps.error_len = error_len;
     if (config_parse_file(&ps, path, 0)) return -1;
+    if (ps.in_module) {
+        set_error(error, error_len, path, ps.line_no, "unterminated module block");
+        return -1;
+    }
     if (ps.cur) {
         set_error(error, error_len, path, ps.block_line, "unterminated server block");
         return -1;
@@ -2376,9 +2489,14 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
     if (cfg->site_implicit && cfg->site_count > 1 &&
         !cfg->sites[0].listen_count && !cfg->sites[0].tls_listen_count &&
         !cfg->sites[0].name_count && !cfg->sites[0].route_count) {
+        unsigned mbi;
         memmove(&cfg->sites[0], &cfg->sites[1],
                 (cfg->site_count - 1) * sizeof(cfg->sites[0]));
         cfg->site_count--;
+        /* Module blocks recorded their parsed site index before the unused
+         * implicit site was dropped; remap non-global scopes accordingly. */
+        for (mbi = 0; mbi < cfg->mod_block_count; mbi++)
+            if (cfg->mod_blocks[mbi].scope > 0) cfg->mod_blocks[mbi].scope--;
     }
     if (validate(&ps)) return -1;
     /* Relative paths resolve against the config file's directory. */
