@@ -10,12 +10,18 @@ if ! command -v rpmbuild >/dev/null 2>&1; then
     exit 2
 fi
 TOPDIR=/tmp/minnow-rpmbuild
+MOD_DIR="${MINNOW_MODULES_DIR:-$ROOT/build/modules}"
 rm -rf "$TOPDIR"; mkdir -p "$TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 cd "$ROOT"
 make TLS_BACKEND="$TLS" -j"$(nproc)"
 mkdir -p "$TOPDIR/SOURCES/minnow-$VER/man"
 cp minnow minnow.conf "$TOPDIR/SOURCES/minnow-$VER/"
 cp man/minnow.8 "$TOPDIR/SOURCES/minnow-$VER/man/"
+if [ -d "$MOD_DIR" ] && ls "$MOD_DIR"/*.so >/dev/null 2>&1; then
+    mkdir -p "$TOPDIR/SOURCES/minnow-$VER/modules" "$TOPDIR/SOURCES/minnow-$VER/include/minnow"
+    cp "$MOD_DIR"/*.so "$MOD_DIR"/*.manifest "$TOPDIR/SOURCES/minnow-$VER/modules/"
+    cp include/minnow/*.h "$TOPDIR/SOURCES/minnow-$VER/include/minnow/"
+fi
 cat > "$TOPDIR/SPECS/minnow.spec" <<SPEC
 Name: minnow
 Version: $VER
@@ -32,14 +38,22 @@ mkdir -p %{buildroot}/usr/bin %{buildroot}/etc/minnow %{buildroot}/usr/share/man
 install -m 755 $TOPDIR/SOURCES/minnow-$VER/minnow %{buildroot}/usr/bin/minnow
 install -m 644 $TOPDIR/SOURCES/minnow-$VER/minnow.conf %{buildroot}/etc/minnow/minnow.conf
 install -m 644 $TOPDIR/SOURCES/minnow-$VER/man/minnow.8 %{buildroot}/usr/share/man/man8/minnow.8
+if [ -d $TOPDIR/SOURCES/minnow-$VER/modules ]; then
+  mkdir -p %{buildroot}/usr/lib/minnow/modules %{buildroot}/usr/include/minnow
+  install -m 755 $TOPDIR/SOURCES/minnow-$VER/modules/*.so %{buildroot}/usr/lib/minnow/modules/
+  install -m 644 $TOPDIR/SOURCES/minnow-$VER/modules/*.manifest %{buildroot}/usr/lib/minnow/modules/
+  install -m 644 $TOPDIR/SOURCES/minnow-$VER/include/minnow/*.h %{buildroot}/usr/include/minnow/
+fi
 
 %files
 /usr/bin/minnow
 %config(noreplace) /etc/minnow/minnow.conf
 /usr/share/man/man8/minnow.8*
+/usr/lib/minnow/modules
+/usr/include/minnow
 SPEC
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-OUT="$ROOT/release/$PLATFORM/packages"
+OUT="${RELEASE_DIR:-$ROOT/release}/$PLATFORM/packages"
 mkdir -p "$OUT"
 rpmbuild --define "_topdir $TOPDIR" -bb "$TOPDIR/SPECS/minnow.spec"
 cp "$TOPDIR"/RPMS/*/*.rpm "$OUT/" 2>/dev/null || true
