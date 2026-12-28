@@ -49,6 +49,7 @@ typedef struct { CK_MECHANISM_TYPE mechanism; void *pParameter; CK_ULONG ulParam
 #define CKO_PUBLIC_KEY 2UL
 #define CKO_PRIVATE_KEY 3UL
 #define CKM_RSA_PKCS 0x1UL
+#define CKM_RSA_X_509 0x3UL
 #define CKM_SHA256_RSA_PKCS 0x40UL
 #define CKM_SHA384_RSA_PKCS 0x41UL
 #define CKM_SHA512_RSA_PKCS 0x42UL
@@ -254,6 +255,8 @@ static int alg_to_mech(P11 *p, const char *alg, int verify_op,
         pss->hashAlg = CKM_SHA256; pss->mgf = CKG_MGF1_SHA256; pss->sLen = 32;
         mech->mechanism = CKM_SHA256_RSA_PKCS_PSS;
         mech->pParameter = pss; mech->ulParameterLen = sizeof(*pss);
+    } else if (!strcasecmp(alg, "RSA-RAW")) {
+        mech->mechanism = CKM_RSA_X_509;
     } else if (!strcasecmp(alg, "ECDSA-RAW")) {
         mech->mechanism = CKM_ECDSA;
     } else if (!strcasecmp(alg, "ES256")) {
@@ -261,7 +264,7 @@ static int alg_to_mech(P11 *p, const char *alg, int verify_op,
         mech->mechanism = CKM_ECDSA;
         *data = digest; *dlen = 32;
     } else {
-        set_err(err, "pkcs11: unsupported algorithm (use RS256/RS384/RS512/PS256/ES256/ECDSA-RAW)");
+        set_err(err, "pkcs11: unsupported algorithm (use RS256/RS384/RS512/PS256/ES256/RSA-RAW/ECDSA-RAW)");
         return -1;
     }
     (void)verify_op;
