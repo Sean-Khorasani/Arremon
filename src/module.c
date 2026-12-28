@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "module_sys.h"
+#include "offload.h"
 #include "logging.h"
 #include "sha256.h"
 #include "ed25519.h"
@@ -26,8 +27,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/random.h>
-#include <sys/epoll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -176,137 +175,67 @@ static MfWtAdapter g_wt_adapter;
 static int g_wt_adapter_set;
 static const mf_host_api g_host_api;
 
-/* ---------------- module async worker pool + loop wakeup ---------------- */
-extern int ep_fd; /* worker epoll fd (server.c) */
+/* Module-set lifetime across worker threads (crypto providers may run on the
+ * offload pool) and the admin/config threads. Event-loop request hooks hold a
+ * set reference for the request duration; provider calls take a short-lived
+ * reference via modset_acquire(). Retired sets are destroyed only on the
+ * event-loop thread by mf_modules_reap_retired(). */
+static pthread_mutex_t g_modset_mu = PTHREAD_MUTEX_INITIALIZER;
+static void destroy_modset(MfModSet *set);
 
-typedef struct ModAsyncJob {
-    struct ModAsyncJob *next;
-    void (*work)(void *);
-    void (*done)(void *);
-    void *arg;
-} ModAsyncJob;
-
-typedef struct ModAsyncDone {
-    struct ModAsyncDone *next;
-    void (*fn)(void *);
-    void *arg;
-} ModAsyncDone;
-
-static struct {
-    pthread_mutex_t lock;
-    pthread_cond_t cond;
-    int init;
-    int wake_fd;
-    ModAsyncJob *jobs_head, *jobs_tail;
-    ModAsyncDone *done_head, *done_tail;
-    pthread_t threads[2];
-    int nthreads;
-} g_async = {
-    .lock = PTHREAD_MUTEX_INITIALIZER,
-    .cond = PTHREAD_COND_INITIALIZER,
-    .wake_fd = -1
-};
-
-static void async_wake(void) {
-    uint64_t one = 1;
-    if (g_async.wake_fd >= 0) (void)!write(g_async.wake_fd, &one, sizeof(one));
+static MfModSet *modset_acquire(void) {
+    MfModSet *set;
+    pthread_mutex_lock(&g_modset_mu);
+    set = g_active;
+    if (set) __atomic_add_fetch(&set->refs, 1, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&g_modset_mu);
+    return set;
 }
 
-static void *async_worker(void *arg) {
-    (void)arg;
-    for (;;) {
-        ModAsyncJob *job;
-        pthread_mutex_lock(&g_async.lock);
-        while (!g_async.jobs_head) pthread_cond_wait(&g_async.cond, &g_async.lock);
-        job = g_async.jobs_head;
-        g_async.jobs_head = job->next;
-        if (!g_async.jobs_head) g_async.jobs_tail = NULL;
-        pthread_mutex_unlock(&g_async.lock);
-        if (job->work) job->work(job->arg);
-        if (job->done) {
-            ModAsyncDone *dn = malloc(sizeof(*dn));
-            if (dn) {
-                dn->fn = job->done; dn->arg = job->arg; dn->next = NULL;
-                pthread_mutex_lock(&g_async.lock);
-                if (g_async.done_tail) g_async.done_tail->next = dn;
-                else g_async.done_head = dn;
-                g_async.done_tail = dn;
-                pthread_mutex_unlock(&g_async.lock);
-                async_wake();
-            }
-        }
-        free(job);
-    }
-    return NULL;
+static void modset_release(MfModSet *set) {
+    if (set) __atomic_sub_fetch(&set->refs, 1, __ATOMIC_ACQ_REL);
 }
 
-/* Called with g_async.lock held. */
-static int async_ensure_locked(void) {
-    int i;
-    if (g_async.init) return 0;
-    g_async.wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (g_async.wake_fd < 0) return -1;
-    if (ep_fd >= 0) {
-        struct epoll_event ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.events = EPOLLIN;
-        ev.data.ptr = (void *)(uintptr_t)7u; /* tag 7: module async wake */
-        if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, g_async.wake_fd, &ev) != 0) {
-            close(g_async.wake_fd);
-            g_async.wake_fd = -1;
-            return -1;
-        }
-    }
-    g_async.init = 1;
-    for (i = 0; i < 2; i++) {
-        if (pthread_create(&g_async.threads[i], NULL, async_worker, NULL) == 0) {
-            pthread_detach(g_async.threads[i]);
-            g_async.nthreads++;
-        }
-    }
-    return g_async.nthreads ? 0 : -1;
+void *mf_modules_acquire_active(void) {
+    return modset_acquire();
 }
 
-/* Public-ish internal: called from server event loop on wake event. */
+void mf_modules_release_set(void *set) {
+    modset_release((MfModSet *)set);
+}
+
+void mf_modules_reap_retired(void) {
+    MfModSet *to_destroy = NULL;
+    MfModSet **pp;
+    pthread_mutex_lock(&g_modset_mu);
+    pp = &g_retired;
+    while (*pp) {
+        MfModSet *s = *pp;
+        if (__atomic_load_n(&s->refs, __ATOMIC_ACQUIRE) == 0) {
+            *pp = s->next;
+            s->next = to_destroy;
+            to_destroy = s;
+        } else {
+            pp = &s->next;
+        }
+    }
+    pthread_mutex_unlock(&g_modset_mu);
+    while (to_destroy) {
+        MfModSet *n = to_destroy->next;
+        destroy_modset(to_destroy);
+        to_destroy = n;
+    }
+}
+
+/* Module async hooks use the shared per-worker offload pool. */
 void mf_modules_async_drain(void) {
-    uint64_t v;
-    if (!g_async.init || g_async.wake_fd < 0) return;
-    while (read(g_async.wake_fd, &v, sizeof(v)) > 0) {}
-    for (;;) {
-        ModAsyncDone *dn;
-        pthread_mutex_lock(&g_async.lock);
-        dn = g_async.done_head;
-        if (dn) {
-            g_async.done_head = dn->next;
-            if (!g_async.done_head) g_async.done_tail = NULL;
-        }
-        pthread_mutex_unlock(&g_async.lock);
-        if (!dn) break;
-        if (dn->fn) dn->fn(dn->arg);
-        free(dn);
-    }
+    mf_offload_drain();
 }
 
 static int host_async_submit(mf_module *m, void (*work)(void *),
                              void (*done)(void *), void *arg) {
-    ModAsyncJob *job;
     (void)m;
-    if (!work) return -1;
-    job = malloc(sizeof(*job));
-    if (!job) return -1;
-    job->next = NULL; job->work = work; job->done = done; job->arg = arg;
-    pthread_mutex_lock(&g_async.lock);
-    if (async_ensure_locked()) {
-        pthread_mutex_unlock(&g_async.lock);
-        free(job);
-        return -1;
-    }
-    if (g_async.jobs_tail) g_async.jobs_tail->next = job;
-    else g_async.jobs_head = job;
-    g_async.jobs_tail = job;
-    pthread_cond_signal(&g_async.cond);
-    pthread_mutex_unlock(&g_async.lock);
-    return 0;
+    return mf_offload_submit(work, done, arg) == 0 ? 0 : -1;
 }
 
 static char *dup_str(const char *s) {
@@ -962,26 +891,10 @@ static int host_req_resume(mf_request *r, mf_flow flow) {
     ri = malloc(sizeof(*ri));
     if (!ri) return -1;
     ri->req = r; ri->flow = flow;
-    pthread_mutex_lock(&g_async.lock);
-    if (async_ensure_locked()) {
-        pthread_mutex_unlock(&g_async.lock);
+    if (mf_offload_defer_done(async_resume_done, ri) != 0) {
         free(ri);
         return -1;
     }
-    {
-        ModAsyncDone *dn = malloc(sizeof(*dn));
-        if (!dn) {
-            pthread_mutex_unlock(&g_async.lock);
-            free(ri);
-            return -1;
-        }
-        dn->fn = async_resume_done; dn->arg = ri; dn->next = NULL;
-        if (g_async.done_tail) g_async.done_tail->next = dn;
-        else g_async.done_head = dn;
-        g_async.done_tail = dn;
-    }
-    pthread_mutex_unlock(&g_async.lock);
-    async_wake();
     return 0;
 }
 
@@ -1401,12 +1314,11 @@ fail:
 
 /* ---------------- crypto provider dispatch ---------------- */
 
-int mf_modules_crypto_sign(const char *provider, const char *key_uri,
-                           const char *alg, const unsigned char *data,
-                           size_t data_len, unsigned char *sig,
-                           size_t *sig_len, size_t sig_cap, char *err,
-                           size_t errlen) {
-    MfModSet *set = g_active;
+static int crypto_sign_with_set(MfModSet *set, const char *provider,
+                                const char *key_uri, const char *alg,
+                                const unsigned char *data, size_t data_len,
+                                unsigned char *sig, size_t *sig_len,
+                                size_t sig_cap, char *err, size_t errlen) {
     unsigned i, j;
     if (!set || !key_uri || !alg) {
         if (err) snprintf(err, errlen, "no crypto provider loaded");
@@ -1432,11 +1344,24 @@ int mf_modules_crypto_sign(const char *provider, const char *key_uri,
     return -1;
 }
 
-int mf_modules_crypto_verify(const char *provider, const char *key_uri,
-                             const char *alg, const unsigned char *data,
-                             size_t data_len, const unsigned char *sig,
-                             size_t sig_len, char *err, size_t errlen) {
-    MfModSet *set = g_active;
+int mf_modules_crypto_sign(const char *provider, const char *key_uri,
+                           const char *alg, const unsigned char *data,
+                           size_t data_len, unsigned char *sig,
+                           size_t *sig_len, size_t sig_cap, char *err,
+                           size_t errlen) {
+    MfModSet *set = modset_acquire();
+    int rc = crypto_sign_with_set(set, provider, key_uri, alg, data,
+                                  data_len, sig, sig_len, sig_cap,
+                                  err, errlen);
+    modset_release(set);
+    return rc;
+}
+
+static int crypto_verify_with_set(MfModSet *set, const char *provider,
+                                  const char *key_uri, const char *alg,
+                                  const unsigned char *data, size_t data_len,
+                                  const unsigned char *sig, size_t sig_len,
+                                  char *err, size_t errlen) {
     unsigned i, j;
     if (!set || !key_uri || !alg) {
         if (err) snprintf(err, errlen, "no crypto provider loaded");
@@ -1459,6 +1384,17 @@ int mf_modules_crypto_verify(const char *provider, const char *key_uri,
     }
     if (err) snprintf(err, errlen, "crypto provider not found");
     return -1;
+}
+
+int mf_modules_crypto_verify(const char *provider, const char *key_uri,
+                             const char *alg, const unsigned char *data,
+                             size_t data_len, const unsigned char *sig,
+                             size_t sig_len, char *err, size_t errlen) {
+    MfModSet *set = modset_acquire();
+    int rc = crypto_verify_with_set(set, provider, key_uri, alg, data,
+                                    data_len, sig, sig_len, err, errlen);
+    modset_release(set);
+    return rc;
 }
 
 static mf_status host_crypto_sign(const char *provider, const char *key_uri,
@@ -2272,16 +2208,8 @@ static void free_request(MfModRequest *req) {
     free(req->resp_ctype);
     free(req->resp_headers);
     free(req->resp_body);
-    if (req->set) {
-        MfModSet *set = req->set;
-        if (set->refs > 0) set->refs--;
-        if (set->retired && set->refs == 0) {
-            MfModSet **pp = &g_retired;
-            while (*pp && *pp != set) pp = &(*pp)->next;
-            if (*pp == set) *pp = set->next;
-            destroy_modset(set);
-        }
-    }
+    if (req->set)
+        __atomic_sub_fetch(&req->set->refs, 1, __ATOMIC_ACQ_REL);
     arena = req->str_arena;
     arena_cap = req->str_arena_cap;
     if (g_req_pool_count >= 256) {
@@ -2426,7 +2354,7 @@ static MfModRequest *request_alloc_from_ctx(const MfModReqCtx *ctx,
         if (!req) return NULL;
     }
     req->set = set;
-    set->refs++;
+    __atomic_add_fetch(&set->refs, 1, __ATOMIC_RELAXED);
     req->site_index = ctx->site_index;
     {
         const char *v[10];
@@ -2970,13 +2898,18 @@ int mf_modules_validate_fork(const Config *cfg, char *err, size_t errlen) {
 
 int mf_modules_startup(const Config *cfg, char *err, size_t errlen) {
     MfModSet *set = NULL;
+    MfModSet *old;
     if (build_modset(cfg, &set, err, errlen)) return -1;
-    if (g_active) {
-        g_active->retired = 1;
-        if (g_active->refs == 0) destroy_modset(g_active);
-        else { g_active->next = g_retired; g_retired = g_active; }
-    }
+    pthread_mutex_lock(&g_modset_mu);
+    old = g_active;
     g_active = set;
+    if (old) {
+        old->retired = 1;
+        old->next = g_retired;
+        g_retired = old;
+    }
+    pthread_mutex_unlock(&g_modset_mu);
+    mf_modules_reap_retired();
     return 0;
 }
 
@@ -2986,13 +2919,17 @@ int mf_modules_prepare_reload(const Config *cfg, MfModSet **out,
 }
 
 void mf_modules_commit_reload(MfModSet *newset) {
-    MfModSet *old = g_active;
+    MfModSet *old;
+    pthread_mutex_lock(&g_modset_mu);
+    old = g_active;
     g_active = newset;
     if (old) {
         old->retired = 1;
-        if (old->refs == 0) destroy_modset(old);
-        else { old->next = g_retired; g_retired = old; }
+        old->next = g_retired;
+        g_retired = old;
     }
+    pthread_mutex_unlock(&g_modset_mu);
+    mf_modules_reap_retired();
 }
 
 void mf_modules_discard_reload(MfModSet *set) {
@@ -3000,6 +2937,7 @@ void mf_modules_discard_reload(MfModSet *set) {
 }
 
 void mf_modules_shutdown(void) {
+    MfModSet *list;
     while (g_req_pool) {
         MfModRequest *r = g_req_pool;
         g_req_pool = r->pool_next;
@@ -3007,16 +2945,20 @@ void mf_modules_shutdown(void) {
         free(r);
     }
     g_req_pool_count = 0;
+    pthread_mutex_lock(&g_modset_mu);
     if (g_active) {
         g_active->retired = 1;
-        if (g_active->refs == 0) destroy_modset(g_active);
-        else { g_active->next = g_retired; g_retired = g_active; }
+        g_active->next = g_retired;
+        g_retired = g_active;
         g_active = NULL;
     }
-    while (g_retired) {
-        MfModSet *n = g_retired->next;
-        destroy_modset(g_retired);
-        g_retired = n;
+    list = g_retired;
+    g_retired = NULL;
+    pthread_mutex_unlock(&g_modset_mu);
+    while (list) {
+        MfModSet *n = list->next;
+        destroy_modset(list);
+        list = n;
     }
 }
 
