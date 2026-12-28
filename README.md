@@ -715,7 +715,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (693 checks on the 0.5 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control and config validation |
+| `make test` | Full integration suite (736 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control and config validation |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
 | `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
@@ -737,7 +737,7 @@ runner environment variables.
 Representative results from a WSL2 x86_64 loopback host (Intel Core i9-12900K
 class, 16 logical CPUs, OpenSSL 4.1.1 build, one worker unless noted,
 logging disabled on all compared servers). Full methodology, scenario matrix,
-worker-scaling data and limitations are in [`BENCHMARKS.md`](BENCHMARKS.md).
+worker-scaling data and limitations are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 | Scenario | Minnow | nginx 1.24.0 | Caddy 2.11.9 |
 |---|---:|---:|---:|
@@ -789,22 +789,22 @@ and writes zip archives:
 ```text
 release/
 ├── linux-x86_64/
-│   ├── minnow-0.5-linux-x86_64-mbedtls-3.6.5-static/
+│   ├── minnow-0.6-linux-x86_64-mbedtls-3.6.5-static/
 │   │   ├── minnow        # stripped, fully static executable
 │   │   ├── minnow.conf
 │   │   ├── README.md
 │   │   └── SHA256SUMS
-│   ├── minnow-0.5-linux-x86_64-openssl-3.0.13-dynamic/
-│   ├── minnow-0.5-linux-x86_64-openssl-4.1.1-dynamic/
-│   ├── minnow-0.5-linux-x86_64-openssl-4.1.1-zlib-dynamic/
+│   ├── minnow-0.6-linux-x86_64-openssl-3.0.13-dynamic/
+│   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-dynamic/
+│   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-zlib-dynamic/
 │   └── packages/
-│       ├── minnow_0.5_amd64.deb
-│       └── minnow-0.5-1.x86_64.rpm
+│       ├── minnow_0.6_amd64.deb
+│       └── minnow-0.6-1.x86_64.rpm
 ├── bundles/
-│   ├── minnow-0.5-static-site-linux-x86_64/
-│   ├── minnow-0.5-web-app-linux-x86_64/
-│   ├── minnow-0.5-api-gateway-linux-x86_64/
-│   └── minnow-0.5-reverse-proxy-linux-x86_64/
+│   ├── minnow-0.6-static-site-linux-x86_64/
+│   ├── minnow-0.6-web-app-linux-x86_64/
+│   ├── minnow-0.6-api-gateway-linux-x86_64/
+│   └── minnow-0.6-reverse-proxy-linux-x86_64/
 ├── *.zip                  # one archive per variant and per bundle
 ├── SHA256SUMS             # checksums for every archive and package
 └── README.md
@@ -861,11 +861,17 @@ release/
 Source layout:
 
 ```text
-src/            event loop, HTTP/1.1, HTTP/2, HTTP/3, QUIC, cache, gateway
-src/tls/        mbedTLS and OpenSSL backend adapters
+src/            event loop, HTTP/1.1, HTTP/2, HTTP/3, QUIC, cache, gateway,
+                config, logging, runtime control, ACME client, compression
+src/tls/        mbedTLS and OpenSSL backend adapters (server + client TLS)
 src/crypto/     ML-KEM, ML-DSA and Keccak primitives
-static/         default document root
+static/         small default document root used by minnow.conf and the tests
+docs/           configuration, ACME/PKI, testing and benchmark documentation
+man/            manual page (installed by the packages)
+scripts/        release, packaging and certificate provisioning helpers
+test/           integration suite, probes, fuzzers and test fixtures
 examples/       runnable demos and sample applications
+third-party/    vendored mbedTLS and ACME test/reference tooling
 ```
 
 ## Examples
@@ -973,8 +979,7 @@ See [`examples/README.md`](examples/README.md) for setup details.
 - [`docs/CONFIG.md`](docs/CONFIG.md) — complete directive reference with defaults and ranges
 - [`docs/ACME.md`](docs/ACME.md) — ACME HTTP-01 serving, certificate reload and the local PKI simulation
 - [`docs/TESTING.md`](docs/TESTING.md) — test gates, probes, fuzzing and release checks
-- [`BENCHMARKS.md`](BENCHMARKS.md) — benchmarking methodology, scenarios and results
-- [`CHANGELOG.md`](CHANGELOG.md) — release history
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmarking methodology, scenarios and results
 - [`man/minnow.8`](man/minnow.8) — manual page (also installed by the packages)
 - [`examples/README.md`](examples/README.md) — sample applications and demos
 - [`minnow.conf`](minnow.conf) — annotated default configuration
