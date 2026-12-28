@@ -116,7 +116,9 @@ directory.
 
 - `gzip 0|1` (default `1`), `gzip_level 1..9` (default `6`),
   `gzip_min_size size` (default `256`), `gzip_max_size size` (default `4m`),
-  `gzip_types <mime> ...` (alias: `mime_gzip_types`)
+  `gzip_types <mime> ...` (alias: `mime_gzip_types`). The same toggle/settings
+  enable dynamic Brotli and Zstd when the optional `libbrotlienc`/`libzstd`
+  libraries are present at runtime (precompressed sidecars take precedence)
 - `precompressed 0|1` (default `1`; alias: `gzip_static`),
   `prefer_precompressed 0|1` (default `1`)
 - `early-hints 0|1` (default `0`), `early_hint "<Link header>"` (repeatable,
