@@ -140,6 +140,9 @@ typedef struct {
     const uint8_t *body;
     size_t body_len;
     uint64_t stream_id;
+    /* Server-side marker used for early headers-only dispatch to a streaming
+     * upload backend; never set by the HTTP/3 core itself. */
+    int headers_only;
 } H3Request;
 
 typedef struct {
@@ -179,12 +182,24 @@ typedef struct {
                          const uint8_t *data, size_t len, int fin);
     /* Optional non-buffered request-body filter: called for each DATA frame
      * payload after request headers are decoded. data is a writable copy.
-     * Return 0 continue (in-place edits are kept), 1 deny with 403, -1 error.
-     * req describes request headers/metadata; req->body is NULL. */
+     * Return 0 continue (in-place edits are kept), 1 deny with 403, 2 deny
+     * with 413, 3 deny with 502, -1 error. req describes request headers/metadata; req->body
+     * is NULL. */
     int (*req_body)(void *arg, const H3Request *req, unsigned char *data,
                     size_t len, int fin);
     /* Called once when request state for stream_id is released. */
     void (*req_body_release)(void *arg, uint64_t stream_id);
+    /* Optional early dispatch for streaming request bodies (non-CONNECT).
+     * Called once after request headers decode. Return 1 if the callback took
+     * ownership and will send the response asynchronously (serve() will not
+     * be called; req_body() delivers chunks and req_stream_end() signals
+     * completion/trailers); 0 to keep buffering and call serve() at finalize;
+     * negative on error. */
+    int (*serve_stream)(void *arg, const H3Request *req);
+    /* Complete a streamed request body (serve_stream returned 1); req carries
+     * trailers when present. Called once before request state is released. */
+    void (*req_stream_end)(void *arg, uint64_t stream_id,
+                           const H3Request *req);
     /* Stream cancelled by the peer (QUIC RESET_STREAM or STOP_SENDING).
      * H3 has already released request state and marked the stream finished. */
     void (*stream_reset)(void *arg, uint64_t stream_id, uint64_t error_code);
