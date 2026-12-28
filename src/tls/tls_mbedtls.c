@@ -16,6 +16,7 @@
  *     library defaults; TLS 1.2 minimum is enforced globally and per-site.
  */
 #include "tls_api.h"
+#include "module_sys.h"
 #include "common.h"
 #include "util.h"
 #include "crypto/kem_ml.h"
@@ -203,8 +204,10 @@ static int cert_callback(mbedtls_ssl_context *ssl) {
     const unsigned char *sni;
     size_t sni_len = 0;
     char host[256];
-    int idx;
+    int idx, new_idx = -1;
+    char chosen_alpn[64] = "";
     if (!ctx || !conn) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    host[0] = 0;
     sni = mbedtls_ssl_get_hs_sni(ssl, &sni_len);
     if (sni && sni_len) {
         if (sni_len >= sizeof(host)) return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
@@ -214,8 +217,18 @@ static int cert_callback(mbedtls_ssl_context *ssl) {
         idx = select_site(ctx, NULL, conn->site_mask, conn->default_site);
     }
     if (idx < 0) return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
+    if (mf_modules_tls_hello(host, "", idx, conn->site_mask, &new_idx,
+                             chosen_alpn, sizeof(chosen_alpn)))
+        return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
+    if (new_idx >= 0 && new_idx != idx) {
+        if (new_idx >= MF_MAX_SITES ||
+            !(conn->site_mask & ((uint64_t)1 << new_idx)))
+            return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
+        idx = new_idx;
+    }
     {
         SiteTlsMaterial *mat = &ctx->site_mat[idx];
+        if (!mat->loaded) return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
         if (mbedtls_ssl_set_hs_own_cert(ssl, &mat->crt, &mat->pk) != 0)
             return MBEDTLS_ERR_SSL_ALLOC_FAILED;
         if (mat->verify_client) {
