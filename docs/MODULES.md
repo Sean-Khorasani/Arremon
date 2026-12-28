@@ -49,6 +49,7 @@ libraries are dependencies of individual modules, never core:
 | `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
 | `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
 | `test_tls_hello` | `modules/test_tls_hello` | TLS_HELLO phase SNI/ALPN fixture used by `test/module_probe.py` |
+| `test_request_body` | `modules/test_request_body` | non-buffered REQUEST_BODY chunk fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -130,7 +131,7 @@ server {
 ## Filter phases and shared KV
 
 `MF_FILTER_PHASE_REQUEST`, `AUTHN`, `AUTHZ`, `UPSTREAM`, `STREAM`, `TLS_HELLO`,
-`RESPONSE` and `LOG` give modules distinct pipeline points. The request,
+`REQUEST_BODY`, `RESPONSE` and `LOG` give modules distinct pipeline points. The request,
 authn and authz phases run in priority order and support async pause/resume;
 `auth_basic`, `oidc` and `auth_ldap` register on `AUTHN`. The `UPSTREAM` phase
 runs after routing and before a backend request is constructed
@@ -142,7 +143,11 @@ rewrites/blocking, and `test_stream` covers both body and frame transformations.
 The `TLS_HELLO` phase receives SNI and the client's offered ALPN list during
 the TLS handshake, can select another loaded site/certificate (both TLS
 backends) and select an offered ALPN protocol (OpenSSL backend); `test_tls_hello`
-covers this.
+covers this. `REQUEST_BODY` runs chunk-by-chunk on HTTP/2 and HTTP/3 DATA
+frames without requiring a buffered body (same-length in-place rewrite or deny
+with 403); the WAF uses it for incremental request inspection and
+`test_request_body` covers transforms/deny. HTTP/2 extended-CONNECT WebSocket
+tunnels are wired into the STREAM phase alongside H1/H3 tunnels.
 
 Host `kv_get`/`kv_set`/`kv_delete`/`kv_incr` expose a small shared-memory
 namespace/key store (256-byte max value, optional TTL, atomic int64 increment)
@@ -491,10 +496,9 @@ must release everything. See `docs/ABI.md` and the example modules under
 * WASM/component plugin tier (`mod-wasm`) and Proxy-Wasm adapter.
 * Async handshake offload/kTLS for external TLS keys (EC/RSA external key
   handshakes work synchronously through the generic provider API).
-* Non-buffered streaming request-body filters and H2/H3 request-body streaming
-  hooks (response streaming STREAM and SSE/WS frame filters are implemented;
-  HTTP body chunks preserve length).
-* WebSocket frame filtering for HTTP/2 extended CONNECT tunnels (H1/H3 wired).
+* Buffered request-body delivery optimization for H2/H3 proxy uploads (the
+  REQUEST_BODY phase is non-buffered, but core still buffers the request body
+  before dispatching to backend; H1 streaming upload remains separate).
 * Async external-key handshake offload/kTLS (synchronous EC/RSA keys work).
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
