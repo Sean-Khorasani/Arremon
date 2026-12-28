@@ -57,6 +57,7 @@ void mf_modules_shutdown(void);
 #define MF_MODCAP_REQUEST  (1u << 0)
 #define MF_MODCAP_RESPONSE (1u << 1)
 #define MF_MODCAP_LOG      (1u << 2)
+#define MF_MODCAP_STREAM   (1u << 3)
 unsigned mf_modules_site_caps(unsigned site_index);
 int mf_modules_any(void);
 
@@ -75,6 +76,17 @@ void mf_server_module_resume_request(void *conn, int result);
 /* Upstream-phase filters (after routing, before backend creation).
  * Returns 0 continue, 1 denied (response queued), -1 error. */
 int mf_modules_upstream_hook(MfModRequest *req);
+/* STREAM phase hooks: transform HTTP streaming response body bytes in place
+ * (length preserved) or WebSocket frame payload buffer. Return 0 continue,
+ * -1 error/deny. */
+int mf_modules_stream_body(MfModRequest *req, unsigned char *data, size_t len);
+int mf_modules_stream_ws(MfModRequest *req, int direction, int opcode, int fin,
+                         Buffer *payload);
+/* TLS_HELLO phase: run site/ALPN selection filters. current_site and
+ * site_mask restrict allowed site indices; returns 0 on success, -1 fatal. */
+int mf_modules_tls_hello(const char *sni, const char *alpn_offered,
+                         int current_site, uint64_t site_mask,
+                         int *site_out, char *alpn_out, size_t alpn_cap);
 /* Modified upstream header block, or NULL if unmodified. */
 const char *mf_modules_request_headers(MfModRequest *req, size_t *len);
 const char *mf_modules_request_path(MfModRequest *req);
