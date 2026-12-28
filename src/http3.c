@@ -312,6 +312,9 @@ typedef struct {
     size_t req_trailer_count;
     Buffer capsule_buf;
     int req_deferred;         /* serve() returned H3_SERVE_DEFERRED */
+    int req_denied;           /* request-body filter rejected the request */
+    int req_deny_status;
+    int req_body_released;
     int resp_started;         /* response HEADERS queued */
     int resp_trailers_done;
     int resp_body_fd;         /* streaming response body source (owned) */
@@ -427,6 +430,10 @@ void h3_conn_destroy(H3Conn *h3) {
         if (st->req_trailers) {
             hpack_headers_free(st->req_trailers, st->req_trailer_count);
             free(st->req_trailers);
+        }
+        if (!st->req_body_released && h3->cb.req_body_release) {
+            st->req_body_released = 1;
+            h3->cb.req_body_release(h3->cb.arg, st->id);
         }
     }
     qpack_decoder_destroy(&h3->qdec);
@@ -1032,8 +1039,12 @@ static void h3_free_response(H3Response *resp) {
     resp->body_fd = -1;
 }
 
-static void h3_stream_release_request(H3Stream *st) {
+static void h3_stream_release_request(H3Conn *h3, H3Stream *st) {
     if (!st) return;
+    if (!st->req_body_released && h3 && h3->cb.req_body_release) {
+        st->req_body_released = 1;
+        h3->cb.req_body_release(h3->cb.arg, st->id);
+    }
     if (st->req_headers) {
         hpack_headers_free(st->req_headers, st->req_header_count);
         free(st->req_headers);
@@ -1047,6 +1058,23 @@ static void h3_stream_release_request(H3Stream *st) {
     }
     st->req_trailer_count = 0;
     buffer_free(&st->req_body);
+}
+
+static void h3_fill_head_req(const H3Stream *st, H3Request *req) {
+    memset(req, 0, sizeof(*req));
+    req->headers = st->req_headers;
+    req->header_count = st->req_header_count;
+    req->method = st->method; req->method_len = st->method_len;
+    req->scheme = st->scheme; req->scheme_len = st->scheme_len;
+    req->authority = st->authority; req->authority_len = st->authority_len;
+    req->path = st->path; req->path_len = st->path_len;
+    req->protocol = st->protocol; req->protocol_len = st->protocol_len;
+    req->is_connect = st->is_connect;
+    req->trailers = st->req_trailers;
+    req->trailer_count = st->req_trailer_count;
+    req->body = NULL;
+    req->body_len = st->req_body.len;
+    req->stream_id = st->id;
 }
 
 /* Returns 0 when *resp holds a complete response, 1 for H3_SERVE_DEFERRED. */
@@ -1107,7 +1135,7 @@ static uint64_t h3_start_connect(H3Conn *h3, H3Stream *st) {
     if (h3_invoke_serve(h3, st, &resp)) {
         /* Deferred (asynchronous) response: the callback now owns the
          * request data copy; release the cached request state. */
-        h3_stream_release_request(st);
+        h3_stream_release_request(h3, st);
         st->req_served = 1;
         return 0;
     }
@@ -1135,7 +1163,7 @@ static uint64_t h3_start_connect(H3Conn *h3, H3Stream *st) {
     rc = (uint64_t)h3_build_response(h3, st, &resp, keep_open);
     h3_free_response(&resp);
     if (rc) return rc;
-    h3_stream_release_request(st);
+    h3_stream_release_request(h3, st);
     st->req_served = 1;
     return 0;
 }
@@ -1145,17 +1173,31 @@ static uint64_t h3_finalize_request(H3Conn *h3, H3Stream *st) {
     uint64_t rc;
     if (st->req_served) return 0;
     if (!st->req_headers_done) return H3_ERR_REQUEST_INCOMPLETE;
+    if (st->req_denied) {
+        memset(&resp, 0, sizeof(resp));
+        resp.body_fd = -1;
+        resp.status = st->req_deny_status ? st->req_deny_status : 403;
+        resp.body = malloc(10);
+        if (!resp.body) return H3_ERR_INTERNAL_ERROR;
+        memcpy(resp.body, "Forbidden\n", 10);
+        resp.body_len = 10;
+        rc = (uint64_t)h3_build_response(h3, st, &resp, 0);
+        h3_free_response(&resp);
+        h3_stream_release_request(h3, st);
+        st->req_served = 1;
+        return rc;
+    }
     if (st->has_content_length && st->content_length != st->req_body.len)
         return H3_ERR_MESSAGE_ERROR;
     if (h3_invoke_serve(h3, st, &resp)) {
-        h3_stream_release_request(st);
+        h3_stream_release_request(h3, st);
         st->req_served = 1;
         return 0;
     }
     rc = (uint64_t)h3_build_response(h3, st, &resp, 0);
     h3_free_response(&resp);
     if (rc) return rc;
-    h3_stream_release_request(st);
+    h3_stream_release_request(h3, st);
     st->req_served = 1;
     return 0;
 }
@@ -1453,11 +1495,40 @@ static uint64_t h3_process_request(H3Conn *h3, H3Stream *st) {
             }
             if (st->req_trailers_done)
                 return H3_ERR_FRAME_UNEXPECTED;
+            if (st->req_denied)
+                break;
             if (f.payload_len > H3_REQ_BODY_MAX ||
                 st->req_body.len > H3_REQ_BODY_MAX - f.payload_len)
                 return H3_ERR_EXCESSIVE_LOAD;
-            if (f.payload_len &&
-                buffer_append(&st->req_body, f.payload, f.payload_len) != 0)
+            if (f.payload_len && h3->cb.req_body) {
+                unsigned char stack[4096];
+                unsigned char *buf = f.payload_len <= sizeof(stack)
+                                         ? stack : malloc(f.payload_len);
+                H3Request hreq;
+                int br;
+                if (!buf) return H3_ERR_INTERNAL_ERROR;
+                memcpy(buf, f.payload, f.payload_len);
+                h3_fill_head_req(st, &hreq);
+                br = h3->cb.req_body(h3->cb.arg, &hreq, buf,
+                                     f.payload_len, 0);
+                if (br < 0) {
+                    if (buf != stack) free(buf);
+                    return H3_ERR_INTERNAL_ERROR;
+                }
+                if (br == 1) {
+                    if (buf != stack) free(buf);
+                    st->req_denied = 1;
+                    st->req_deny_status = 403;
+                    buffer_clear(&st->req_body);
+                    break;
+                }
+                if (buffer_append(&st->req_body, buf, f.payload_len) != 0) {
+                    if (buf != stack) free(buf);
+                    return H3_ERR_INTERNAL_ERROR;
+                }
+                if (buf != stack) free(buf);
+            } else if (f.payload_len &&
+                       buffer_append(&st->req_body, f.payload, f.payload_len) != 0)
                 return H3_ERR_INTERNAL_ERROR;
             break;
         case H3_FRAME_HEADERS:
@@ -1817,7 +1888,7 @@ void h3_conn_on_stream_reset(H3Conn *h3, uint64_t stream_id,
         close(st->resp_body_fd);
         h3_body_fd_set(h3, st, -1);
     }
-    h3_stream_release_request(st);
+    h3_stream_release_request(h3, st);
     st->finished = 1;
     if (h3->cb.stream_reset)
         h3->cb.stream_reset(h3->cb.arg, stream_id, error_code);
