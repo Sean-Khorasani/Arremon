@@ -67,8 +67,10 @@ against no Minnow object files or internal headers.
   thread), then calls `req_resume(req, flow)` from any thread to continue
   dispatch. `req_is_alive` checks whether the client is still connected.
   Paused requests are bounded by `module_timeout` (504 on expiry) and cleaned
-  up if the client disconnects; paused requests work over HTTP/1.1 and
-  HTTP/2.
+  up if the client disconnects; paused requests work over HTTP/1.1, HTTP/2
+  and HTTP/3 (HTTP/3 keeps the decoded request state alive across the pause,
+  resumes routing/backend dispatch or module denial, and cancels cleanly on
+  stream reset or QUIC connection close).
 
 Other module concurrency (OTel export, ACME issuance, module-owned HTTP
 clients) uses module threads started in `init`/`configure` and stopped in
