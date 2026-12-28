@@ -737,6 +737,7 @@ static int copy_alpn_wire(const char *protocols, unsigned char **out,
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 static int g_ext_ec_ex_index = -1;
+static int g_ext_rsa_ex_index = -1;
 
 static void ext_key_ex_free(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
                             int idx, long argl, void *argp) {
@@ -783,8 +784,11 @@ static ECDSA_SIG *ext_ec_sign_sig(const unsigned char *dgst, int dlen,
     if (dgst == NULL || dlen <= 0 || dlen > 128) return NULL;
     if (mf_modules_crypto_sign(provider, key_uri, "ECDSA-RAW", dgst,
                                (size_t)dlen, raw, &rawlen, sizeof(raw),
-                               err, sizeof(err)))
+                               err, sizeof(err))) {
+        ERR_clear_error();
         return NULL;
+    }
+    ERR_clear_error();
     if (rawlen < 2 || (rawlen & 1)) return NULL;
     half = rawlen / 2;
     r = BN_bin2bn(raw, (int)half, NULL);
@@ -816,6 +820,130 @@ static int ext_ec_sign(int type, const unsigned char *dgst, int dlen,
     return 1;
 }
 
+static int ext_rsa_ex_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+                              int idx, long argl, void *argp) {
+    (void)parent; (void)ad; (void)idx; (void)argl; (void)argp;
+    free(ptr);
+    return 0;
+}
+
+static int ext_rsa_priv_enc(int flen, const unsigned char *from,
+                            unsigned char *to, RSA *rsa, int padding) {
+    const char *uri;
+    char provider[32], err[256] = "";
+    const char *key_uri = NULL;
+    unsigned char enc[512];
+    int size = RSA_size(rsa);
+    size_t slen = 0;
+    int st;
+    const unsigned char *input = from;
+    int inlen = flen;
+    if (!rsa || g_ext_rsa_ex_index < 0 || size <= 0 ||
+        (size_t)size > sizeof(enc))
+        return -1;
+    uri = RSA_get_ex_data(rsa, g_ext_rsa_ex_index);
+    if (!uri || ext_split_uri(uri, provider, sizeof(provider), &key_uri))
+        return -1;
+    if (padding == RSA_PKCS1_PADDING) {
+        if (RSA_padding_add_PKCS1_type_1(enc, size, from, flen) != 1)
+            return -1;
+        input = enc;
+        inlen = size;
+    } else if (padding == RSA_NO_PADDING) {
+        if (flen != size) return -1;
+    } else if (padding == RSA_PKCS1_PSS_PADDING ||
+               padding == RSA_PKCS1_OAEP_PADDING) {
+        /* OpenSSL hands us the encoded message for these paddings. */
+        if (flen != size) return -1;
+    } else {
+        return -1;
+    }
+    st = mf_modules_crypto_sign(provider, key_uri, "RSA-RAW", input,
+                                (size_t)inlen, to, &slen, (size_t)size,
+                                err, sizeof(err));
+    /* Provider libraries may pollute libcrypto's per-thread error queue
+     * (e.g. SoftHSM's OpenSSL calls); SSL_get_error() would misread that as
+     * an SSL protocol error on a WANT_READ handshake step. */
+    ERR_clear_error();
+    if (st != 0 || slen != (size_t)size) return -1;
+    return size;
+}
+
+static int ext_rsa_priv_dec(int flen, const unsigned char *from,
+                            unsigned char *to, RSA *rsa, int padding) {
+    (void)flen; (void)from; (void)to; (void)rsa; (void)padding;
+    return -1;
+}
+
+static EVP_PKEY *load_external_rsa_pkey(X509 *x509, const char *uri,
+                                        char *error, size_t error_len) {
+    EVP_PKEY *pub = X509_get_pubkey(x509);
+    RSA *src = NULL, *rsa = NULL;
+    EVP_PKEY *out = NULL;
+    const BIGNUM *n = NULL, *e = NULL;
+    RSA_METHOD *meth;
+    char *uridup;
+    if (!pub) {
+        if (error && error_len) snprintf(error, error_len, "certificate has no public key");
+        return NULL;
+    }
+    if (EVP_PKEY_base_id(pub) != EVP_PKEY_RSA) {
+        EVP_PKEY_free(pub);
+        return NULL;
+    }
+    src = EVP_PKEY_get1_RSA(pub);
+    EVP_PKEY_free(pub);
+    if (!src) {
+        if (error && error_len) snprintf(error, error_len, "cannot extract RSA public key");
+        return NULL;
+    }
+    RSA_get0_key(src, &n, &e, NULL);
+    rsa = RSA_new();
+    if (!rsa || !n || !e ||
+        RSA_set0_key(rsa, BN_dup(n), BN_dup(e), NULL) != 1) {
+        RSA_free(src);
+        RSA_free(rsa);
+        if (error && error_len) snprintf(error, error_len, "cannot build external RSA key");
+        return NULL;
+    }
+    RSA_free(src);
+    meth = RSA_meth_new("minnow-external-rsa", RSA_METHOD_FLAG_NO_CHECK);
+    if (!meth ||
+        RSA_meth_set_priv_enc(meth, ext_rsa_priv_enc) != 1 ||
+        RSA_meth_set_priv_dec(meth, ext_rsa_priv_dec) != 1) {
+        RSA_meth_free(meth);
+        RSA_free(rsa);
+        if (error && error_len) snprintf(error, error_len, "cannot create RSA method");
+        return NULL;
+    }
+    RSA_set_method(rsa, meth);
+    RSA_set_flags(rsa, RSA_FLAG_EXT_PKEY);
+    if (g_ext_rsa_ex_index < 0)
+        g_ext_rsa_ex_index = RSA_get_ex_new_index(0, NULL, NULL, NULL,
+                                                  ext_rsa_ex_free_cb);
+    if (g_ext_rsa_ex_index < 0) {
+        RSA_meth_free(meth);
+        RSA_free(rsa);
+        if (error && error_len) snprintf(error, error_len, "cannot allocate RSA ex_data index");
+        return NULL;
+    }
+    uridup = strdup(uri);
+    if (!uridup || RSA_set_ex_data(rsa, g_ext_rsa_ex_index, uridup) != 1) {
+        free(uridup);
+        RSA_free(rsa);
+        if (error && error_len) snprintf(error, error_len, "cannot attach external key URI");
+        return NULL;
+    }
+    out = EVP_PKEY_new();
+    if (!out || EVP_PKEY_assign_RSA(out, rsa) != 1) {
+        EVP_PKEY_free(out);
+        RSA_free(rsa);
+        if (error && error_len) snprintf(error, error_len, "cannot build external RSA EVP_PKEY");
+        return NULL;
+    }
+    return out;
+}
+
 static EVP_PKEY *load_external_pkey(X509 *x509, const char *uri,
                                     char *error, size_t error_len) {
     EVP_PKEY *pub = NULL, *out = NULL;
@@ -836,11 +964,15 @@ static EVP_PKEY *load_external_pkey(X509 *x509, const char *uri,
         if (error && error_len) snprintf(error, error_len, "certificate has no public key");
         return NULL;
     }
+    if (EVP_PKEY_base_id(pub) == EVP_PKEY_RSA) {
+        EVP_PKEY_free(pub);
+        return load_external_rsa_pkey(x509, uri, error, error_len);
+    }
     if (EVP_PKEY_base_id(pub) != EVP_PKEY_EC) {
         EVP_PKEY_free(pub);
         if (error && error_len)
             snprintf(error, error_len,
-                     "external TLS key provider currently supports EC certificates only");
+                     "external TLS key provider supports RSA and EC certificates");
         return NULL;
     }
     ec = EVP_PKEY_get1_EC_KEY(pub);
