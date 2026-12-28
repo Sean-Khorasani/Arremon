@@ -21,8 +21,12 @@ Each module is a shared library plus a hash manifest:
 
 ```
 build/modules/libminnow_mod_<name>.so
-build/modules/libminnow_mod_<name>.so.manifest   # name=<name>, sha256=<hex>
+build/modules/libminnow_mod_<name>.so.manifest   # name=<name>, sha256=<hex> [sig=... key_id=...]
 ```
+
+Set `MODULE_SIGNING_KEY=/path/to/ed25519.pem` (and optionally
+`MODULE_SIGNING_KEY_ID=...`) when running `make modules` to sign manifests with
+`scripts/sign_module_manifest.sh`.
 
 Modules include only the public ABI headers under `include/minnow/`. Optional
 libraries are dependencies of individual modules, never core:
@@ -41,6 +45,7 @@ libraries are dependencies of individual modules, never core:
 | `regex` | `modules/regex` | `libpcre2-8` |
 | `wt_echo` | `modules/wt_echo` | none |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
+| `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -48,8 +53,10 @@ Global directives:
 
 ```nginx
 module_dir /usr/lib/minnow/modules       # repeatable; search order first
-allow_unsigned_modules 0                 # 1 = allow modules with no manifest
-module_timeout 5000                      # reserved (currently accepted, not enforced)
+module_trust_dir /etc/minnow/trusted-keys.d  # Ed25519 trust keys; repeatable
+require_signed_modules 0                 # 1 = require signed manifests
+allow_unsigned_modules 0                 # 1 = permit missing/unsigned manifests (dev)
+module_timeout 5000                      # async hook timeout in ms (504 on expiry)
 
 module waf {
     mode block
@@ -77,9 +84,13 @@ server {
   `/usr/lib/minnow/modules`.
 * Manifests: with `allow_unsigned_modules 0` (default) every module must have
   a sibling `.manifest` with matching `name=` and `sha256=`. `make modules`
-  generates manifests. (Cryptographic Ed25519 signatures are not implemented
-  yet; the manifest protects against accidental file drift and the config
-  switch makes unsigned/development loading explicit.)
+  generates hash manifests. Optional `sig=ed25519:<base64>` and `key_id=<id>`
+  fields are verified against Ed25519 trust keys in `module_trust_dir`,
+  `$MF_MODULE_TRUST_DIR`, or `/etc/minnow/trusted-keys.d`; an invalid
+  signature is always rejected. Set `require_signed_modules 1` to reject
+  unsigned manifests as well; `allow_unsigned_modules 1` is the explicit
+  development override for missing/unsigned manifests. Sign with
+  `scripts/sign_module_manifest.sh <module.so> <key_id> <key.pem>`.
 * `minnow -t <config>` loads and validates module blocks (and runs module
   threads/background work if configured; use a test config where relevant).
   `--dump-config` currently dumps core configuration only and omits raw module
@@ -90,18 +101,22 @@ server {
 * The master process never loads module code. Workers load and initialize
   modules after `fork()`; `minnow -t` validates in its own process and server
   startup performs a forked validation child before workers start.
-* `minnow reload [path]` / the admin `reload` command reparses the config in
-  each worker. The worker prepares a new module set (verify manifest, copy the
-  library to `/tmp/minnow-modules-<uid>/<sha256>.so`, `dlopen` with
-  `RTLD_NOW|RTLD_LOCAL`, `init`, `configure`, per-site `compile`) **before**
-  swapping the config. A module failure aborts that worker's reload and keeps
-  the old configuration/modules active.
+* `minnow reload [path]` / the admin `reload` command runs a two-phase
+  transaction across all workers. Each worker stages a new config + module set
+  (verify manifest/signature, copy the library to
+  `/tmp/minnow-modules-<uid>/<sha256>.so`, `dlopen` with
+  `RTLD_NOW|RTLD_LOCAL`, `init`, `configure`, per-site `compile`, new TLS
+  context) without touching live state and acks in shared memory. The master
+  (which never runs module code) coordinates: if all workers ack, it publishes
+  commit; if any worker fails, it publishes abort. Workers swap atomically on
+  commit or discard staged resources on abort. The admin command returns only
+  after the transaction decision (commit applied or error reported), so a
+  module compile error leaves the previous config/modules active everywhere.
 * Requests hold a reference to the module generation that started them; a
   retired generation is shut down and unloaded when its in-flight requests
   finish. Modules may spawn threads; `shutdown` must stop/join them.
 * Add/remove/change a `module` block and run `reload` to hot-plug or unplug a
-  module. Workers share the existing SHM config-generation mechanism; there is
-  not yet an all-worker two-phase ack protocol for module loads.
+  module.
 * Admin `module list` (CLI: `minnow module list`) prints loaded modules,
   versions, hashes, filters and active site counts. There are no `module
   load/unload` admin verbs yet; configuration reload is the activation path.
@@ -262,8 +277,8 @@ module pkcs11 {
 
 Key URIs: `pkcs11:object=web-key`, `pkcs11:label=web-key`,
 `pkcs11:id=01` (hex), or a bare label. Supported algorithms: `RS256`,
-`RS384`, `RS512`, `PS256`, `ES256`. RSA/ECDSA/EdDSA tokens work according to
-the mechanisms they expose.
+`RS384`, `RS512`, `PS256`, `ES256` plus raw `RSA-RAW`/`ECDSA-RAW` for TLS.
+RSA/ECDSA/EdDSA tokens work according to the mechanisms they expose.
 
 Admin test/ops commands:
 
@@ -272,6 +287,9 @@ minnow module list
 minnow crypto sign pkcs11 'pkcs11:object=web-key' RS256 'hello'
 minnow crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature>
 ```
+
+Raw provider algorithms `RSA-RAW` (CKM_RSA_X_509) and `ECDSA-RAW`
+(CKM_ECDSA) are used by core TLS adapters for external handshake keys.
 
 Sessions are opened lazily per worker, protected by a mutex, and each
 operation is fail-closed.
@@ -294,11 +312,12 @@ server {
 ```
 
 Core's OpenSSL TLS adapter uses the generic host crypto-provider API for
-handshake signatures (`ECDSA-RAW` raw-digest signing); no PKCS#11-specific
-code is present in core. Requires an OpenSSL build (mbedTLS reports a clear
-configuration error); EC keys (P-256/P-384/P-521 per token/OpenSSL support)
-are implemented, RSA external keys and async handshake offload remain
-pending. Verified in `test/module_probe.py` with SoftHSM2.
+handshake signatures (`ECDSA-RAW` and `RSA-RAW`); no PKCS#11-specific code is
+present in core. Requires an OpenSSL build (mbedTLS reports a clear
+configuration error). EC keys (P-256/P-384/P-521 per token/OpenSSL support)
+and RSA keys (TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS) are implemented and verified
+in `test/module_probe.py` with SoftHSM2; async handshake offload and kTLS
+remain pending.
 
 ### `extproc` — forward-auth / external authorization client
 
@@ -321,8 +340,11 @@ to the auth service. `2xx` allows the request; response headers named like the
 name. Other statuses return the auth service's status/body plus
 `WWW-Authenticate`/`Location`/`Retry-After` headers.
 
-Use for Authelia/Authentik/oauth2-proxy/OPA/custom authz sidecars. **Current
-limitation:** the host HTTP client is blocking, so the request hook waits for
+Use for Authelia/Authentik/oauth2-proxy/OPA/custom authz sidecars. The HTTP
+call runs on the host worker thread pool via `host->async_submit`, so a slow
+sidecar does not block the worker event loop; results are applied and the
+request resumed on the event-loop thread. **Current limitation:** the host
+HTTP client used by the worker is blocking for that job, so the request hook waits for
 the sidecar; run it on localhost/UDS with low latency. Async hooks are planned
 in the module ABI roadmap.
 
@@ -389,8 +411,9 @@ loading `wt_echo` exercises the public handler ABI (`register_wt`,
 ## Security and trust model
 
 * Native modules run in-process with worker privileges. Treat them as trusted
-  code: use the manifest hash check and restrict `module_dir` to root-owned
-  paths. `allow_unsigned_modules 1` is for development/testing only.
+  code: use signed manifests (`require_signed_modules 1` + key-only
+  `module_trust_dir`) and restrict `module_dir` to root-owned paths.
+  `allow_unsigned_modules 1` is for development/testing only.
 * Modules never run in the master process; a module crash kills only the
   worker serving it (master restarts the worker).
 * Module secrets (PINs, bind passwords, API keys) are currently read from the
@@ -410,15 +433,15 @@ python3 test/module_probe.py ./minnow
 minnow -t path/to/with-modules.conf
 ```
 
-`test/module_probe.py` covers 45 checks by default (46 on OpenSSL builds,
-which run the PKCS#11 external EC TLS-key handshake check; mbedTLS skips
-that one with an explicit skip line): ABI/config loading, manifest rejection
-and `allow_unsigned_modules`, header/response hooks, hot reload, WAF
-request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 WAF, Basic,
-OIDC/JWT, LDAP (mock BER server), forward-auth, PKCS#11 with SoftHSM2 (crypto
-sign/verify + external TLS key), OpenTelemetry export, Brotli/Zstd modules,
-regex rewriting/deny, and ACME module issuance against Pebble when available.
-It is integrated into `make test`.
+`test/module_probe.py` covers the module ABI, loader/signed-manifest checks,
+two-phase multi-worker hot reload (including abort-on-stage-failure), header
+and response hooks, async pause/resume with event-loop responsiveness/timeout,
+WAF request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 hooks and async
+resume, Basic/OIDC/JWT/LDAP auth, non-blocking forward-auth, PKCS#11 with
+SoftHSM2 (crypto sign/verify + external EC/RSA TLS keys on OpenSSL builds;
+mbedTLS skips those two checks with explicit skip lines), OpenTelemetry
+export, Brotli/Zstd modules, regex rewriting/deny, and ACME module issuance
+against Pebble when available. It is integrated into `make test`.
 
 ## ABI for module developers
 
@@ -441,10 +464,12 @@ must release everything. See `docs/ABI.md` and the example modules under
 ## Deliberately not done yet
 
 * WASM/component plugin tier (`mod-wasm`) and Proxy-Wasm adapter.
-* Cryptographic module signatures (Ed25519 trust store) and cross-worker
-  two-phase module transaction acks.
-* TLS external-key/PKCS#11 handshake integration and kTLS offload.
-* Async/non-blocking hook API for sidecar clients and non-buffered WAF body
-  streaming.
+* Async handshake offload/kTLS for external TLS keys (EC/RSA external key
+  handshakes work synchronously through the generic provider API).
+* Non-buffered streaming request/response body filters (current filters
+  inspect buffered bodies; async hook pause/resume and non-blocking `extproc`
+  are implemented).
+* Separate AUTHN/AUTHZ/UPSTREAM/TLS_HELLO/STREAM phase interfaces and SSE/WS
+  frame filters.
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
