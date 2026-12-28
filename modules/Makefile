@@ -25,7 +25,8 @@ MODULES := \
   codec_zstd:codec_zstd \
   wt_echo:wt_echo \
   auth_ldap:auth_ldap \
-  regex:regex
+  regex:regex \
+  wasm:wasm
 
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
@@ -46,6 +47,7 @@ LIBS_codec_zstd := -ldl
 LIBS_wt_echo :=
 LIBS_auth_ldap := -ldl -lpthread
 LIBS_regex := -lpcre2-8
+LIBS_wasm :=
 
 MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
 all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))
