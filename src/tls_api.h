@@ -57,6 +57,8 @@ typedef struct {
     int quic_tls;                 /* RFC 9001 QUIC TLS callbacks supported */
     int early_data;               /* QUIC 0-RTT / TLS early data supported */
     int ech;                      /* RFC 9849 Encrypted ClientHello */
+    int ktls;                     /* Linux kTLS supported by this OpenSSL build */
+    int handshake_offload;        /* external-key handshake offload supported */
 } MfTlsCapability;
 
 /* One parsed certificate chain + private key, per server block. Filled by
@@ -160,6 +162,14 @@ int mf_tls_context_finalize(MfTlsContext *ctx, char *error, size_t error_len);
  * parent's post-seed DRBG stream. Returns 0 on success. */
 int mf_tls_context_reseed(MfTlsContext *ctx);
 
+/* Per-context TLS offload policy. handshake_offload: 0 = disabled, 1 = force
+ * offload for every handshake, 2 = auto (offload listeners serving sites with
+ * external-key TLS material). ktls requests Linux kernel TLS where supported;
+ * unsupported builds/kernels fall back to userspace TLS. Must be called
+ * before fork. */
+int mf_tls_context_set_handshake_offload(MfTlsContext *ctx, int mode);
+int mf_tls_context_set_ktls(MfTlsContext *ctx, int enabled);
+
 /* Frees the context. */
 void mf_tls_context_destroy(MfTlsContext *ctx);
 
@@ -177,8 +187,30 @@ void mf_tls_context_retire(MfTlsContext *ctx);
 MfTlsConn *mf_tls_conn_create(MfTlsContext *ctx, int fd, uint64_t site_mask,
                               int default_site);
 
+/* Event-loop callback invoked when an offloaded handshake step completes.
+ * The server installs this to queue its connection for pump progress. */
+typedef void (*MfTlsAsyncNotify)(void *arg);
+void mf_tls_conn_set_async_notify(MfTlsConn *conn, MfTlsAsyncNotify cb,
+                                  void *arg);
+
+/* Returns 1 when the connection uses direct socket BIO I/O (kTLS mode); the
+ * server must then let SSL_read/SSL_write access the fd instead of feeding
+ * raw ciphertext via mf_tls_feed(). */
+int mf_tls_direct_io(const MfTlsConn *conn);
+
+/* Returns 1 when kernel TLS is active on this connection (send and/or
+ * receive offload negotiated). */
+int mf_tls_ktls_active(const MfTlsConn *conn);
+
+/* Send a file over an active kTLS connection (SSL_sendfile). Returns bytes
+ * sent (>0), 0 when the socket/record layer would block (check want flags),
+ * -2 when kTLS is not active on this connection, or -1 on fatal error. */
+long mf_tls_sendfile(MfTlsConn *conn, int file_fd, uint64_t offset,
+                     size_t len);
+
 /* Feeds raw ciphertext bytes read from the socket into the TLS layer.
- * Returns 0 on success, -1 on a fatal protocol/allocation error. */
+ * Returns 0 on success, -1 on a fatal protocol/allocation error. Ignored
+ * (returns -1 for non-empty data) in direct socket-BIO mode. */
 int mf_tls_feed(MfTlsConn *conn, const void *data, size_t len);
 
 /* Signals transport EOF (the peer closed the TCP stream). After pending
