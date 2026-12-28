@@ -246,6 +246,7 @@ def test_headers_and_reload():
     response_header X-Mod-Resp active
     replace world minnow
     deny_path /denied
+    upstream_deny_path /api/upstream-denied
 }
 '''
     conf_extra = '    proxy /api 127.0.0.1:%d\n' % bp
@@ -262,6 +263,9 @@ def test_headers_and_reload():
     check('headers: request header injected upstream', st == 200 and b'injected=yes' in b, (st, b))
     st, h, b = request(p, '/denied')
     check('headers: deny_path blocks request', st == 403 and b == b'module denied\n', (st, b))
+    st, h, b = request(p, '/api/upstream-denied')
+    check('headers: upstream phase hook denies proxy route',
+          st == 403 and b == b'upstream denied\n', (st, b))
     # hot reload: change config to a different response header and deny path
     mod2 = mod.replace('X-Mod-Resp active', 'X-Mod-Resp reloaded').replace('deny_path /denied', 'deny_path /blocked2')
     p2, conf2 = base_conf(extra_global=mod2, server_extra=conf_extra, port=p)
@@ -376,6 +380,9 @@ def test_auth_basic():
     tok = base64.b64encode(b'alice:secret').decode()
     st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
     check('basic: valid plaintext user sets identity header', st == 200 and b'user=alice' in b, (st, b))
+    lst = admin_cmd(srv.sock, 'module list')
+    check('basic: auth filter registered in AUTHN phase',
+          'filter basic phases=8' in lst, lst)
     tok = base64.b64encode(b'bob:bobpass').decode()
     st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
     check('basic: valid sha256 user', st == 200 and b'user=bob' in b, (st, b))
@@ -1145,6 +1152,64 @@ def h2_get(port, path, timeout=3.0):
     return status, headers, body
 
 
+def test_phases_and_kv():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_kv.so')):
+        check('kv: fixture module built', False)
+        return
+    bp = free_port()
+    def kv_handler(method, path, headers, body):
+        val = headers.get('X-Kv-Value', '-')
+        return 200, {'Content-Type': 'text/plain'}, val.encode()
+    start_http_backend(bp, kv_handler)
+    def mkconf(extra_mod='', port=None):
+        p, c = base_conf(extra_global='''module test_kv {
+%s}
+''' % extra_mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp,
+                        port=port)
+        return p, c.replace('workers 1', 'workers 2', 1)
+    p, conf = mkconf()
+    srv = Server(conf, name='kv')
+    if not wait_port(p):
+        check('kv: server started', False, srv.output()[-300:])
+        return
+    time.sleep(0.25)
+    seen = []
+    for _ in range(16):
+        st, h, b = request(p, '/api/count')
+        if st == 200:
+            seen.append(b.decode())
+    check('kv: shared increment is atomic across workers',
+          len(seen) == 16 and sorted(int(x) for x in seen) == list(range(1, 17)),
+          seen)
+    # Counter/state persists across a config/module reload.
+    open(srv.conf, 'w').write(mkconf('    key counter\n    op incr\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    st, h, b = request(p, '/api/count')
+    check('kv: value persists across module reload', rep.startswith('OK') and st == 200 and b == b'17',
+          (rep, st, b))
+    open(srv.conf, 'w').write(mkconf('    key greeting\n    op set\n    value hello-shm\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    st, h, b = request(p, '/api/x')
+    ok_set = (st == 200 and b == b'ok')
+    open(srv.conf, 'w').write(mkconf('    key greeting\n    op get\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep2 = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    st2, h2, b2 = request(p, '/api/x')
+    check('kv: set/get round trip via shared store',
+          rep.startswith('OK') and ok_set and rep2.startswith('OK') and st2 == 200 and b2 == b'hello-shm',
+          (rep, ok_set, rep2, st2, b2))
+    open(srv.conf, 'w').write(mkconf('    key greeting\n    op delete\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    st, h, b = request(p, '/api/x')
+    ok_del = st == 200 and b == b'ok'
+    open(srv.conf, 'w').write(mkconf('    key greeting\n    op get\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep2 = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    st2, h2, b2 = request(p, '/api/x')
+    check('kv: delete removes key across workers',
+          ok_del and st2 == 200 and b2 == b'missing', (ok_del, st2, b2))
+    srv.stop()
+
+
 def test_async_modules():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_async.so')):
         check('async: fixture module built', False)
@@ -1253,7 +1318,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
