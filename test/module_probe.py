@@ -1152,6 +1152,97 @@ def h2_get(port, path, timeout=3.0):
     return status, headers, body
 
 
+def test_request_body_phase():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_request_body.so')):
+        check('request_body: fixture module built', False)
+        return
+    try:
+        import h2.config, h2.connection, h2.events
+    except ImportError:
+        skip('request_body: HTTP/2 request body filter', 'python h2 not installed')
+        return
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = '''module test_request_body {
+    replace secret PUBLIC
+    deny_chunk badword
+}
+'''
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    http2 1\n    http2_prior_knowledge 1\n'
+                                     '    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='reqbody')
+    if not wait_port(p):
+        check('request_body: server started', False, srv.output()[-300:])
+        return
+
+    def h2_post(path, parts):
+        c = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=True,
+                                             header_encoding='utf-8'))
+        s = socket.create_connection(('127.0.0.1', p), 3)
+        s.settimeout(3)
+        c.initiate_connection()
+        s.sendall(c.data_to_send())
+        time.sleep(0.05)
+        try:
+            c.receive_data(s.recv(4096))
+        except Exception:
+            pass
+        body = b''.join(parts)
+        c.send_headers(1, [
+            (':method', 'POST'), (':scheme', 'http'),
+            (':authority', '127.0.0.1'), (':path', path),
+            ('content-type', 'text/plain'), ('content-length', str(len(body))),
+        ], end_stream=False)
+        s.sendall(c.data_to_send())
+        for part in parts:
+            c.send_data(1, part, end_stream=False)
+            s.sendall(c.data_to_send())
+            time.sleep(0.02)
+        c.send_data(1, b'', end_stream=True)
+        s.sendall(c.data_to_send())
+        status = None
+        data = b''
+        end = time.time() + 3
+        while time.time() < end:
+            try:
+                d = s.recv(4096)
+            except socket.timeout:
+                break
+            if not d:
+                break
+            done = False
+            for ev in c.receive_data(d):
+                if isinstance(ev, h2.events.ResponseReceived):
+                    for k, v in ev.headers:
+                        if k == ':status':
+                            status = int(v)
+                elif isinstance(ev, h2.events.DataReceived):
+                    data += ev.data
+                    c.acknowledge_received_data(ev.flow_controlled_length,
+                                                ev.stream_id)
+                elif isinstance(ev, h2.events.StreamEnded):
+                    done = True
+            out = c.data_to_send()
+            if out:
+                s.sendall(out)
+            if done:
+                break
+        s.close()
+        return status, data
+
+    try:
+        st, body = h2_post('/api/echo', [b'secret one ', b'secret two'])
+        check('request_body: HTTP/2 DATA frames filtered per chunk before buffering',
+              st == 200 and body == b'echo:PUBLIC one PUBLIC two', (st, body))
+        st2, body2 = h2_post('/api/echo', [b'has badword', b' inside'])
+        check('request_body: HTTP/2 chunk deny answers 403',
+              st2 == 403, (st2, body2))
+    finally:
+        srv.stop()
+
+
 def test_tls_hello_phase():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_tls_hello.so')):
         check('tls_hello: fixture module built', False)
@@ -1388,6 +1479,65 @@ def test_stream_phase():
               hs_ok and (rh[0] & 0x0f) == 1 and rp == b'hi back' and
               ws_seen and ws_seen[0] == b'hi client',
               (hs_ok, rh, rp, ws_seen))
+        # HTTP/2 extended-CONNECT WebSocket frames use the same STREAM phase.
+        try:
+            import h2.config, h2.connection, h2.events
+            h2c = h2.connection.H2Connection(
+                config=h2.config.H2Configuration(client_side=True,
+                                                 header_encoding='utf-8'))
+            s2 = socket.create_connection(('127.0.0.1', p), 3)
+            s2.settimeout(3)
+            h2c.initiate_connection()
+            s2.sendall(h2c.data_to_send())
+            time.sleep(0.05)
+            try:
+                h2c.receive_data(s2.recv(4096))
+            except Exception:
+                pass
+            h2c.send_headers(1, [
+                (':method', 'CONNECT'), (':scheme', 'http'),
+                (':path', '/ws'), (':authority', '127.0.0.1'),
+                (':protocol', 'websocket'), ('sec-websocket-version', '13'),
+            ], end_stream=False)
+            s2.sendall(h2c.data_to_send())
+            payload = b'hello client'
+            mask = b'\x01\x02\x03\x04'
+            masked = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+            h2c.send_data(1, bytes([0x81, 0x80 | len(payload)]) + mask + masked,
+                          end_stream=False)
+            s2.sendall(h2c.data_to_send())
+            h2_status = None
+            h2_body = b''
+            end = time.time() + 2
+            while time.time() < end:
+                try:
+                    d = s2.recv(4096)
+                except socket.timeout:
+                    break
+                if not d:
+                    break
+                for ev in h2c.receive_data(d):
+                    if isinstance(ev, h2.events.ResponseReceived):
+                        for k, v in ev.headers:
+                            if k == ':status':
+                                h2_status = int(v)
+                    elif isinstance(ev, h2.events.DataReceived):
+                        h2_body += ev.data
+                        h2c.acknowledge_received_data(
+                            ev.flow_controlled_length, ev.stream_id)
+                out = h2c.data_to_send()
+                if out:
+                    s2.sendall(out)
+                if b'hi back' in h2_body:
+                    break
+            time.sleep(0.15)
+            s2.close()
+            check('stream: HTTP/2 extended-CONNECT WebSocket frame rewritten',
+                  h2_status == 200 and b'hi back' in h2_body and
+                  len(ws_seen) >= 2 and ws_seen[1] == b'hi client',
+                  (h2_status, h2_body, ws_seen))
+        except ImportError:
+            skip('stream: HTTP/2 WebSocket frame filter', 'python h2 not installed')
     finally:
         stop.set()
         try:
@@ -1567,7 +1717,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_tls_hello_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
