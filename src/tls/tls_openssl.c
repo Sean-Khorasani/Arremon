@@ -28,6 +28,7 @@
  */
 #include "tls_api.h"
 #include "module_sys.h"
+#include "offload.h"
 #include "deflate.h"
 #include "quic_tls.h"
 #include "common.h"
@@ -113,6 +114,7 @@ typedef struct {
     unsigned min_minor;
     int is_default;
     int loaded;
+    int external_key;             /* private key comes from a crypto provider */
     int cert_compression;
     unsigned cert_comp_line;
     unsigned char *alpn_wire;     /* per-site ALPN preference list */
@@ -153,9 +155,15 @@ struct MfTlsContext {
     size_t alpn_wire_len;
     unsigned min_major;
     unsigned min_minor;
+    int handshake_offload;      /* 0 off, 1 on, 2 auto (external-key sites) */
+    uint64_t external_site_mask;/* bit i set when site i uses external key */
+    int ktls;                   /* tls_ktls requested by config */
+    int ktls_supported;         /* compiled-in OpenSSL kTLS support */
     int refs;                   /* live TLS/QUIC connections using this ctx */
     int retired;               /* swapped out by config reload */
 };
+
+struct MfTlsHsJob;
 
 struct MfTlsConn {
     MfTlsContext *ctx;
@@ -175,6 +183,25 @@ struct MfTlsConn {
     char alpn[256];     /* negotiated ALPN protocol (NUL-terminated) */
     int mod_tls_site;   /* TLS_HELLO-selected site, -1 = default */
     char mod_tls_alpn[64]; /* TLS_HELLO-selected ALPN, "" = default */
+    /* Async external-key handshake offload (memory-BIO) state. */
+    int mem_hs;         /* handshake currently uses memory BIOs */
+    int hs_need_step;   /* input/state changed since last worker step */
+    int hs_busy;        /* worker job in flight */
+    int hs_have_result; /* completed job result waiting to be processed */
+    int hs_result;      /* HS_RES_* */
+    int hs_ok_pending;  /* handshake completed, waiting to flush final output */
+    Buffer hs_out;      /* handshake ciphertext waiting for socket write */
+    size_t hs_out_off;
+    struct MfTlsHsJob *hs_job;
+    int destroy_pending;/* destroy deferred until in-flight job completes */
+    MfTlsAsyncNotify notify;
+    void *notify_arg;
+    /* Direct socket-BIO mode (kTLS request or software fallback). */
+    int direct_io;
+    int ktls_active;
+    int ktls_send;
+    int ktls_recv;
+    void *mod_set_ref;  /* module generation pinned during offloaded HS */
 };
 
 /* ---------- error reporting ---------- */
@@ -704,6 +731,12 @@ const MfTlsCapability *mf_tls_context_create(MfTlsContext **ctx_out,
     ctx->default_site = -1;
     ctx->min_major = 1;
     ctx->min_minor = 2;
+    ctx->handshake_offload = 2;
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
+    ctx->ktls_supported = 1;
+#else
+    ctx->ktls_supported = 0;
+#endif
     if (pthread_mutex_init(&ctx->ocsp_mu, NULL) == 0) ctx->ocsp_mu_inited = 1;
     ctx->site_mat = calloc(MF_MAX_SITES, sizeof(*ctx->site_mat));
     if (!ctx->site_mat) goto fail;
@@ -777,6 +810,8 @@ const MfTlsCapability *mf_tls_context_create(MfTlsContext **ctx_out,
 #endif
     cap.alpn = 1;
     cap.resumption = 1;     /* session-ID cache + tickets */
+    cap.ktls = ctx->ktls_supported;
+    cap.handshake_offload = 1;
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
     cap.quic_tls = 1;       /* SSL_set_quic_tls_cbs (RFC 9001 third-party QUIC) */
 #else
@@ -1062,8 +1097,7 @@ static EVP_PKEY *load_external_pkey(X509 *x509, const char *uri,
     char *uridup = NULL;
     char provider[32];
     const char *key_uri = NULL;
-    if (ext_split_uri(uri, provider, sizeof(provider), &key_uri) ||
-        strcmp(provider, "pkcs11") != 0) {
+    if (ext_split_uri(uri, provider, sizeof(provider), &key_uri)) {
         if (error && error_len)
             snprintf(error, error_len,
                      "external TLS key URI must use pkcs11: or provider: scheme");
@@ -1149,6 +1183,7 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
     X509_STORE *client_store = NULL;
     STACK_OF(X509_NAME) *client_names = NULL;
     int want_pq;
+    int is_external;
     unsigned k;
 
     if (!ctx || !source) {
@@ -1199,8 +1234,9 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
                      source->cert_path);
         return -1;
     }
-    if (!strncmp(source->key_path, "pkcs11:", 7) ||
-        !strncmp(source->key_path, "provider:", 9)) {
+    is_external = !strncmp(source->key_path, "pkcs11:", 7) ||
+                  !strncmp(source->key_path, "provider:", 9);
+    if (is_external) {
         pkey = load_external_pkey(x509, source->key_path, error, error_len);
         if (!pkey) {
             X509_free(x509);
@@ -1346,6 +1382,9 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
     mat->min_minor = (source->min_minor == 3) ? 3 : 2;
     mat->cert_compression = source->cert_compression ? 1 : 0;
     mat->cert_comp_line = source->cert_comp_line;
+    mat->external_key = is_external;
+    if (is_external)
+        ctx->external_site_mask |= (uint64_t)1 << source->site_index;
     mat->verify_client = source->verify_client > 2 ? 2 : source->verify_client;
     free(mat->alpn_wire);
     if (copy_alpn_wire(source->alpn, &mat->alpn_wire,
@@ -2010,6 +2049,32 @@ int mf_tls_context_set_alpn(MfTlsContext *ctx, const char *protocols,
     return 0;
 }
 
+int mf_tls_context_set_handshake_offload(MfTlsContext *ctx, int mode) {
+    if (!ctx) return -1;
+    if (mode < 0 || mode > 2) return -1;
+    ctx->handshake_offload = mode;
+    return 0;
+}
+
+int mf_tls_context_set_ktls(MfTlsContext *ctx, int enabled) {
+    if (!ctx) return -1;
+    ctx->ktls = enabled ? 1 : 0;
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
+    if (ctx->ktls) {
+        SSL_CTX_set_options(ctx->ssl_ctx, SSL_OP_ENABLE_KTLS);
+#if defined(SSL_OP_ENABLE_KTLS_TX_ZEROCOPY_SENDFILE) && OPENSSL_VERSION_MAJOR >= 4
+        SSL_CTX_set_options(ctx->ssl_ctx,
+                            SSL_OP_ENABLE_KTLS_TX_ZEROCOPY_SENDFILE);
+#endif
+    } else {
+        SSL_CTX_clear_options(ctx->ssl_ctx, SSL_OP_ENABLE_KTLS);
+    }
+#else
+    (void)enabled;
+#endif
+    return 0;
+}
+
 int mf_tls_context_set_tickets(MfTlsContext *ctx, int enabled) {
     if (!ctx) return -1;
     if (enabled) {
@@ -2526,11 +2591,252 @@ static BIO_METHOD *queue_bio_method(void) {
     return m;
 }
 
+enum {
+    HS_RES_WANT_READ = 0,
+    HS_RES_OK = 1,
+    HS_RES_WANT_WRITE = 2,
+    HS_RES_ERROR = -1
+};
+
+typedef struct MfTlsHsJob {
+    MfTlsConn *conn;
+    int result;
+} MfTlsHsJob;
+
+static void tls_conn_free_now(MfTlsConn *c);
+
+static int tls_hs_complete(MfTlsConn *conn) {
+    unsigned req_minor = 2;
+    /* Per-site minimum (the context-wide floor handled the common case;
+     * shared-IP SNI sites may ask for 1.3 while another site allows 1.2).
+     * OpenSSL has no public per-connection alert API, so the connection is
+     * marked dead and the server closes the TCP stream. */
+    if (conn->site >= 0 && conn->site < (int)MF_MAX_SITES &&
+        conn->ctx->site_mat[conn->site].loaded)
+        req_minor = conn->ctx->site_mat[conn->site].min_minor;
+    if (req_minor > 2 && SSL_version(conn->ssl) < TLS1_3_VERSION) {
+        conn->dead = 1;
+        return MF_TLS_ERROR;
+    }
+    /* Capture the negotiated ALPN (NUL-terminated copy; the SSL-owned buffer
+     * is not NUL-terminated). */
+    {
+        const unsigned char *alpn = NULL;
+        unsigned alen = 0;
+        SSL_get0_alpn_selected(conn->ssl, &alpn, &alen);
+        if (alpn && alen > 0 && alen < sizeof(conn->alpn)) {
+            memcpy(conn->alpn, alpn, alen);
+            conn->alpn[alen] = 0;
+        } else {
+            conn->alpn[0] = 0;
+        }
+    }
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
+    if (conn->direct_io) {
+        conn->ktls_send = BIO_get_ktls_send(SSL_get_wbio(conn->ssl)) ? 1 : 0;
+        conn->ktls_recv = BIO_get_ktls_recv(SSL_get_rbio(conn->ssl)) ? 1 : 0;
+        conn->ktls_active = conn->ktls_send || conn->ktls_recv;
+    }
+#endif
+    conn->want_read = conn->want_write = 0;
+    conn->handshake_done = 1;
+    return MF_TLS_OK;
+}
+
+static void tls_hs_async_work(void *arg) {
+    MfTlsHsJob *j = (MfTlsHsJob *)arg;
+    int r, e;
+    ERR_clear_error();
+    r = SSL_do_handshake(j->conn->ssl);
+    if (r == 1) {
+        j->result = HS_RES_OK;
+        return;
+    }
+    e = SSL_get_error(j->conn->ssl, r);
+    if (e == SSL_ERROR_WANT_READ) {
+        j->result = HS_RES_WANT_READ;
+    } else if (e == SSL_ERROR_WANT_WRITE) {
+        j->result = HS_RES_WANT_WRITE;
+    } else {
+        j->result = HS_RES_ERROR;
+        ERR_clear_error();
+    }
+}
+
+static void tls_hs_async_done(void *arg) {
+    MfTlsHsJob *j = (MfTlsHsJob *)arg;
+    MfTlsConn *c = j->conn;
+    if (!c) {
+        free(j);
+        return;
+    }
+    if (c->destroy_pending) {
+        c->hs_job = NULL;
+        c->hs_busy = 0;
+        tls_conn_free_now(c);
+        free(j);
+        return;
+    }
+    c->hs_job = NULL;
+    c->hs_busy = 0;
+    c->hs_result = j->result;
+    c->hs_have_result = 1;
+    free(j);
+    if (c->notify)
+        c->notify(c->notify_arg);
+}
+
+/* Drain pending handshake ciphertext from the memory write BIO into hs_out. */
+static int tls_mem_drain_wbio(MfTlsConn *c) {
+    BIO *wb = SSL_get_wbio(c->ssl);
+    char buf[4096];
+    int n;
+    if (!wb) return -1;
+    for (;;) {
+        n = BIO_read(wb, buf, sizeof(buf));
+        if (n <= 0) break;
+        if (buffer_append(&c->hs_out, buf, (size_t)n) != 0) return -1;
+    }
+    return 0;
+}
+
+/* Write queued handshake ciphertext to the nonblocking fd.
+ * Returns 1 fully flushed, 0 would block, -1 fatal. */
+static int tls_hs_flush_out(MfTlsConn *c) {
+    while (c->hs_out_off < c->hs_out.len) {
+        ssize_t n = write(c->fd, c->hs_out.data + c->hs_out_off,
+                          c->hs_out.len - c->hs_out_off);
+        if (n > 0) {
+            c->hs_out_off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            c->want_write = 1;
+            return 0;
+        }
+        return -1;
+    }
+    c->hs_out.len = 0;
+    c->hs_out_off = 0;
+    return 1;
+}
+
+/* Move queued raw input into the memory read BIO. */
+static int tls_hs_feed_input(MfTlsConn *c) {
+    BIO *rb = SSL_get_rbio(c->ssl);
+    if (!rb) return -1;
+    if (c->in.len > c->in_off) {
+        size_t avail = c->in.len - c->in_off;
+        while (avail > 0) {
+            int chunk = avail > (size_t)INT_MAX ? INT_MAX : (int)avail;
+            int w = BIO_write(rb, c->in.data + c->in_off, chunk);
+            if (w <= 0) return -1;
+            c->in_off += (size_t)w;
+            avail -= (size_t)w;
+        }
+    }
+    if (c->in_off >= c->in.len) {
+        c->in.len = 0;
+        c->in_off = 0;
+    }
+    return 0;
+}
+
+/* Handshake succeeded over memory BIOs: preserve any unread ciphertext,
+ * switch to the normal queue BIOs and finish the shared post-handshake
+ * validation. */
+static int tls_hs_finish(MfTlsConn *c) {
+    BIO *rb = SSL_get_rbio(c->ssl);
+    char buf[4096];
+    int n;
+    if (rb) {
+        Buffer left = {0};
+        while ((n = BIO_read(rb, buf, sizeof(buf))) > 0) {
+            if (buffer_append(&left, buf, (size_t)n) != 0) {
+                buffer_free(&left);
+                return -1;
+            }
+        }
+        if (left.len) {
+            Buffer combined = {0};
+            size_t cur = c->in.len > c->in_off
+                             ? c->in.len - c->in_off : 0;
+            if (buffer_append(&combined, left.data, left.len) != 0 ||
+                (cur && buffer_append(&combined, c->in.data + c->in_off,
+                                      cur) != 0)) {
+                buffer_free(&left);
+                buffer_free(&combined);
+                return -1;
+            }
+            buffer_free(&left);
+            buffer_free(&c->in);
+            c->in = combined;
+            c->in_off = 0;
+        } else {
+            buffer_free(&left);
+        }
+    }
+    {
+        BIO *qrb = BIO_new(c->ctx->bio_meth);
+        BIO *qwb = BIO_new(c->ctx->bio_meth);
+        if (!qrb || !qwb) {
+            BIO_free(qrb);
+            BIO_free(qwb);
+            return -1;
+        }
+        BIO_set_data(qrb, c);
+        BIO_set_data(qwb, c);
+        SSL_set_bio(c->ssl, qrb, qwb);
+    }
+    c->mem_hs = 0;
+    c->hs_job = NULL;
+    c->hs_busy = 0;
+    c->hs_have_result = 0;
+    c->hs_ok_pending = 0;
+    c->hs_need_step = 0;
+    c->want_read = c->want_write = 0;
+    if (c->mod_set_ref) {
+        mf_modules_release_set(c->mod_set_ref);
+        c->mod_set_ref = NULL;
+    }
+    return tls_hs_complete(c);
+}
+
+static int tls_setup_mem_bio(MfTlsConn *c) {
+    BIO *rb = BIO_new(BIO_s_mem());
+    BIO *wb = BIO_new(BIO_s_mem());
+    if (!rb || !wb) {
+        BIO_free(rb);
+        BIO_free(wb);
+        return -1;
+    }
+    /* Nonblocking memory BIO: empty reads report retry instead of EOF. */
+    BIO_set_mem_eof_return(rb, -1);
+    BIO_set_mem_eof_return(wb, -1);
+    SSL_set_bio(c->ssl, rb, wb);
+    c->mem_hs = 1;
+    return 0;
+}
+
+static int tls_setup_direct_bio(MfTlsConn *c) {
+    BIO *rb = BIO_new_socket(c->fd, BIO_NOCLOSE);
+    BIO *wb = BIO_new_socket(c->fd, BIO_NOCLOSE);
+    if (!rb || !wb) {
+        BIO_free(rb);
+        BIO_free(wb);
+        return -1;
+    }
+    SSL_set_bio(c->ssl, rb, wb);
+    c->direct_io = 1;
+    return 0;
+}
+
 MfTlsConn *mf_tls_conn_create(MfTlsContext *ctx, int fd, uint64_t site_mask,
                               int default_site) {
     MfTlsConn *c;
     int initial_site;
-    BIO *rbio, *wbio;
+    int want_offload;
     if (!ctx || !ctx->ssl_ctx || fd < 0) return NULL;
     if (!ctx->bio_meth) {
         ctx->bio_meth = queue_bio_method();
@@ -2564,19 +2870,44 @@ MfTlsConn *mf_tls_conn_create(MfTlsContext *ctx, int fd, uint64_t site_mask,
         free(c);
         return NULL;
     }
-    rbio = BIO_new(ctx->bio_meth);
-    wbio = BIO_new(ctx->bio_meth);
-    if (!rbio || !wbio) {
-        BIO_free(rbio);
-        BIO_free(wbio);
-        SSL_free(c->ssl);
-        free(c);
-        return NULL;
+    want_offload = (ctx->handshake_offload == 1) ||
+                   (ctx->handshake_offload == 2 &&
+                    (ctx->external_site_mask & c->site_mask) != 0);
+    if (want_offload) {
+        /* Kernel TLS cannot be negotiated over memory BIOs; external-key
+         * offloaded handshakes fall back to userspace records. */
+        SSL_clear_options(c->ssl, SSL_OP_ENABLE_KTLS);
+        if (tls_setup_mem_bio(c) != 0) {
+            SSL_free(c->ssl);
+            free(c);
+            return NULL;
+        }
+        c->hs_need_step = 0;
+        c->mod_set_ref = mf_modules_acquire_active();
+    } else if (ctx->ktls && ctx->ktls_supported) {
+        if (tls_setup_direct_bio(c) != 0) {
+            SSL_free(c->ssl);
+            free(c);
+            return NULL;
+        }
+        SSL_set_options(c->ssl, SSL_OP_ENABLE_KTLS);
+        SSL_set_mode(c->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE |
+                             SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    } else {
+        BIO *rbio = BIO_new(ctx->bio_meth);
+        BIO *wbio = BIO_new(ctx->bio_meth);
+        if (!rbio || !wbio) {
+            BIO_free(rbio);
+            BIO_free(wbio);
+            SSL_free(c->ssl);
+            free(c);
+            return NULL;
+        }
+        BIO_set_data(rbio, c);
+        BIO_set_data(wbio, c);
+        /* SSL_set_bio takes ownership of both BIOs. */
+        SSL_set_bio(c->ssl, rbio, wbio);
     }
-    BIO_set_data(rbio, c);
-    BIO_set_data(wbio, c);
-    /* SSL_set_bio takes ownership of both BIOs. */
-    SSL_set_bio(c->ssl, rbio, wbio);
     SSL_set_accept_state(c->ssl);
     ctx->refs++;
     return c;
@@ -2586,6 +2917,7 @@ int mf_tls_feed(MfTlsConn *conn, const void *data, size_t len) {
     size_t pending;
     if (!conn || conn->dead || (!data && len)) return -1;
     if (!len) return 0;
+    if (conn->direct_io) return -1;
     if (conn->input_eof) return -1;
     pending = conn->in.len - conn->in_off;
     if (len > MF_TLS_INPUT_MAX - pending) return -1;
@@ -2599,58 +2931,146 @@ int mf_tls_feed(MfTlsConn *conn, const void *data, size_t len) {
 
 int mf_tls_feed_eof(MfTlsConn *conn) {
     if (!conn || conn->dead) return -1;
+    if (conn->direct_io) return 0;
     conn->input_eof = 1;
     return 0;
 }
 
 int mf_tls_handshake(MfTlsConn *conn) {
     int r, e;
-    unsigned req_minor = 2;
     if (!conn || conn->dead) return MF_TLS_ERROR;
     if (conn->handshake_done) return MF_TLS_OK;
     conn->want_read = conn->want_write = 0;
-    r = SSL_do_handshake(conn->ssl);
-    if (r != 1) {
-        e = SSL_get_error(conn->ssl, r);
-        if (e == SSL_ERROR_WANT_READ) {
-            conn->want_read = 1;
-            return MF_TLS_WANT_READ;
-        }
-        if (e == SSL_ERROR_WANT_WRITE) {
-            conn->want_write = 1;
-            return MF_TLS_WANT_WRITE;
-        }
-        conn->dead = 1;
+
+    if (!conn->mem_hs) {
         ERR_clear_error();
-        return MF_TLS_ERROR;
+        r = SSL_do_handshake(conn->ssl);
+        if (r != 1) {
+            e = SSL_get_error(conn->ssl, r);
+            if (e == SSL_ERROR_WANT_READ) {
+                conn->want_read = 1;
+                return MF_TLS_WANT_READ;
+            }
+            if (e == SSL_ERROR_WANT_WRITE) {
+                conn->want_write = 1;
+                return MF_TLS_WANT_WRITE;
+            }
+            conn->dead = 1;
+            ERR_clear_error();
+            return MF_TLS_ERROR;
+        }
+        return tls_hs_complete(conn);
     }
-    /* Per-site minimum (the context-wide floor handled the common case;
-     * shared-IP SNI sites may ask for 1.3 while another site allows 1.2).
-     * OpenSSL has no public per-connection alert API, so the connection is
-     * marked dead and the server closes the TCP stream. */
-    if (conn->site >= 0 && conn->site < (int)MF_MAX_SITES &&
-        conn->ctx->site_mat[conn->site].loaded)
-        req_minor = conn->ctx->site_mat[conn->site].min_minor;
-    if (req_minor > 2 && SSL_version(conn->ssl) < TLS1_3_VERSION) {
-        conn->dead = 1;
-        return MF_TLS_ERROR;
+
+    /* Async offloaded handshake: flush any ciphertext produced by the last
+     * worker step before doing anything else. */
+    if (conn->hs_out.len > conn->hs_out_off) {
+        int f = tls_hs_flush_out(conn);
+        if (f < 0) { conn->dead = 1; return MF_TLS_ERROR; }
+        if (f == 0) return MF_TLS_WANT_WRITE;
     }
-    /* Capture the negotiated ALPN (NUL-terminated copy; the SSL-owned buffer
-     * is not NUL-terminated). */
+    if (conn->hs_ok_pending) {
+        conn->hs_ok_pending = 0;
+        r = tls_hs_finish(conn);
+        if (r < 0) {
+            conn->dead = 1;
+            ERR_clear_error();
+            return MF_TLS_ERROR;
+        }
+        return r;
+    }
+    if (conn->hs_busy) {
+        conn->want_read = 1;
+        return MF_TLS_WANT_READ;
+    }
+    if (conn->hs_have_result) {
+        int res = conn->hs_result;
+        conn->hs_have_result = 0;
+        if (res == HS_RES_ERROR) {
+            conn->dead = 1;
+            ERR_clear_error();
+            return MF_TLS_ERROR;
+        }
+        if (tls_mem_drain_wbio(conn) != 0) {
+            conn->dead = 1;
+            return MF_TLS_ERROR;
+        }
+        if (res == HS_RES_OK) {
+            int f = tls_hs_flush_out(conn);
+            if (f < 0) { conn->dead = 1; return MF_TLS_ERROR; }
+            if (f == 0) {
+                conn->hs_ok_pending = 1;
+                conn->want_write = 1;
+                return MF_TLS_WANT_WRITE;
+            }
+            r = tls_hs_finish(conn);
+            if (r < 0) {
+                conn->dead = 1;
+                ERR_clear_error();
+                return MF_TLS_ERROR;
+            }
+            return r;
+        }
+        if (conn->hs_out.len > conn->hs_out_off) {
+            int f = tls_hs_flush_out(conn);
+            if (f < 0) { conn->dead = 1; return MF_TLS_ERROR; }
+            if (f == 0) {
+                if (conn->in.len > conn->in_off ||
+                    res == HS_RES_WANT_WRITE)
+                    conn->hs_need_step = 1;
+                conn->want_write = 1;
+                return MF_TLS_WANT_WRITE;
+            }
+        }
+        if (conn->in.len > conn->in_off || res == HS_RES_WANT_WRITE)
+            conn->hs_need_step = 1;
+    }
+
+    if (conn->in.len > conn->in_off) {
+        if (tls_hs_feed_input(conn) != 0) {
+            conn->dead = 1;
+            return MF_TLS_ERROR;
+        }
+        conn->hs_need_step = 1;
+    }
+    if (!conn->hs_need_step) {
+        if (conn->input_eof) {
+            conn->dead = 1;
+            ERR_clear_error();
+            return MF_TLS_ERROR;
+        }
+        conn->want_read = 1;
+        return MF_TLS_WANT_READ;
+    }
+
+    conn->hs_need_step = 0;
     {
-        const unsigned char *alpn = NULL;
-        unsigned alen = 0;
-        SSL_get0_alpn_selected(conn->ssl, &alpn, &alen);
-        if (alpn && alen > 0 && alen < sizeof(conn->alpn)) {
-            memcpy(conn->alpn, alpn, alen);
-            conn->alpn[alen] = 0;
-        } else {
-            conn->alpn[0] = 0;
+        MfTlsHsJob *job = malloc(sizeof(*job));
+        if (job) {
+            job->conn = conn;
+            job->result = HS_RES_ERROR;
+            conn->hs_job = job;
+            conn->hs_busy = 1;
+            if (mf_offload_submit(tls_hs_async_work, tls_hs_async_done,
+                                  job) == 0) {
+                conn->want_read = 1;
+                return MF_TLS_WANT_READ;
+            }
+            conn->hs_job = NULL;
+            conn->hs_busy = 0;
+            free(job);
+        }
+        /* Offload unavailable: fall back to an inline step on this thread. */
+        {
+            MfTlsHsJob local;
+            local.conn = conn;
+            local.result = HS_RES_ERROR;
+            tls_hs_async_work(&local);
+            conn->hs_result = local.result;
+            conn->hs_have_result = 1;
+            return mf_tls_handshake(conn);
         }
     }
-    conn->want_read = conn->want_write = 0;
-    conn->handshake_done = 1;
-    return MF_TLS_OK;
 }
 
 int mf_tls_read(MfTlsConn *conn, Buffer *out) {
@@ -2708,6 +3128,53 @@ int mf_tls_write(MfTlsConn *conn, const void *data, size_t len) {
     return MF_TLS_ERROR;
 }
 
+void mf_tls_conn_set_async_notify(MfTlsConn *conn, MfTlsAsyncNotify cb,
+                                  void *arg) {
+    if (!conn) return;
+    conn->notify = cb;
+    conn->notify_arg = arg;
+}
+
+int mf_tls_direct_io(const MfTlsConn *conn) {
+    return conn && conn->direct_io ? 1 : 0;
+}
+
+int mf_tls_ktls_active(const MfTlsConn *conn) {
+    return conn && conn->ktls_active ? 1 : 0;
+}
+
+long mf_tls_sendfile(MfTlsConn *conn, int file_fd, uint64_t offset,
+                     size_t len) {
+    if (!conn || conn->dead || !conn->handshake_done) return -1;
+    if (!conn->ktls_active) return -2;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    {
+        ossl_ssize_t r;
+        int e;
+        if (!len) return 0;
+        conn->want_read = conn->want_write = 0;
+        ERR_clear_error();
+        r = SSL_sendfile(conn->ssl, file_fd, (off_t)offset, len, 0);
+        if (r > 0) return (long)r;
+        e = SSL_get_error(conn->ssl, (int)r);
+        if (e == SSL_ERROR_WANT_WRITE) {
+            conn->want_write = 1;
+            return 0;
+        }
+        if (e == SSL_ERROR_WANT_READ) {
+            conn->want_read = 1;
+            return 0;
+        }
+        conn->dead = 1;
+        ERR_clear_error();
+        return -1;
+    }
+#else
+    (void)file_fd; (void)offset; (void)len;
+    return -2;
+#endif
+}
+
 const char *mf_tls_version(MfTlsConn *conn) {
     if (!conn || !conn->handshake_done) return NULL;
     return SSL_get_version(conn->ssl);
@@ -2743,15 +3210,33 @@ void mf_tls_close_notify(MfTlsConn *conn) {
     ERR_clear_error();
 }
 
-void mf_tls_conn_destroy(MfTlsConn *conn) {
+static void tls_conn_free_now(MfTlsConn *c) {
     MfTlsContext *ctx;
-    if (!conn) return;
-    ctx = conn->ctx;
-    if (conn->ssl) SSL_free(conn->ssl); /* also frees the attached BIOs */
-    buffer_free(&conn->in);
-    free(conn);
+    if (!c) return;
+    ctx = c->ctx;
+    if (c->mod_set_ref) {
+        mf_modules_release_set(c->mod_set_ref);
+        c->mod_set_ref = NULL;
+    }
+    if (c->ssl) { SSL_free(c->ssl); c->ssl = NULL; }
+    buffer_free(&c->in);
+    buffer_free(&c->hs_out);
+    free(c);
     if (ctx && --ctx->refs <= 0 && ctx->retired)
         mf_tls_context_destroy(ctx);
+}
+
+void mf_tls_conn_destroy(MfTlsConn *conn) {
+    if (!conn) return;
+    conn->dead = 1;
+    conn->notify = NULL;
+    conn->notify_arg = NULL;
+    if (conn->hs_job) {
+        /* Worker still owns the SSL/memory BIOs; free on completion. */
+        conn->destroy_pending = 1;
+        return;
+    }
+    tls_conn_free_now(conn);
 }
 
 void mf_tls_context_retire(MfTlsContext *ctx) {
@@ -2759,7 +3244,6 @@ void mf_tls_context_retire(MfTlsContext *ctx) {
     ctx->retired = 1;
     if (ctx->refs <= 0) mf_tls_context_destroy(ctx);
 }
-
 
 /* ---------- RFC 9001 QUIC TLS callbacks (OpenSSL >= 3.5) ---------- */
 
