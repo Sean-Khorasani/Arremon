@@ -79,6 +79,18 @@ static Cache *caches;        /* one per site: no cross-vhost content bleed */
 static Listener listeners[64];
 static unsigned listener_count;
 static uint64_t cfg_reload_gen_seen = 0; /* SHM config generation already applied */
+typedef struct {
+    Config *nc;
+    MfModSet *mods;
+    MfTlsContext *tls;
+    const MfTlsCapability *cap;
+    uint64_t txgen;
+} PendingReload;
+static PendingReload g_pending_reload;
+static void pending_reload_clear(PendingReload *p);
+static int cfg_prepare_reload(const char *path, uint64_t txgen,
+                              PendingReload *out, char *err, size_t err_len);
+static void cfg_commit_pending(PendingReload *p);
 static MfTlsContext *tls_ctx;
 static const MfTlsCapability *tls_cap;
 static int admin_fd = -1;    /* unix admin control socket listener */
@@ -212,6 +224,10 @@ struct Conn {
     unsigned retry_after;   /* seconds; Retry-After for a 429 response */
     int proxy_cache_candidate; /* response may be stored in the proxy cache */
     MfModRequest *mod_req;   /* module kernel per-request handle */
+    int mod_hook_running;    /* module request hook/re-enter guard */
+    int mod_paused;          /* async module hook paused dispatch */
+    int mod_resume_err;      /* path decode error captured before pause */
+    int mod_resume_bep;      /* builtin endpoint captured before pause */
     /* Streaming request upload (HTTP/1 proxy/FastCGI) */
     int stream_upload;
     int upload_chunked;
@@ -280,6 +296,7 @@ static const Site *pick_site(const Listener *listener, Slice host,
 static int site_rejects_host(const Site *site, Slice host);
 static void handle_tls_progress(Conn *c, int can_read);
 static void h2_sweep_stream(Conn *c);
+static void h2_drive_active(Conn *c);
 static int setup_tls_for(const Config *conf, MfTlsContext **ctx_out,
                           const MfTlsCapability **cap_out, int verbose);
 
@@ -368,6 +385,7 @@ static void backend_ep_detach(Conn *c) {
 static void conn_close(Conn *c);
 static void handle_write(Conn *c);
 static void dispatch_request(Conn *c);
+static void dispatch_request_tail(Conn *c, int r, int bep);
 static void send_interim_100(Conn *c);
 static void send_error(Conn *c, int status);
 
@@ -407,9 +425,14 @@ static void server_module_respond(void *conn, int status, const char *headers,
     c->state = 2;
     c->ctl_status = status;
     c->ctl_bytes = is_head ? 0 : body_len;
-    dl_clear(c);
-    gateway_filter_response(c);
-    conn_update(c);
+    if (!c->mod_hook_running) {
+        dl_clear(c);
+        gateway_filter_response(c);
+        conn_update(c);
+    } else {
+        dl_clear(c);
+        gateway_filter_response(c);
+    }
 }
 
 static int module_request_hook_raw(Conn *c, const char *raw, size_t raw_len,
@@ -467,11 +490,20 @@ static int module_request_hook_raw(Conn *c, const char *raw, size_t raw_len,
     ctx.is_head = slice_ieq(c->req.method, "HEAD");
     ctx.conn = c;
     ctx.respond = server_module_respond;
+    c->mod_hook_running = 1;
     r = mf_modules_request_hook(&ctx, &c->mod_req);
+    c->mod_hook_running = 0;
     if (r < 0) {
         send_error(c, 500);
         conn_update(c);
         return -1;
+    }
+    if (r == 2) return 2;
+    if (r > 0) {
+        /* Synchronous module denial/response: hook built c->out and set
+         * state 2 while re-entry was guarded; drive it now. */
+        conn_update(c);
+        return 1;
     }
     if (r == 0 && c->mod_req) {
         const char *mp = mf_modules_request_path(c->mod_req);
@@ -494,6 +526,29 @@ static int module_request_hook(Conn *c) {
         raw_len = c->req.header_len;
     }
     return module_request_hook_raw(c, raw, raw_len, c->tls != NULL);
+}
+
+void mf_server_module_resume_request(void *conn, int result) {
+    Conn *c = (Conn *)conn;
+    if (!c || c->closing || !c->mod_paused) return;
+    c->mod_paused = 0;
+    if (result < 0) {
+        send_error(c, 500);
+        conn_update(c);
+        return;
+    }
+    if (result > 0) {
+        conn_update(c);
+        return;
+    }
+    if (!c->site) return;
+    if (c->mod_req) {
+        const char *mp = mf_modules_request_path(c->mod_req);
+        if (mp && strcmp(mp, c->path) != 0 &&
+            strlen(mp) < sizeof(c->path))
+            strcpy(c->path, mp);
+    }
+    dispatch_request_tail(c, c->mod_resume_err, c->mod_resume_bep);
 }
 
 static const char *dispatch_raw_headers(Conn *c, size_t *len_out) {
@@ -626,6 +681,19 @@ static void dl_sweep(void) {
     while (c) {
         Conn *next = c->dl_next;
         if (c->deadline && c->deadline <= now && !c->closing) {
+            if (c->mod_paused) {
+                c->mod_paused = 0;
+                if (c->mod_req) {
+                    mf_modules_request_end(c->mod_req);
+                    c->mod_req = NULL;
+                }
+                send_error(c, 504);
+                if (c->is_h2 && c->h2_stream && c->h2_parent)
+                    h2_drive_active(c);
+                else
+                    conn_update(c);
+                continue;
+            }
             if (c->is_h2) {
                 if (c->h2_stream)
                     h2_sweep_stream(c);
@@ -3502,8 +3570,8 @@ static void dispatch_request(Conn *c) {
     }
     ensure_req_id(c);
     Slice query = {NULL, 0};
-    Route *route;
     int r = http_decode_path(c->req.target, c->path, sizeof(c->path), &query);
+    int bep;
     if (c->site && c->site->rewrite_count && !c->rewrite_used) {
         unsigned ri;
         for (ri = 0; ri < c->site->rewrite_count; ri++) {
@@ -3538,8 +3606,8 @@ static void dispatch_request(Conn *c) {
     /* Built-in health/metrics endpoints bypass pause/redirect but still run
      * through API gateway rules below. */
     {
-        int bep = r ? MF_BUILTIN_NONE
-                    : builtin_endpoint_path(c->site, c->path);
+        bep = r ? MF_BUILTIN_NONE
+                : builtin_endpoint_path(c->site, c->path);
         if (!bep) {
             /* Runtime control: a paused or draining site answers NEW requests
              * with 503 + Retry-After. Established connections, WebSocket
@@ -3573,7 +3641,17 @@ static void dispatch_request(Conn *c) {
             if (gateway_apply_request(c, c->in.data, c->req.header_len)) return;
         }
         if (mf_modules_site_caps((unsigned)(c->site - cfg.sites))) {
-            if (module_request_hook(c)) return;
+            int mr = module_request_hook(c);
+            if (mr == 2) {
+                c->mod_paused = 1;
+                c->mod_resume_err = r;
+                c->mod_resume_bep = bep;
+                if (c->site)
+                    dl_set(c, now_ms() +
+                               (uint64_t)cfg.module_timeout_ms);
+                return;
+            }
+            if (mr) return;
             if (c->mod_req) {
                 const char *mp = mf_modules_request_path(c->mod_req);
                 if (mp && strcmp(mp, c->path) != 0 &&
@@ -3582,15 +3660,20 @@ static void dispatch_request(Conn *c) {
                 }
             }
         }
-        if (r) {
-            send_error(c, r);
-            conn_update(c);
-            return;
-        }
-        if (bep) {
-            serve_builtin_endpoint(c, bep);
-            return;
-        }
+    }
+    dispatch_request_tail(c, r, bep);
+}
+
+static void dispatch_request_tail(Conn *c, int r, int bep) {
+    Route *route;
+    if (r) {
+        send_error(c, r);
+        conn_update(c);
+        return;
+    }
+    if (bep) {
+        serve_builtin_endpoint(c, bep);
+        return;
     }
     /* h2c Upgrade (RFC 9113 §3.2): only when h2 is enabled for this site. */
     if (!c->site) return;
@@ -4152,7 +4235,14 @@ static void h2_free_rc(Conn *rc) {
 
 static void h2_stream_free_fields(H2Stream *st) {
     if (!st) return;
-    if (st->rc) { h2_free_rc(st->rc); st->rc = NULL; }
+    if (st->rc) {
+        if (st->rc->mod_req) {
+            mf_modules_request_end(st->rc->mod_req);
+            st->rc->mod_req = NULL;
+        }
+        h2_free_rc(st->rc);
+        st->rc = NULL;
+    }
     hpack_headers_free(st->hdrs, st->hdr_count);
     free(st->hdrs);
     st->hdrs = NULL;
@@ -6760,6 +6850,7 @@ static void arm_request_deadline(Conn *c) {
 }
 
 static void handle_request_bytes(Conn *c) {
+    if (c->mod_paused) return;
     if (c->is_h2) {
         h2_on_client_event(c, EPOLLIN);
         return;
@@ -6874,6 +6965,10 @@ static void finish_request(Conn *c) {
     c->early.len = 0;
     c->entry = NULL;
     c->backend = NULL;
+    c->mod_paused = 0;
+    c->mod_hook_running = 0;
+    c->mod_resume_err = 0;
+    c->mod_resume_bep = 0;
     c->state = 0;
     /* http_parse() zero-initializes c->req for the next request; avoid a
      * second per-request memset here. */
@@ -12424,6 +12519,7 @@ static int run_master(void) {
     }
     mf_notify("READY=1\nSTATUS=minnow ready");
     while (!stopping) {
+        mf_ctl_reload_coordinate();
         {
             /* Watch the certificate files of every site (classical and
              * post-quantum) and trigger a reload + renewal hook when any of
@@ -12708,26 +12804,70 @@ static void worker_loop(void) {
          * command. Each process swaps its own cfg copy and re-points
          * its live connections' Site and Cache pointers (same site
          * index). */
-        if (mf_ctl &&
-            __atomic_load_n(&mf_ctl->config_gen, __ATOMIC_ACQUIRE) !=
-                cfg_reload_gen_seen) {
-            char path[MF_PATH_LEN], err[256];
-            uint64_t gen = mf_ctl_config_snapshot(path, sizeof(path));
-            if (gen) cfg_reload_gen_seen = gen;
-            if (path[0]) {
-                if (mf_cfg_reload(path, err, sizeof(err))) {
-                    mf_log(MF_LOG_ERROR, "reload: %s", err);
-                } else {
-                    /* Preserve live rate-limit buckets and HMAC replay cache
-                     * across config reloads; rules are read from the swapped
-                     * site config on each request (tokens clamp to new caps). */
-                    uint64_t gen = __atomic_load_n(&mf_ctl->config_gen,
-                                                    __ATOMIC_ACQUIRE);
-                    if (mf_ctl) {
-                        mf_ctl_gateway_lock();
-                        mf_ctl->gateway_reset_gen = gen;
-                        mf_ctl_gateway_unlock();
+        if (mf_ctl) {
+            MfCtlReloadView rv;
+            mf_ctl_reload_view(&rv);
+            if ((rv.phase == MF_RELOAD_STAGE || rv.phase == MF_RELOAD_COMMIT ||
+                 rv.phase == MF_RELOAD_ABORT) && rv.slot >= 0) {
+                if (rv.phase == MF_RELOAD_STAGE && rv.txgen) {
+                    if (g_pending_reload.txgen != rv.txgen) {
+                        char err[512] = "";
+                        if (g_pending_reload.nc) pending_reload_clear(&g_pending_reload);
+                        if (cfg_prepare_reload(rv.path, rv.txgen,
+                                               &g_pending_reload,
+                                               err, sizeof(err))) {
+                            mf_log(MF_LOG_ERROR, "reload: %s", err);
+                            mf_ctl_reload_ack(rv.slot, 0, err);
+                        } else {
+                            mf_ctl_reload_ack(rv.slot, 1, "");
+                        }
                     }
+                } else if (rv.phase == MF_RELOAD_COMMIT) {
+                    if (g_pending_reload.nc &&
+                        g_pending_reload.txgen == rv.txgen) {
+                        cfg_commit_pending(&g_pending_reload);
+                        cfg_reload_gen_seen = rv.txgen;
+                    } else if (rv.txgen && rv.txgen != cfg_reload_gen_seen &&
+                               rv.path[0]) {
+                        char err[256] = "";
+                        /* Worker joined after staging (restart/unregistered):
+                         * apply the committed generation before acking. */
+                        if (cfg_prepare_reload(rv.path, rv.txgen,
+                                               &g_pending_reload,
+                                               err, sizeof(err)) == 0) {
+                            cfg_commit_pending(&g_pending_reload);
+                            cfg_reload_gen_seen = rv.txgen;
+                        } else {
+                            mf_log(MF_LOG_ERROR, "reload: %s", err);
+                        }
+                    }
+                    mf_ctl_reload_done(rv.slot);
+                } else if (rv.phase == MF_RELOAD_ABORT) {
+                    if (g_pending_reload.nc)
+                        pending_reload_clear(&g_pending_reload);
+                    mf_ctl_reload_done(rv.slot);
+                }
+            } else if (rv.phase == MF_RELOAD_IDLE && rv.gen != 0 &&
+                       rv.gen != cfg_reload_gen_seen) {
+                if (rv.txgen == rv.gen && g_pending_reload.txgen == rv.gen &&
+                    g_pending_reload.nc) {
+                    /* Master reset phase to IDLE before this worker observed
+                     * COMMIT; commit the staged generation now. */
+                    cfg_commit_pending(&g_pending_reload);
+                    cfg_reload_gen_seen = rv.gen;
+                } else if (rv.path[0]) {
+                    /* Newly started/restarted worker catching up to the
+                     * currently published generation. */
+                    char err[256] = "";
+                    if (mf_cfg_reload(rv.path, err, sizeof(err)))
+                        mf_log(MF_LOG_ERROR, "reload: %s", err);
+                    else
+                        cfg_reload_gen_seen = rv.gen;
+                }
+                if (cfg_reload_gen_seen == rv.gen) {
+                    mf_ctl_gateway_lock();
+                    mf_ctl->gateway_reset_gen = rv.gen;
+                    mf_ctl_gateway_unlock();
                 }
             }
         }
@@ -12761,6 +12901,11 @@ static void worker_loop(void) {
         quic_udp_handle_timers();
         if (shutting_down) quic_udp_drain_shutdown(now_ms());
         for (i = 0; i < n; i++) {
+            if (events[i].data.ptr &&
+                (((uintptr_t)events[i].data.ptr & 7u) == 7u)) {
+                mf_modules_async_drain();
+                continue;
+            }
             if (events[i].data.ptr && (((uintptr_t)events[i].data.ptr & 7u) == 2u)) {
                 /* Listener socket event: data.ptr is (fd << 8) | 2. The
                  * shifted fd keeps small fd values away from any pointer
@@ -13102,16 +13247,25 @@ int mf_cfg_validate(const char *path, char *err, size_t err_len) {
     return rc;
 }
 
-int mf_cfg_reload(const char *path, char *err, size_t err_len) {
+static void pending_reload_clear(PendingReload *p) {
+    if (!p) return;
+    if (p->mods) mf_modules_discard_reload(p->mods);
+    if (p->tls) mf_tls_context_destroy(p->tls);
+    if (p->nc) cfg_free_alloc(p->nc);
+    memset(p, 0, sizeof(*p));
+}
+
+/* Stage a reload: load + validate config and modules and build the new TLS
+ * context without touching live state. On success *out owns the staged
+ * resources until cfg_commit_pending() or pending_reload_clear(). */
+static int cfg_prepare_reload(const char *path, uint64_t txgen,
+                              PendingReload *out, char *err, size_t err_len) {
     Config *nc;
     char e[256];
-    Site *old_base;
-    unsigned old_count;
     MfTlsContext *new_tls = NULL;
     const MfTlsCapability *new_cap = NULL;
-    MfTlsContext *old_tls = NULL;
     MfModSet *new_mods = NULL;
-
+    memset(out, 0, sizeof(*out));
     nc = cfg_load_alloc(path, e, sizeof(e));
     if (!nc) {
         snprintf(err, err_len, "config error: %s", e);
@@ -13132,19 +13286,36 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
             return -1;
         }
     }
-    old_base = cfg.sites;
-    old_count = cfg.site_count;
-    /* Build the replacement TLS context from the new config before touching
-     * live state; a failure leaves the running config intact. Existing
-     * connections keep the old (refcounted) context until they close. */
-    old_tls = tls_ctx;
-    if (old_tls && setup_tls_for(nc, &new_tls, &new_cap, 0)) {
+    mf_cfg_unlock();
+    /* Build the replacement TLS context before touching live state; a
+     * failure leaves the running config intact. Existing connections keep
+     * the old (refcounted) context until they close. */
+    if (tls_ctx && setup_tls_for(nc, &new_tls, &new_cap, 0)) {
         mf_modules_discard_reload(new_mods);
-        mf_cfg_unlock();
         cfg_free_alloc(nc);
         snprintf(err, err_len, "TLS configuration reload failed");
         return -1;
     }
+    out->nc = nc;
+    out->mods = new_mods;
+    out->tls = new_tls;
+    out->cap = new_cap;
+    out->txgen = txgen;
+    return 0;
+}
+
+static void cfg_commit_pending(PendingReload *p) {
+    Config *nc = p->nc;
+    MfModSet *new_mods = p->mods;
+    MfTlsContext *new_tls = p->tls;
+    const MfTlsCapability *new_cap = p->cap;
+    Site *old_base;
+    unsigned old_count;
+    MfTlsContext *old_tls;
+    mf_cfg_lock();
+    old_base = cfg.sites;
+    old_count = cfg.site_count;
+    old_tls = tls_ctx;
     /* Re-validate the live Site* pointers: keep each connection's
      * site index (identity preserved) and re-derive the pointers
      * against the current cfg.sites. (Site count is unchanged, so
@@ -13189,6 +13360,18 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
     mf_modules_commit_reload(new_mods);
     mf_cfg_unlock();
     cfg_free_alloc(nc);
+    p->nc = NULL;
+    p->mods = NULL;
+    p->tls = NULL;
+    p->cap = NULL;
+    p->txgen = 0;
+}
+
+int mf_cfg_reload(const char *path, char *err, size_t err_len) {
+    PendingReload p;
+    if (cfg_prepare_reload(path, 1, &p, err, err_len))
+        return -1;
+    cfg_commit_pending(&p);
     return 0;
 }
 
