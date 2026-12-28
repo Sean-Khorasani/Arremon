@@ -50,7 +50,7 @@ make TLS_BACKEND=openssl OPENSSL_PREFIX=/path/to/openssl
 `./minnow --tls-features` prints the selected backend and capability flags:
 
 ```text
-backend=OpenSSL cert_compression_zlib=1 mldsa=1 quic_tls=1 early_data=1 ech=1 mtls=1
+backend=OpenSSL cert_compression_zlib=1 mldsa=1 quic_tls=1 early_data=1 ech=1 mtls=1 ktls=1 offload=1
 ```
 
 ### Run
@@ -163,6 +163,9 @@ Rules and conventions:
 | `health_check_cooldown <s>` | Seconds a failed upstream stays marked down before traffic is retried (default `10`) |
 | `proxy_tls_verify <0\|1>` | Verify `https://` upstream certificates and hostnames (default `1`) |
 | `proxy_tls_ca <file>` | PEM CA bundle for upstream TLS verification (default: system trust store) |
+| `tls_handshake_offload <0\|1\|auto>` | External-key TLS handshake offload policy (default `auto`: offload listeners serving external-key sites; `1`/`on` forces all TLS handshakes; `0`/`off` inline) |
+| `offload_threads <n>` | Shared per-worker offload pool threads for module async hooks and TLS handshake offload (`0..32`, `0` auto = 2) |
+| `tls_ktls <0\|1>` | Request Linux kTLS on OpenSSL builds; falls back cleanly to userspace TLS when unsupported. Reports `ktls=1` in `--tls-features`; large static files use `SSL_sendfile` when active |
 | `log_file <path>` | Global append-only log destination (default stderr); `SIGHUP` reopens after rotation |
 | `user <name\|uid>`, `group <name\|gid>` | Drop worker privileges after fork (master retains supervision) |
 | `chroot <dir>` | Chroot workers to this directory (requires root; roots/TLS files must be visible inside) |
@@ -333,11 +336,11 @@ certificates. Optional mode allows an absent certificate but rejects a
 presented certificate that fails chain or CRL verification. `tls_crl` is
 loaded per site and enforced as part of client-certificate verification.
 
-| Backend | ML-KEM groups | ML-DSA auth | OCSP stapling | mTLS/CRL | QUIC/HTTP/3 | ECH |
-|---|---|---|---|---|---|---|
-| mbedTLS 3.6.5 (vendored) | yes | no | no | yes | no | no |
-| OpenSSL 3.0.13 | no | no | yes | yes | no | no |
-| OpenSSL ≥ 3.5 (tested 4.1.1) | yes | yes | yes | yes | yes | OpenSSL ≥ 4 |
+| Backend | ML-KEM groups | ML-DSA auth | OCSP stapling | mTLS/CRL | QUIC/HTTP/3 | ECH | kTLS |
+|---|---|---|---|---|---|---|---|
+| mbedTLS 3.6.5 (vendored) | yes | no | no | yes | no | no | no |
+| OpenSSL 3.0.13 | no | no | yes | yes | no | no | yes (kernel-dependent) |
+| OpenSSL ≥ 3.5 (tested 4.1.1) | yes | yes | yes | yes | yes | OpenSSL ≥ 4 | if built with kTLS |
 
 Unsupported directives fail closed with line-numbered configuration errors.
 `tls_ocsp_staple` is validated as a DER `OCSPResponse` (or `auto` to fetch it
@@ -716,14 +719,14 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (807 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
+| `make test` | Full integration suite (835 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
 | `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
 | `sh test/asan_probe.sh` | ASan/UBSan build and live request probe |
 | `python3 test/session_features_probe.py ./minnow` | New directives: WAF deny rules, `error_page`, `max_requests_per_conn`, route rate limits/mirror, `admin_token`, log rotation, `shutdown_grace`, config hardening, framing validation, HTTP/2 push |
-| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules and protocol hooks: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, streamed H2 request-body relay to proxy/FastCGI, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd modules, regex, sandboxed WASM filter host and ACME module issuance |
+| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules and protocol hooks: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, streamed H2 request-body relay to proxy/FastCGI, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), external-key handshake offload event-loop responsiveness/timeout/fallback, kTLS on/fallback + large-file sendfile, OTel, Brotli/Zstd modules, regex, sandboxed WASM filter host and ACME module issuance |
 | `sh test/run_qa.sh ./minnow` | Full QA catalog: fuzzers, property tests, h2spec, perf/stability/benchmark gates, Valgrind, ASan, ACME simulation, static analysis and dependency scan |
 | `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
 | `make check` | Build, `make test`, static analysis and ASan/UBSan |
@@ -933,10 +936,14 @@ REQUEST_BODY chunk filters and TLS_HELLO SNI/ALPN selection are available, a sma
 available to modules, and config reloads use an all-worker stage/commit/abort transaction. Manifests support Ed25519 signatures and a
 trust-key directory (`module_trust_dir`, `require_signed_modules`); the
 PKCS#11 module is a generic crypto provider and can supply external EC/RSA TLS
-handshake keys on OpenSSL builds. See [`docs/MODULES.md`](docs/MODULES.md) for
-the catalog and configuration reference, [`docs/ABI.md`](docs/ABI.md) for the
-module ABI, and `docs/MODULARITY_PLAN.md` for the architecture and remaining
-roadmap items (WASM tier, streaming body filters, async handshake offload).
+handshake keys on OpenSSL builds; those handshakes are offloaded to the worker
+pool by default (memory-BIO handshake, bounded by `header_timeout`) and kTLS
+can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
+[`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
+reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
+`docs/MODULARITY_PLAN.md` for the architecture and remaining roadmap items
+(HTTP/2 module client, SHM arena/metrics/trace APIs, wasmtime/WASI, additional
+ecosystem modules).
 
 ## Limitations and Scope
 
