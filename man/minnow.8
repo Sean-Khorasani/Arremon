@@ -202,7 +202,15 @@ and require a sibling
 .I .manifest
 hash file unless
 .B allow_unsigned_modules 1
-is set. See docs/MODULES.md and docs/ABI.md for details.
+is set. Manifests may be Ed25519-signed; signatures are verified against
+.B module_trust_dir
+and
+.B require_signed_modules 1
+rejects hash-only manifests. Configuration reloads stage and commit module
+changes atomically across workers, and request hooks can pause asynchronously
+(bounded by
+.BR module_timeout ).
+See docs/MODULES.md and docs/ABI.md for details.
 .SH FILES
 .TP
 .I minnow.conf
