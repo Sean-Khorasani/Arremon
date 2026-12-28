@@ -4175,6 +4175,15 @@ struct H2Stream {
     MfModRequest *mod_req;   /* STREAM-phase context for H2 WS frames */
     MfModRequest *body_mod_req; /* REQUEST_BODY phase handle for H2 DATA */
     int body_filter_checked; /* attempted to open body_mod_req */
+    int streaming_upload;   /* early dispatch, body streams to backend */
+    int early_dispatched;   /* early dispatch produced response/no upload */
+    uint64_t upload_received; /* filtered body octets received so far */
+    uint64_t upload_drained;  /* body octets accepted by backend */
+    uint64_t upload_limit;    /* site max_body snapshot (0 = unlimited) */
+    int upload_end_received;  /* END_STREAM or trailer block seen */
+    int upload_finished;      /* backend_upload_finish_decoded called */
+    int upload_trailers_hint; /* use upstream chunked (trailers/large compat) */
+    size_t body_off;          /* consumed prefix of st->body (pending upload) */
     MfClient ws_io;          /* sink/source callbacks handed to WsTunnel */
     int ws_ep_done;
     int ws_head_sent;        /* :status 200 HEADERS sent to client */
@@ -4239,6 +4248,9 @@ static int h2_pending_prio_take(H2Session *s, uint32_t id, int *urgency,
                                 int *incremental);
 static void h2_pump_active_body(Conn *c);
 static void h2_drive_active(Conn *c);
+static void h2_start_stream(Conn *pc, H2Stream *st, int streaming);
+static int h2_stream_maybe_start_early(Conn *pc, H2Stream *st);
+static void h2_stream_upload_drive(Conn *pc, H2Stream *st);
 
 static HpackField h2_mkfield(const char *n, size_t nl, const char *v, size_t vl,
                              int no_index) {
@@ -5312,6 +5324,215 @@ static int h2_mod_req_open(Conn *pc, H2Stream *st, const Site *site,
     return r ? -1 : 0;
 }
 
+/* ---------- H2 streamed request upload to proxy/FastCGI ---------- */
+
+/* Flush pending filtered request-body bytes to the upstream backend using
+ * decoded-body framing, granting per-stream flow-control credit only as the
+ * backend accepts bytes. When END_STREAM/trailers were seen, complete the
+ * backend framing once the pending queue is empty. */
+static void h2_stream_upload_drive(Conn *pc, H2Stream *st) {
+    Conn *rc;
+    Backend *b;
+    H2Session *s;
+    if (!pc || !st || !st->used || !st->streaming_upload) return;
+    rc = st->rc;
+    s = pc->h2s;
+    if (!rc || !rc->backend || rc->closing || !s) return;
+    b = rc->backend;
+    while (st->body_off < st->body.len && rc->state == 1 && !rc->closing) {
+        size_t avail = st->body.len - st->body_off;
+        ssize_t acc = backend_upload_feed_decoded(b, st->body.data + st->body_off,
+                                                  avail);
+        if (acc < 0) {
+            h2_reject_preactive(pc, st, 502, 0);
+            return;
+        }
+        if (acc == 0) break; /* upstream send queue full */
+        st->body_off += (size_t)acc;
+        st->upload_drained += (uint64_t)acc;
+        http2_pack_window_update(&s->out, st->id, (uint32_t)acc);
+        st->recv_window += (int64_t)acc;
+    }
+    if (st->body_off >= st->body.len) {
+        st->body.len = 0;
+        st->body_off = 0;
+        if (st->body.data) st->body.data[0] = 0;
+    } else if (st->body_off >= 4096) {
+        size_t rem = st->body.len - st->body_off;
+        memmove(st->body.data, st->body.data + st->body_off, rem);
+        st->body.len = rem;
+        st->body_off = 0;
+        if (st->body.data) st->body.data[rem] = 0;
+    }
+    if (st->upload_end_received && !st->upload_finished &&
+        st->body_off >= st->body.len && rc->state == 1) {
+        const char *tr = st->trailers_raw.len ? st->trailers_raw.data : NULL;
+        if (backend_upload_finish_decoded(b, tr, st->trailers_raw.len) != 0) {
+            h2_reject_preactive(pc, st, 502, 0);
+            return;
+        }
+        st->upload_finished = 1;
+    }
+    if (!pc->closing && st->used && st->rc == rc && rc->state == 1 &&
+        rc->backend)
+        backend_update(rc);
+}
+
+/* Process one DATA frame for a stream in early-upload mode. Returns 0 when
+ * the frame was handled; returns -1 if the stream was released/rejected. */
+static int h2_stream_upload_frame(Conn *c, H2Stream *st, const H2Frame *f,
+                                  uint32_t flow_n) {
+    H2Session *s = c->h2s;
+    const Site *site;
+    size_t len = f->data_len;
+    uint32_t pad;
+    if (!st->streaming_upload) {
+        /* Early dispatch produced a response (or failed); restore only the
+         * connection-level window so other streams proceed, withhold stream
+         * credit so the upload cannot grow without bound. */
+        if (flow_n) {
+            http2_pack_window_update(&s->out, 0, flow_n);
+            s->fr->recv_connection_window += flow_n;
+        }
+        if (f->end_stream) st->end_stream = 1;
+        return 0;
+    }
+    site = st->rc ? st->rc->site : h2_stream_site(c, st);
+    if (flow_n) {
+        http2_pack_window_update(&s->out, 0, flow_n);
+        s->fr->recv_connection_window += flow_n;
+    }
+    pad = flow_n - (uint32_t)len;
+    if (pad) {
+        http2_pack_window_update(&s->out, st->id, pad);
+        st->recv_window += (int64_t)pad;
+    }
+    if (len) {
+        uint64_t max_body = (st->upload_limit ? st->upload_limit
+                            : (site ? site->max_body : (size_t)-1));
+        const unsigned char *src = f->data;
+        unsigned char stack[4096];
+        unsigned char *heap = NULL;
+        if (st->upload_received > max_body ||
+            (uint64_t)len > max_body - st->upload_received) {
+            h2_reject_preactive(c, st, 413, 0);
+            return -1;
+        }
+        if (!st->body_filter_checked) {
+            st->body_filter_checked = 1;
+            if (site && (mf_modules_site_caps((unsigned)(site - cfg.sites)) &
+                         MF_MODCAP_REQUEST_BODY)) {
+                if (h2_mod_req_open(c, st, site, 0, &st->body_mod_req) != 0) {
+                    h2_reject_preactive(c, st, 500, 0);
+                    return -1;
+                }
+            }
+        }
+        if (st->body_mod_req) {
+            unsigned char *buf = len <= sizeof(stack) ? stack : malloc(len);
+            int br;
+            if (!buf) {
+                h2_reject_preactive(c, st, 0, H2_ERR_INTERNAL_ERROR);
+                return -1;
+            }
+            memcpy(buf, f->data, len);
+            br = mf_modules_request_body_chunk(st->body_mod_req, buf, len,
+                                               f->end_stream ? 1 : 0);
+            if (br != 0) {
+                if (buf != stack) free(buf);
+                h2_reject_preactive(c, st, br > 0 ? 403 : 500, 0);
+                return -1;
+            }
+            src = buf;
+            if (buf != stack) heap = buf;
+        }
+        if (buffer_append(&st->body, (const char *)src, len)) {
+            if (heap) free(heap);
+            h2_reject_preactive(c, st, 0, H2_ERR_INTERNAL_ERROR);
+            return -1;
+        }
+        if (heap) free(heap);
+        st->upload_received += (uint64_t)len;
+        if (st->has_content_length &&
+            st->upload_received > st->content_length) {
+            h2_stream_error(c, st, H2_ERR_PROTOCOL_ERROR);
+            return -1;
+        }
+    }
+    if (f->end_stream) {
+        st->end_stream = 1;
+        if (st->has_content_length &&
+            st->content_length != st->upload_received) {
+            h2_stream_error(c, st, H2_ERR_PROTOCOL_ERROR);
+            return -1;
+        }
+        st->upload_end_received = 1;
+    }
+    h2_stream_upload_drive(c, st);
+    return 0;
+}
+
+/* Try to dispatch a POST/PUT-style H2 request with an incomplete body
+ * directly to a proxy/FastCGI backend. Only called once per stream after
+ * request headers decode; falls back to normal buffering when ineligible. */
+static int h2_stream_maybe_start_early(Conn *pc, H2Stream *st) {
+    const Site *site;
+    Slice method = {0}, target = {0};
+    char path[MF_PATH_LEN];
+    Slice query = {NULL, 0};
+    Route *route;
+    unsigned caps;
+    size_t i;
+    if (!pc || !st || st->rc || st->is_ws || st->end_stream ||
+        !st->headers_done || st->state != H2ST_BODY)
+        return 0;
+    for (i = 0; i < st->hdr_count; i++) {
+        HHeader *h = &st->hdrs[i];
+        if (h->name_len == 7 && !memcmp(h->name, ":method", 7))
+            method = (Slice){h->value ? h->value : "", h->value_len};
+        else if (h->name_len == 5 && !memcmp(h->name, ":path", 5))
+            target = (Slice){h->value ? h->value : "", h->value_len};
+    }
+    if (!method.p || !target.p || slice_ieq(method, "GET") ||
+        slice_ieq(method, "HEAD") || slice_ieq(method, "OPTIONS"))
+        return 0;
+    if (http_decode_path(target, path, sizeof(path), &query) != 0) return 0;
+    site = h2_stream_site(pc, st);
+    if (!site || site->request_signing) return 0;
+    caps = mf_modules_site_caps((unsigned)(site - cfg.sites));
+    if (caps & (MF_MODCAP_REQUEST | MF_MODCAP_REQUEST_BODY_FULL))
+        return 0;
+    if (st->has_content_length && st->content_length > site->max_body)
+        return 0;
+    route = config_route(site, path);
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI) ||
+        route->upstream_h2)
+        return 0;
+    if (route->type == ROUTE_FASTCGI && !st->has_content_length)
+        return 0;
+    {
+        int hint = 0;
+        size_t hi;
+        for (hi = 0; hi < st->hdr_count; hi++) {
+            HHeader *hh = &st->hdrs[hi];
+            if (!hh->name || !hh->value) continue;
+            if (hh->name_len == 2 && !memcmp(hh->name, "te", 2) &&
+                slice_has_token((Slice){hh->value, hh->value_len}, "trailers"))
+                hint = 1;
+            if (hh->name_len == 7 && !memcmp(hh->name, "trailer", 7))
+                hint = 1;
+        }
+        /* Preserve Content-Length for large declared bodies (upstream
+         * compatibility); use chunked when trailers are announced or for
+         * small declared bodies so trailing fields are not lost. */
+        if (st->has_content_length && st->content_length < 65536u)
+            hint = 1;
+        st->upload_trailers_hint = hint;
+    }
+    h2_start_stream(pc, st, 1);
+    return 1;
+}
+
 static void h2_start_ws_tunnel(Conn *c, H2Stream *st) {
     const char *tp = NULL;
     size_t tn = 0, i;
@@ -5644,6 +5865,7 @@ static void h2_finish_stream_headers(Conn *c, H2Stream *st) {
             st->state = H2ST_READY;
         } else {
             st->state = H2ST_BODY;
+            (void)h2_stream_maybe_start_early(c, st);
         }
     }
 }
@@ -5700,6 +5922,16 @@ static int h2_decode_trailers(Conn *c, H2Stream *st) {
     if (!st->end_stream) {
         h2_reject_preactive(c, st, 0, H2_ERR_PROTOCOL_ERROR);
         return -1;
+    }
+    if (st->streaming_upload) {
+        if (st->has_content_length &&
+            st->content_length != st->upload_received) {
+            h2_stream_error(c, st, H2_ERR_PROTOCOL_ERROR);
+            return -1;
+        }
+        st->upload_end_received = 1;
+        h2_stream_upload_drive(c, st);
+        return 0;
     }
     if (st->has_content_length && st->content_length != st->body.len) {
         h2_reject_preactive(c, st, 400, 0);
@@ -5895,8 +6127,10 @@ static void h2_consume_input(Conn *c) {
             }
             st = h2_find_stream(s, f.stream_id);
             if (st) {
-                /* Trailers section (after body headers, or tunnel close). */
-                if ((st->state != H2ST_BODY && st->state != H2ST_TUNNEL) ||
+                /* Trailers section (after body headers, or tunnel close).
+                 * Early-streamed request uploads are already H2ST_ACTIVE. */
+                if (((st->state != H2ST_BODY && st->state != H2ST_TUNNEL &&
+                      !(st->streaming_upload && st->state == H2ST_ACTIVE))) ||
                     st->end_stream || st->refused || s->cont_stream_id != 0) {
                     uint32_t errc = st->end_stream || st->refused
                                         ? H2_ERR_STREAM_CLOSED
@@ -6059,6 +6293,10 @@ static void h2_consume_input(Conn *c) {
                 break;
             }
             st->recv_window -= (int64_t)flow_n;
+            if (st->streaming_upload || st->early_dispatched) {
+                (void)h2_stream_upload_frame(c, st, &f, flow_n);
+                break;
+            }
             if (f.data_len) {
                 if (f.data_len > c->site->max_body ||
                     st->body.len > c->site->max_body - f.data_len) {
@@ -6237,7 +6475,7 @@ static int h2_token_ok(Slice s) {
  * synthetic HTTP/1.1 head reparse and request-body copy. The raw HTTP/1.1
  * header block is still synthesized for gateway/backends that consume it. */
 static int h2_fill_request(Conn *c, H2Stream *st, Slice method, Slice target,
-                           Slice auth) {
+                           Slice auth, int streaming) {
     HttpRequest *r = &c->req;
     size_t i;
     int have_cc = 0, pragma_nc = 0;
@@ -6257,9 +6495,18 @@ static int h2_fill_request(Conn *c, H2Stream *st, Slice method, Slice target,
     r->minor = 1;
     r->keep_alive = 1;
     r->header_len = c->in.len;
-    r->body = st->body.data ? (const char *)st->body.data : "";
-    r->body_len = st->body.len;
-    r->wire_len = c->in.len + st->body.len;
+    if (streaming) {
+        int chunked = !st->has_content_length || st->upload_trailers_hint;
+        r->body = "";
+        r->body_len = st->has_content_length ? (size_t)st->content_length : 0;
+        r->chunked = chunked;
+        r->body_incomplete = 1;
+        r->wire_len = c->in.len + r->body_len;
+    } else {
+        r->body = st->body.data ? (const char *)st->body.data : "";
+        r->body_len = st->body.len;
+        r->wire_len = c->in.len + st->body.len;
+    }
     r->priority_urgency = st->urgency;
     if (st->trailers_raw.len)
         r->trailers = (Slice){st->trailers_raw.data, st->trailers_raw.len};
@@ -6308,7 +6555,7 @@ static int h2_fill_request(Conn *c, H2Stream *st, Slice method, Slice target,
     return 0;
 }
 
-static void h2_start_stream(Conn *pc, H2Stream *st) {
+static void h2_start_stream(Conn *pc, H2Stream *st, int streaming) {
     Conn *c;
     Slice method = {0}, target = {0}, auth = {0}, host = {0};
     size_t i;
@@ -6363,7 +6610,22 @@ static void h2_start_stream(Conn *pc, H2Stream *st) {
             return;
         }
     }
-    if (st->body.len || st->has_content_length) {
+    if (streaming) {
+        if (st->has_content_length && !st->upload_trailers_hint) {
+            int n = snprintf(cl_buf, sizeof(cl_buf),
+                             "content-length: %llu\r\n",
+                             (unsigned long long)st->content_length);
+            if (n > 0 && buffer_append(&c->in, cl_buf, (size_t)n)) {
+                buffer_clear(&c->in);
+                h2_reject_preactive(pc, st, 0, H2_ERR_INTERNAL_ERROR);
+                return;
+            }
+        } else {
+            /* No Content-Length: proxy emits Transfer-Encoding: chunked and
+             * the decoded body sink supplies chunk framing + trailers.
+             * FastCGI uses request.body_len for CONTENT_LENGTH. */
+        }
+    } else if (st->body.len || st->has_content_length) {
         int n = snprintf(cl_buf, sizeof(cl_buf), "content-length: %zu\r\n",
                          st->body.len);
         if (n > 0 && buffer_append(&c->in, cl_buf, (size_t)n)) {
@@ -6384,9 +6646,24 @@ static void h2_start_stream(Conn *pc, H2Stream *st) {
         c->req_id[0] = 0;
         c->ctl_status = 0;
         c->ctl_bytes = 0;
-        pr = h2_fill_request(c, st, method, target, auth);
+        pr = h2_fill_request(c, st, method, target, auth, streaming);
         if (pr == 0) dispatch_request(c);
         else send_error(c, pr);
+        if (streaming && pr == 0 && !c->closing && st->rc == c) {
+            if (c->state == 1 && c->backend && c->stream_upload) {
+                st->streaming_upload = 1;
+                st->early_dispatched = 0;
+                st->upload_received = 0;
+                st->upload_drained = 0;
+                st->upload_end_received = 0;
+                st->upload_finished = 0;
+                st->body_off = 0;
+                st->upload_limit = c->site ? c->site->max_body : 0;
+                h2_stream_upload_drive(pc, st);
+            } else {
+                st->early_dispatched = 1;
+            }
+        }
     }
 }
 
@@ -6394,6 +6671,10 @@ static void h2_drive_active(Conn *c) {
     H2Session *s = c->h2s;
     H2Stream *st = c->h2_stream;
     if (!st || c->closing) return;
+    if (st->streaming_upload && c->state == 1 && c->backend) {
+        h2_stream_upload_drive(c->h2_parent ? c->h2_parent : c, st);
+        if (c->closing || st->rc != c || !st->streaming_upload) return;
+    }
     if (c->state == 1)
         dl_set(c, now_ms() + (uint64_t)c->site->backend_timeout * 1000u);
     else if (c->state == 2)
@@ -6640,7 +6921,7 @@ static void h2_run(Conn *c) {
                 started++;
                 continue;
             }
-            h2_start_stream(c, pick);
+            h2_start_stream(c, pick, 0);
             if (c->closing) return;
             started++;
             if (pick->rc) h2_drive_active(pick->rc);
@@ -8000,6 +8281,18 @@ typedef struct QuicH3Req {
     char *req_arena;         /* stable copies of rc.req slices */
     uint64_t deadline;
     MfModRequest *mod_req;
+    /* Early-dispatched decoded request-body upload (HTTP/3) */
+    int upload_stream;
+    int upload_chunked;
+    int upload_error;
+    int upload_end_received;
+    int upload_finished;
+    uint64_t upload_received;
+    uint64_t upload_drained;
+    uint64_t upload_limit;
+    Buffer upload_pending;
+    size_t upload_pending_off;
+    Buffer upload_trailers;
 } QuicH3Req;
 
 static int quic_h3_stream_body(void *ctx, unsigned char *data, size_t len) {
@@ -9350,11 +9643,29 @@ static int quic_h3_body_open(QuicH3Ctx *ctx, const H3Request *req,
     return 0;
 }
 
+static QuicH3Req *quic_h3_req_find(QuicHs *hs, uint64_t stream_id);
+static int quic_h3_upload_input(QuicH3Req *r, const unsigned char *data,
+                                size_t len);
 static int quic_h3_req_body_cb(void *arg, const H3Request *req,
                                unsigned char *data, size_t len, int fin) {
     QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
     QuicH3Body *b;
+    QuicH3Req *qr;
     if (!ctx || !req) return 0;
+    qr = ctx->hs ? quic_h3_req_find(ctx->hs, req->stream_id) : NULL;
+    if (qr && qr->upload_stream) {
+        int br = 0;
+        b = quic_h3_body_find(ctx, req->stream_id);
+        if (!b) {
+            if (quic_h3_body_open(ctx, req, &b) != 0) return -1;
+        }
+        if (b && b->req) {
+            br = mf_modules_request_body_chunk(b->req, data, len, fin);
+            if (br != 0) return br;
+        }
+        if (!len) return 0;
+        return quic_h3_upload_input(qr, data, len);
+    }
     b = quic_h3_body_find(ctx, req->stream_id);
     if (!b) {
         if (quic_h3_body_open(ctx, req, &b) != 0) return -1;
@@ -9420,6 +9731,8 @@ static void quic_h3_req_destroy(QuicH3Req *r) {
     buffer_free(&r->head);
     buffer_free(&r->outbuf);
     buffer_free(&r->inbuf);
+    buffer_free(&r->upload_pending);
+    buffer_free(&r->upload_trailers);
     free(r->req_arena);
     free(r);
 }
@@ -9444,6 +9757,78 @@ static void quic_h3_req_unlink_free(QuicH3Req *r) {
     if (!found) return;
     r->hs = NULL;
     quic_h3_req_destroy(r);
+}
+
+/* ---------- HTTP/3 streamed decoded request upload ---------- */
+
+/* Grant only stream-level MAX_STREAM_DATA credit (connection credit for these
+ * octets was already returned when received). */
+static void quic_grant_stream_only(QuicHs *hs, uint64_t stream_id, uint64_t n);
+static void quic_grant_conn_credit(QuicHs *hs, uint64_t n);
+
+static int quic_h3_upload_drive(QuicH3Req *r) {
+    QuicHs *hs;
+    Backend *b;
+    if (!r || !r->upload_stream || r->freeing) return 0;
+    hs = r->hs;
+    b = r->backend;
+    if (!hs || !b) return 0;
+    if (hs->failed || hs->h3_error) return -1;
+    while (r->upload_pending_off < r->upload_pending.len) {
+        size_t avail = r->upload_pending.len - r->upload_pending_off;
+        ssize_t acc = backend_upload_feed_decoded(
+            b, r->upload_pending.data + r->upload_pending_off, avail);
+        if (acc < 0) return -1;
+        if (acc == 0) break;
+        r->upload_pending_off += (size_t)acc;
+        r->upload_drained += (uint64_t)acc;
+        quic_grant_stream_only(hs, r->stream_id, (uint64_t)acc);
+    }
+    if (r->upload_pending_off >= r->upload_pending.len) {
+        r->upload_pending.len = 0;
+        r->upload_pending_off = 0;
+        if (r->upload_pending.data) r->upload_pending.data[0] = 0;
+    } else if (r->upload_pending_off >= 4096) {
+        size_t rem = r->upload_pending.len - r->upload_pending_off;
+        memmove(r->upload_pending.data,
+                r->upload_pending.data + r->upload_pending_off, rem);
+        r->upload_pending.len = rem;
+        r->upload_pending_off = 0;
+        if (r->upload_pending.data) r->upload_pending.data[rem] = 0;
+    }
+    if (r->upload_end_received && !r->upload_finished &&
+        r->upload_pending_off >= r->upload_pending.len) {
+        const char *tr = r->upload_trailers.len ? r->upload_trailers.data : NULL;
+        if (backend_upload_finish_decoded(b, tr, r->upload_trailers.len) != 0)
+            return -1;
+        r->upload_finished = 1;
+    }
+    if (!r->freeing && r->backend)
+        quic_h3_req_ep_update(r);
+    return 0;
+}
+
+static int quic_h3_upload_input(QuicH3Req *r, const unsigned char *data,
+                                size_t len) {
+    if (!r || !r->upload_stream || r->freeing) return 0;
+    if (r->upload_error) return 3;
+    if (r->upload_limit &&
+        (r->upload_received > r->upload_limit ||
+         (uint64_t)len > r->upload_limit - r->upload_received))
+        return 2; /* 413 */
+    if (len && buffer_append(&r->upload_pending, (const char *)data, len))
+        return 3;
+    r->upload_received += (uint64_t)len;
+    if (quic_h3_upload_drive(r) < 0) {
+        r->upload_error = 502;
+        return 3;
+    }
+    return 0;
+}
+
+static int quic_h3_stream_uploading(QuicHs *hs, uint64_t stream_id) {
+    QuicH3Req *r = hs ? quic_h3_req_find(hs, stream_id) : NULL;
+    return r && r->upload_stream && !r->freeing;
 }
 
 static void quic_h3_req_free_all(QuicHs *hs) {
@@ -9984,6 +10369,20 @@ static int quic_h3_reqs_pump(QuicHs *hs) {
     for (r = hs->h3_reqs; r; ) {
         QuicH3Req *next = r->next;
         if (r->freeing) { r = next; continue; }
+        if (r->kind == 0 && r->backend && r->upload_stream) {
+            if (r->upload_error) {
+                int ue = r->upload_error;
+                quic_h3_req_send_error(r, ue);
+                r = next;
+                continue;
+            }
+            if (quic_h3_upload_drive(r) < 0) {
+                quic_h3_req_send_error(r, 502);
+                r = next;
+                continue;
+            }
+            if (r->freeing) { r = next; continue; }
+        }
         if (r->kind == 1 && r->ws) {
             if (!r->ws_done && ws_client_writable(r->ws) < 0)
                 r->ws_done = 1;
@@ -10243,6 +10642,20 @@ static void quic_h3_req_freeze(QuicH3Req *r, const HttpRequest *src,
     r->rc.gw_resp_filtered = 0;
 }
 
+static int quic_h3_request_trailer_hint(const H3Request *req) {
+    size_t i;
+    for (i = 0; i < req->header_count; i++) {
+        const HHeader *h = &req->headers[i];
+        if (!h->name || !h->name_len) continue;
+        if (h->name_len == 2 && !memcmp(h->name, "te", 2) && h->value &&
+            slice_has_token((Slice){h->value, h->value_len}, "trailers"))
+            return 1;
+        if (h->name_len == 7 && !memcmp(h->name, "trailer", 7))
+            return 1;
+    }
+    return 0;
+}
+
 static int quic_h3_serve_bridge(void *arg, const H3Request *req,
                                 H3Response *resp) {
     QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
@@ -10262,14 +10675,42 @@ static int quic_h3_serve_bridge(void *arg, const H3Request *req,
     uint64_t stream_off = 0, stream_len = 0;
     Slice query = { NULL, 0 };
     int status = 0, r;
-
+    int early = req->headers_only;
+    int has_cl = 0, upload_chunked = 0;
+    uint64_t cl = 0;
     memset(resp, 0, sizeof(*resp));
     resp->body_fd = -1;
+    if (early) {
+        size_t hi;
+        for (hi = 0; hi < req->header_count; hi++) {
+            const HHeader *h = &req->headers[hi];
+            uint64_t v = 0;
+            size_t k;
+            if (!h->name || h->name_len != 14 ||
+                !slice_ieq((Slice){h->name, h->name_len}, "content-length"))
+                continue;
+            if (!h->value || !h->value_len || has_cl) return -1;
+            for (k = 0; k < h->value_len; k++) {
+                unsigned d;
+                if (h->value[k] < '0' || h->value[k] > '9') return -1;
+                d = (unsigned)(h->value[k] - '0');
+                if (v > (UINT64_MAX - d) / 10) return -1;
+                v = v * 10 + d;
+            }
+            has_cl = 1;
+            cl = v;
+        }
+    }
     if (site->strict_host && has_host && site_rejects_host(site, host)) {
         resp->status = 421;
         return 0;
     }
-    if (req->body_len > site->max_body) {
+    if (early) {
+        if (has_cl && cl > site->max_body) {
+            resp->status = 413;
+            return 0;
+        }
+    } else if (req->body_len > site->max_body) {
         resp->status = 413;
         return 0;
     }
@@ -10300,6 +10741,14 @@ static int quic_h3_serve_bridge(void *arg, const H3Request *req,
     fc.req.body_len = req->body_len;
     fc.req.minor = 1;
     fc.req.keep_alive = 0;
+    upload_chunked = early &&
+        (!has_cl || cl < 65536u || quic_h3_request_trailer_hint(req));
+    if (early) {
+        fc.req.body = NULL;
+        fc.req.body_len = has_cl ? (size_t)cl : 0;
+        fc.req.chunked = upload_chunked;
+        fc.req.body_incomplete = 1;
+    }
     {
         Buffer gwh = {0}, tr = {0};
         int async_rc = 0; /* 0 = response in fc.out, 1 = deferred, 2 = resp filled */
@@ -10377,11 +10826,16 @@ hdr_fields:
                 if (!fc.req.x_request_id.p) fc.req.x_request_id = v;
             }
         }
-        if (req->body_len)
+        if (early) {
+            if (has_cl && !upload_chunked)
+                buffer_printf(&gwh, "content-length: %llu\r\n",
+                              (unsigned long long)cl);
+        } else if (req->body_len) {
             buffer_printf(&gwh, "content-length: %zu\r\n", req->body_len);
+        }
         buffer_puts(&gwh, "\r\n");
         fc.req.header_len = gwh.len;
-        fc.req.wire_len = gwh.len + req->body_len;
+        fc.req.wire_len = gwh.len + fc.req.body_len;
         if (req->trailer_count && req->trailers) {
             size_t ti;
             for (ti = 0; ti < req->trailer_count; ti++) {
@@ -10503,6 +10957,9 @@ hdr_fields:
                     qr->site = site;
                     qr->kind = 0;
                     qr->fd = -1;
+                    qr->upload_stream = early;
+                    qr->upload_chunked = upload_chunked;
+                    qr->upload_limit = site->max_body;
                     qr->deadline = now_ms() +
                         (uint64_t)(site->backend_timeout ? site->backend_timeout
                                                         : 60u) * 1000u;
@@ -10683,6 +11140,122 @@ fail:
     return -1;
 }
 
+static void quic_h3_resp_free_local(H3Response *r) {
+    if (!r) return;
+    if (r->headers) {
+        hpack_headers_free(r->headers, r->header_count);
+        free(r->headers);
+    }
+    free(r->body);
+    if (r->body_fd >= 0) close(r->body_fd);
+    memset(r, 0, sizeof(*r));
+    r->body_fd = -1;
+}
+
+static int quic_h3_req_content_length(const H3Request *req, int *has,
+                                      uint64_t *cl) {
+    size_t i;
+    *has = 0;
+    *cl = 0;
+    for (i = 0; i < req->header_count; i++) {
+        const HHeader *h = &req->headers[i];
+        uint64_t v = 0;
+        size_t k;
+        if (!h->name || h->name_len != 14 ||
+            !slice_ieq((Slice){h->name, h->name_len}, "content-length"))
+            continue;
+        if (!h->value || !h->value_len || *has) return -1;
+        for (k = 0; k < h->value_len; k++) {
+            unsigned d;
+            if (h->value[k] < '0' || h->value[k] > '9') return -1;
+            d = (unsigned)(h->value[k] - '0');
+            if (v > (UINT64_MAX - d) / 10) return -1;
+            v = v * 10 + d;
+        }
+        *has = 1;
+        *cl = v;
+    }
+    return 0;
+}
+
+static int quic_h3_serve_stream(void *arg, const H3Request *req) {
+    QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
+    const QuicListener *ql;
+    const Site *site;
+    char hostbuf[MF_NAME_LEN], path[MF_PATH_LEN];
+    Slice host = {NULL, 0}, query = {NULL, 0};
+    Route *route;
+    unsigned caps;
+    int has_host, has_cl = 0;
+    uint64_t cl = 0;
+    H3Request early;
+    H3Response resp;
+    int br;
+    if (!ctx || !req || req->is_connect || !req->method || !req->path)
+        return 0;
+    if ((req->method_len == 3 && !memcmp(req->method, "GET", 3)) ||
+        (req->method_len == 4 && !memcmp(req->method, "HEAD", 4)) ||
+        (req->method_len == 7 && !memcmp(req->method, "OPTIONS", 7)))
+        return 0;
+    if (http_decode_path((Slice){req->path, req->path_len}, path, sizeof(path),
+                         &query) != 0)
+        return 0;
+    ql = &quic_listeners[ctx->li];
+    has_host = quic_h3_host_of(req->authority, req->authority_len, hostbuf,
+                               sizeof(hostbuf), &host);
+    site = quic_h3_pick_site(ql, req->authority, req->authority_len, hostbuf,
+                             has_host ? host.n : 0);
+    if (!site || site->request_signing) return 0;
+    if (site->strict_host && has_host && site_rejects_host(site, host))
+        return 0;
+    caps = mf_modules_site_caps((unsigned)(site - cfg.sites));
+    if (caps & (MF_MODCAP_REQUEST | MF_MODCAP_REQUEST_BODY_FULL))
+        return 0;
+    if (quic_h3_req_content_length(req, &has_cl, &cl) != 0) return 0;
+    if (has_cl && cl > site->max_body) return 0;
+    route = config_route(site, path);
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI) ||
+        route->upstream_h2)
+        return 0;
+    if (route->type == ROUTE_FASTCGI && !has_cl) return 0;
+    early = *req;
+    early.headers_only = 1;
+    early.body = NULL;
+    early.body_len = 0;
+    memset(&resp, 0, sizeof(resp));
+    resp.body_fd = -1;
+    br = quic_h3_serve_bridge(ctx, &early, &resp);
+    if (br == H3_SERVE_DEFERRED) return 1;
+    quic_h3_resp_free_local(&resp);
+    return 0; /* fall back to buffering for sync errors/denials */
+}
+
+static void quic_h3_req_stream_end(void *arg, uint64_t stream_id,
+                                   const H3Request *req) {
+    QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
+    QuicHs *hs = ctx ? ctx->hs : NULL;
+    QuicH3Req *r = hs ? quic_h3_req_find(hs, stream_id) : NULL;
+    size_t i;
+    if (!r || !r->upload_stream || r->freeing) return;
+    if (req && req->trailers) {
+        for (i = 0; i < req->trailer_count; i++) {
+            const HHeader *h = &req->trailers[i];
+            if (!h->name || !h->name_len) continue;
+            if (buffer_append(&r->upload_trailers, h->name, h->name_len) ||
+                buffer_puts(&r->upload_trailers, ": ") ||
+                (h->value && h->value_len &&
+                 buffer_append(&r->upload_trailers, h->value, h->value_len)) ||
+                buffer_puts(&r->upload_trailers, "\r\n")) {
+                r->upload_error = 500;
+                break;
+            }
+        }
+    }
+    r->upload_end_received = 1;
+    if (!r->upload_error && quic_h3_upload_drive(r) < 0)
+        r->upload_error = 502;
+}
+
 static void quic_h3_start_if_ready(QuicHs *hs) {
     if (hs && hs->done && hs->h3 && !hs->h3_started) {
         uint64_t rc;
@@ -10850,6 +11423,8 @@ static QuicHs *quic_hs_create(int li, QuicUdpConn *c, const QuicHeader *h) {
         hcb.connect_data = quic_h3_connect_data_cb;
         hcb.req_body = quic_h3_req_body_cb;
         hcb.req_body_release = quic_h3_body_release_cb;
+        hcb.serve_stream = quic_h3_serve_stream;
+        hcb.req_stream_end = quic_h3_req_stream_end;
         hcb.stream_reset = quic_h3_stream_reset_cb;
         hcb.wt_stream = quic_h3_wt_stream_cb;
         hcb.wt_datagram = quic_h3_wt_datagram_cb;
@@ -10883,31 +11458,40 @@ static int quic_space_for_level(int level) {
 /* Replenish QUIC receive flow-control credit after H3 consumed `n` bytes.
  * Frames are queued for the next 1-RTT packet; the small ctrl buffer is
  * bounded so a burst cannot delay real stream output. */
-static void quic_grant_stream_credit(QuicHs *hs, uint64_t stream_id,
-                                     uint64_t n) {
-    QuicStream *st;
+static void quic_grant_conn_credit(QuicHs *hs, uint64_t n) {
     uint8_t buf[32];
     int len;
     if (!hs || !n) return;
-    if (hs->ctrl.len > 1024) return;
-    st = quic_streams_find(&hs->streams, stream_id);
     if (hs->ctrl.len > 900) return;
-    if (st) {
-        if (st->rx_max > UINT64_MAX - n) return;
-        st->rx_max += n;
-        len = quic_frame_encode_max_stream_data(buf, sizeof(buf), stream_id,
-                                               st->rx_max);
-        if (len > 0 && buffer_append(&hs->ctrl, buf, (size_t)len) != 0) {
-            hs->failed = 1;
-            return;
-        }
-    }
     if (hs->streams.rx_max_data > UINT64_MAX - n) return;
     hs->streams.rx_max_data += n;
     len = quic_frame_encode_max_data(buf, sizeof(buf),
                                      hs->streams.rx_max_data);
     if (len > 0 && buffer_append(&hs->ctrl, buf, (size_t)len) != 0)
         hs->failed = 1;
+}
+
+static void quic_grant_stream_only(QuicHs *hs, uint64_t stream_id, uint64_t n) {
+    QuicStream *st;
+    uint8_t buf[32];
+    int len;
+    if (!hs || !n) return;
+    if (hs->ctrl.len > 1024) return;
+    st = quic_streams_find(&hs->streams, stream_id);
+    if (!st) return;
+    if (hs->ctrl.len > 900) return;
+    if (st->rx_max > UINT64_MAX - n) return;
+    st->rx_max += n;
+    len = quic_frame_encode_max_stream_data(buf, sizeof(buf), stream_id,
+                                           st->rx_max);
+    if (len > 0 && buffer_append(&hs->ctrl, buf, (size_t)len) != 0)
+        hs->failed = 1;
+}
+
+static void quic_grant_stream_credit(QuicHs *hs, uint64_t stream_id,
+                                     uint64_t n) {
+    quic_grant_stream_only(hs, stream_id, n);
+    quic_grant_conn_credit(hs, n);
 }
 
 static void quic_hs_drop_tx_stream(QuicHs *hs, uint64_t stream_id) {
@@ -11035,7 +11619,12 @@ static int quic_hs_on_packet(QuicHs *hs, const uint8_t *pkt, size_t pkt_len,
                                                 f.data, f.data_len, f.fin);
                 if (he) { hs->h3_error = he; break; }
             }
-            if (nb) quic_grant_stream_credit(hs, f.stream_id, nb);
+            if (nb) {
+                if (quic_h3_stream_uploading(hs, f.stream_id))
+                    quic_grant_conn_credit(hs, nb);
+                else
+                    quic_grant_stream_credit(hs, f.stream_id, nb);
+            }
             if (f.fin && !was_fin && (f.stream_id & 3u) == 0 &&
                 hs->ctrl.len <= 900) {
                 /* Grant one more client-initiated bidirectional stream as
