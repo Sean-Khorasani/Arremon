@@ -92,7 +92,9 @@ their filters and phases. Module host APIs include async request hooks, a
 cross-worker shared KV store, external crypto providers/codecs, STREAM phase
 SSE/WebSocket frame hooks and TLS_HELLO SNI/ALPN selection hooks. See
 `docs/MODULES.md` for the module catalog, configuration directives, security
-model and the public module ABI.
+model and the public module ABI. The optional `wasm` module hosts sandboxed
+WebAssembly filters configured with `wasm_path`, `fuel`, `memory_pages`,
+`max_wasm_bytes` and an `allow` capability list (see `docs/MODULES.md`).
 
 ## Server block
 
