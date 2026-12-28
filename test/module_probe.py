@@ -453,6 +453,9 @@ def test_extproc():
     def auth_handler(method, path, headers, body):
         auth = headers.get('Authorization', '')
         uri = headers.get('X-Original-URI', '')
+        if auth == 'Bearer slow':
+            time.sleep(0.35)
+            return 200, {'X-User': 'slowpoke'}, b'ok'
         if auth == 'Bearer good':
             return 200, {'X-User': 'alice'}, b'ok'
         if auth == 'Bearer forbid':
@@ -483,6 +486,25 @@ def test_extproc():
           (st, h, b))
     st, h, b = request(p, '/api/echo')
     check('extproc: 401 challenge returned', st == 401 and 'Bearer' in h.get('www-authenticate', ''), (st, h))
+    # Slow auth sidecar must not block the worker event loop.
+    slow_res = {}
+    def slow_auth_req():
+        t0 = time.time()
+        st0, h0, b0 = request(p, '/api/echo', headers={'Authorization': 'Bearer slow'})
+        slow_res['v'] = (st0, b0, time.time() - t0)
+    th = threading.Thread(target=slow_auth_req)
+    th.start()
+    time.sleep(0.06)
+    t1 = time.time()
+    stf, hf, bf = request(p, '/health')
+    fast_elapsed = time.time() - t1
+    th.join()
+    check('extproc: slow auth sidecar does not block event loop',
+          stf in (200, 404) and fast_elapsed < 0.15 and
+          slow_res.get('v', (0, b'', 0))[0] == 200 and
+          b'slowpoke' in slow_res.get('v', (0, b'', 0))[1] and
+          slow_res.get('v', (0, b'', 0))[2] >= 0.3,
+          (stf, fast_elapsed, slow_res))
     # fail-closed when auth backend is down
     deadp = free_port()
     mod2 = mod.replace('127.0.0.1:%d/auth' % ap, '127.0.0.1:%d/auth' % deadp)
@@ -595,6 +617,61 @@ def test_pkcs11():
     check('pkcs11: TLS handshake signs with EC key held in SoftHSM (no key file)',
           ok, tsrv.output()[-300:])
     tsrv.stop()
+    # RSA external TLS key (TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS handshakes).
+    rsa_key = os.path.join(tlsdir, 'rsa.key')
+    rsa_crt = os.path.join(tlsdir, 'rsa.crt')
+    rsa_der = os.path.join(tlsdir, 'rsa.der')
+    r1 = subprocess.run([ossl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                         '-keyout', rsa_key, '-out', rsa_crt, '-days', '2',
+                         '-subj', '/CN=localhost',
+                         '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
+                        capture_output=True, text=True)
+    r2 = subprocess.run([ossl, 'pkcs8', '-topk8', '-nocrypt', '-in', rsa_key,
+                         '-outform', 'DER', '-out', rsa_der],
+                        capture_output=True, text=True)
+    r3 = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login',
+                         '--pin', '1234', '--write-object', rsa_der, '--type', 'privkey',
+                         '--id', '04', '--label', 'rsa-tls'],
+                        env=env, capture_output=True, text=True)
+    if r1.returncode or r2.returncode or r3.returncode:
+        check('pkcs11: import RSA key for TLS offload', False,
+              (r1.stderr + r2.stderr + r3.stderr)[:200])
+        return
+    trp = free_port()
+    trconf = 'workers 1\nadmin_listen @ADMIN@\nmodule_dir %s\n' % MOD_DIR
+    trconf += 'module pkcs11 {\n    library %s\n    token minnow\n    pin 1234\n}\n' % lib
+    trconf += 'server {\n    tls_listen 127.0.0.1:%d\n' % trp
+    trconf += '    server_name localhost\n    tls_cert %s\n' % rsa_crt
+    trconf += '    tls_key pkcs11:object=rsa-tls\n    root %s/static\n}\n' % ROOT
+    trsrv = Server(trconf, env_extra={'SOFTHSM2_CONF': conf_path}, name='pkcs11tlsrsa')
+    if not wait_port(trp):
+        check('pkcs11: RSA TLS server started', False, trsrv.output()[-300:])
+        trsrv.stop()
+        return
+    def rsa_tls_get(ver):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ver
+        ctx.maximum_version = ver
+        c = http.client.HTTPSConnection('127.0.0.1', trp, timeout=4, context=ctx)
+        try:
+            c.request('GET', '/')
+            r = c.getresponse()
+            b = r.read()
+            return r.status, b
+        finally:
+            c.close()
+    try:
+        st12, b12 = rsa_tls_get(ssl.TLSVersion.TLSv1_2)
+        st13, b13 = rsa_tls_get(ssl.TLSVersion.TLSv1_3)
+        check('pkcs11: TLS 1.2+1.3 handshake signs with RSA key in SoftHSM',
+              st12 == 200 and st13 == 200 and b'<!DOCTYPE html>' in b12 and
+              b'<!DOCTYPE html>' in b13, (st12, st13, trsrv.output()[-200:]))
+    except Exception as e:
+        check('pkcs11: TLS 1.2+1.3 handshake signs with RSA key in SoftHSM',
+              False, repr(e))
+    trsrv.stop()
 
 
 def test_otel():
@@ -675,6 +752,124 @@ server {
     r2 = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
     check('security: allow_unsigned_modules override works', r2.returncode == 0,
           (r2.returncode, r2.stderr[:150]))
+
+
+def test_signed_manifests():
+    ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    src = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
+    srcm = src + '.manifest'
+    if not (ossl and os.path.exists(src) and os.path.exists(srcm)):
+        skip('signature: Ed25519 manifest', 'openssl or test module missing')
+        return
+    d = os.path.join(TMP, 'signed')
+    mods = os.path.join(d, 'mods')
+    trust = os.path.join(d, 'trust')
+    os.makedirs(mods, exist_ok=True)
+    os.makedirs(trust, exist_ok=True)
+    so = os.path.join(mods, 'libminnow_mod_test_headers.so')
+    shutil.copy(src, so)
+    shutil.copy(srcm, so + '.manifest')
+    key = os.path.join(d, 'signing.pem')
+    pub = os.path.join(trust, 'testkey.pub')
+    r1 = subprocess.run([ossl, 'genpkey', '-algorithm', 'ED25519', '-out', key],
+                        capture_output=True, text=True)
+    r2 = subprocess.run([ossl, 'pkey', '-in', key, '-pubout', '-out', pub],
+                        capture_output=True, text=True)
+    r3 = subprocess.run(['sh', os.path.join(ROOT, 'scripts', 'sign_module_manifest.sh'),
+                         so, 'testkey', key], capture_output=True, text=True)
+    if r1.returncode or r2.returncode or r3.returncode:
+        check('signature: generate key and sign manifest', False,
+              (r1.stderr + r2.stderr + r3.stderr)[:200])
+        return
+    conf = '''workers 1
+module_dir %s
+module_trust_dir %s
+require_signed_modules 1
+module test_headers {
+    response_header X-Mod-Resp signed
+}
+server {
+    listen 127.0.0.1:%d
+    root %s/static
+}
+''' % (mods, trust, free_port(), ROOT)
+    cp = os.path.join(d, 'signed.conf')
+    open(cp, 'w').write(conf)
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('signature: Ed25519-signed manifest accepted', r.returncode == 0,
+          (r.returncode, r.stderr[:160]))
+    good = open(so + '.manifest').read()
+    # Tampered signature must fail.
+    open(so + '.manifest', 'w').write(good.replace('sig=ed25519:', 'sig=ed25519:AAAA', 1))
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('signature: tampered signature rejected', r.returncode != 0 and 'signature' in (r.stderr + r.stdout).lower(),
+          (r.returncode, r.stderr[:160]))
+    # Wrong trust key must fail.
+    os.remove(pub)
+    other = os.path.join(d, 'other.pem')
+    subprocess.run([ossl, 'genpkey', '-algorithm', 'ED25519', '-out', other],
+                   capture_output=True)
+    subprocess.run([ossl, 'pkey', '-in', other, '-pubout', '-out', pub],
+                   capture_output=True)
+    open(so + '.manifest', 'w').write(good)
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('signature: untrusted signing key rejected', r.returncode != 0 and 'signature' in (r.stderr + r.stdout).lower(),
+          (r.returncode, r.stderr[:160]))
+    # Unsigned manifest rejected when signatures are required, overridable.
+    open(so + '.manifest', 'w').write('name=test_headers\nsha256=%s\n' %
+                                      hashlib.sha256(open(so, 'rb').read()).hexdigest())
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('signature: require_signed_modules rejects unsigned',
+          r.returncode != 0 and 'unsigned' in (r.stderr + r.stdout), (r.returncode, r.stderr[:160]))
+    open(cp, 'w').write('allow_unsigned_modules 1\n' + conf)
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('signature: allow_unsigned_modules overrides requirement',
+          r.returncode == 0, (r.returncode, r.stderr[:160]))
+
+
+def test_cross_worker_reload():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    def conf_text(header_val, mod_extra='', port=None):
+        p, c = base_conf(extra_global='''module test_headers {
+    response_header X-Mod-Resp %s
+%s}
+''' % (header_val, mod_extra),
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp,
+                        port=port)
+        return p, c.replace('workers 1', 'workers 2', 1)
+    p, conf = conf_text('v1')
+    srv = Server(conf, name='txreload')
+    if not wait_port(p):
+        check('txreload: server started', False, srv.output()[-300:])
+        return
+    time.sleep(0.25)
+    hdrs = []
+    for _ in range(8):
+        st, h, b = request(p, '/api/echo')
+        hdrs.append(h.get('x-mod-resp'))
+    check('txreload: initial module config on all workers',
+          all(x == 'v1' for x in hdrs), hdrs)
+    open(srv.conf, 'w').write(conf_text('v2', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    hdrs = []
+    for _ in range(12):
+        st, h, b = request(p, '/api/echo')
+        hdrs.append(h.get('x-mod-resp'))
+    check('txreload: two-phase commit updates all workers before OK',
+          rep.startswith('OK') and all(x == 'v2' for x in hdrs), (rep, hdrs))
+    # A module compile/load failure in the stage phase aborts everywhere and
+    # leaves the previous config live on all workers.
+    open(srv.conf, 'w').write(conf_text('v3', '    bogus_directive x\n', port=p)[1].replace('@ADMIN@', srv.sock))
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    hdrs = []
+    for _ in range(12):
+        st, h, b = request(p, '/api/echo')
+        hdrs.append(h.get('x-mod-resp'))
+    check('txreload: stage failure aborts with no partial reload',
+          rep.startswith('ERR') and 'bogus_directive' in rep and all(x == 'v2' for x in hdrs),
+          (rep, hdrs))
+    srv.stop()
 
 
 def test_acme():
@@ -950,6 +1145,87 @@ def h2_get(port, path, timeout=3.0):
     return status, headers, body
 
 
+def test_async_modules():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_async.so')):
+        check('async: fixture module built', False)
+        return
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = '''module test_async {
+    async_path /async
+    delay_ms 150
+    header_name X-Mod-Injected
+    header_value async-ok
+}
+'''
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    http2 1\n    http2_prior_knowledge 1\n    proxy /async 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='asyncmod')
+    if not wait_port(p):
+        check('async: server started', False, srv.output()[-300:])
+        return
+    slow_res = {}
+    def slow_req():
+        t0 = time.time()
+        st0, h0, b0 = request(p, '/async/echo', timeout=5)
+        slow_res['v'] = (st0, b0, time.time() - t0)
+    th = threading.Thread(target=slow_req)
+    th.start()
+    time.sleep(0.04)
+    t1 = time.time()
+    stf, hf, bf = request(p, '/')
+    fast_elapsed = time.time() - t1
+    th.join()
+    slow_v = slow_res.get('v', (0, b'', 0))
+    check('async: delayed hook does not block event loop',
+          stf == 200 and fast_elapsed < 0.1 and slow_v[0] == 200 and
+          b'injected=async-ok' in slow_v[1] and slow_v[2] >= 0.12,
+          (stf, fast_elapsed, slow_v))
+    try:
+        import h2  # noqa: F401
+        st2, h2, b2 = h2_get(p, '/async/echo')
+        check('async: paused request resumes over HTTP/2',
+              st2 == 200 and b'injected=async-ok' in b2, (st2, h2, b2))
+    except ImportError:
+        skip('async: HTTP/2 resume', 'python h2 not installed')
+    srv.stop()
+    # Deny after async completion.
+    moddeny = '''module test_async {
+    async_path /async
+    delay_ms 80
+    deny 1
+}
+'''
+    pd, confd = base_conf(extra_global=moddeny)
+    srv2 = Server(confd, name='asyncdeny')
+    if wait_port(pd):
+        st, h, b = request(pd, '/async')
+        check('async: resume with deny delivers module response',
+              st == 403 and b == b'async denied\n', (st, b))
+        srv2.stop()
+    else:
+        check('async: deny server started', False, srv2.output()[-300:])
+    # Module phase timeout answers 504 and request cleanup is safe.
+    modslow = '''module test_async {
+    async_path /async
+    delay_ms 800
+}
+'''
+    pt, conft = base_conf(extra_global='module_timeout 200\n' + modslow)
+    srv3 = Server(conft, name='asynctimeout')
+    if wait_port(pt):
+        t0 = time.time()
+        st, h, b = request(pt, '/async')
+        el = time.time() - t0
+        time.sleep(0.85)
+        st2, h2, b2 = request(pt, '/')
+        check('async: module_timeout answers 504 and server stays healthy',
+              st == 504 and 0.1 <= el < 0.6 and st2 == 200, (st, el, st2, b))
+        srv3.stop()
+    else:
+        check('async: timeout server started', False, srv3.output()[-300:])
+
+
 def test_h2_modules():
     try:
         import h2  # noqa: F401
@@ -977,7 +1253,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_h2_modules, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
