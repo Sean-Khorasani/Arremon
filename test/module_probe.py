@@ -1690,6 +1690,190 @@ def test_async_modules():
         check('async: timeout server started', False, srv3.output()[-300:])
 
 
+def test_wasm_module():
+    import wasm_asm
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wasm.so')):
+        skip('wasm module', 'libminnow_mod_wasm.so not built')
+        return
+    d = os.path.join(TMP, 'wasm')
+    os.makedirs(d, exist_ok=True)
+    req1 = os.path.join(d, 'req1.wasm')
+    req_caps = os.path.join(d, 'req_caps.wasm')
+    resp_path = os.path.join(d, 'resp.wasm')
+    trap_path = os.path.join(d, 'trap.wasm')
+    badimp = os.path.join(d, 'badimp.wasm')
+    mem4 = os.path.join(d, 'mem4.wasm')
+    malformed = os.path.join(d, 'malformed.wasm')
+    open(req1, 'wb').write(wasm_asm.build_request_filter('v1'))
+    open(req_caps, 'wb').write(wasm_asm.build_request_filter('cap', allow_selftest=False))
+    open(resp_path, 'wb').write(wasm_asm.build_response_filter('r1'))
+    open(trap_path, 'wb').write(wasm_asm.build_fuel_trap())
+    open(badimp, 'wb').write(wasm_asm.build_unknown_import())
+    open(mem4, 'wb').write(wasm_asm.build_memory_heavy(4))
+    open(malformed, 'wb').write(b'\x00asm\x01\x00\x00\x00\x01\x7f')
+
+    backend_hits = [0]
+
+    def wasm_echo(method, path, headers, body):
+        backend_hits[0] += 1
+        hdrs = {k.lower(): v for k, v in headers.items()}
+        out = json.dumps({
+            'method': method, 'path': path,
+            'body': body.decode('utf-8', 'replace'), 'headers': hdrs,
+        }).encode()
+        return 200, {'Content-Type': 'application/json',
+                     'Content-Length': str(len(out))}, out
+
+    bp = free_port()
+    start_http_backend(bp, wasm_echo)
+    mod = 'module wasm {\n' \
+          '    wasm_path %s\n' \
+          '    fuel 100000\n' \
+          '    memory_pages 4\n' \
+          '    allow request_headers request_body respond log time kv\n' \
+          '}\n' % req1
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='wasmreq')
+    if not wait_port(p):
+        check('wasm: request server started', False, srv.output()[-300:])
+        return
+    lst = admin_cmd(srv.sock, 'module list')
+    check('wasm: module list shows wasm filter', 'wasm' in lst and 'filter wasm' in lst, lst)
+    st, h, b = request(p, '/api/echo', method='POST',
+                       headers={'X-Wasm-Greet': 'hello-wasm'},
+                       body=b'wasm-payload')
+    try:
+        data = json.loads(b.decode())
+    except Exception:
+        data = {}
+    hdrs = data.get('headers', {})
+    check('wasm: request filter arithmetic/memory/i64 self-test passed', st == 200,
+          (st, b[:200]))
+    check('wasm: hostcall request header read/write reaches upstream',
+          hdrs.get('x-wasm-added') == 'v1' and hdrs.get('x-wasm-seen') == 'hello-wasm',
+          (hdrs, b[:200]))
+    check('wasm: hostcall req_path and req_body read guest buffers',
+          hdrs.get('x-wasm-path') == '/api/echo' and hdrs.get('x-wasm-body') == 'wasm-payload',
+          hdrs)
+    check('wasm: hostcall kv_set/kv_get works with kv capability',
+          hdrs.get('x-wasm-kv-seen') == 'yes', hdrs)
+    before = backend_hits[0]
+    st, h, b = request(p, '/api/echo', headers={'X-Wasm-Deny': '1'})
+    check('wasm: hostcall req_respond denies with guest status/body',
+          st == 403 and b == b'blocked by wasm\n' and backend_hits[0] == before,
+          (st, b))
+    # Capability allowlist: response hook lacks caps -> hostcalls denied, no trap.
+    resp_mod = 'module wasm {\n    wasm_path %s\n    allow request_headers\n}\n' % resp_path
+    p2, conf2 = base_conf(extra_global=resp_mod,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv2 = Server(conf2, name='wasmdenycap')
+    if wait_port(p2):
+        st, h, b = request(p2, '/api/echo')
+        try:
+            data = json.loads(b.decode())
+        except Exception:
+            data = {}
+        check('wasm: capability allowlist denies response hostcalls cleanly',
+              st == 200 and 'x-wasm-resp' not in h and
+              not data.get('headers', {}).get('x-wasm-added'),
+              (st, h, b[:120]))
+    else:
+        check('wasm: capability test server started', False, srv2.output()[-300:])
+    srv2.stop()
+    # Request phase capability restriction: body/KV hostcalls denied, headers ok.
+    cap_mod = 'module wasm {\n    wasm_path %s\n    allow request_headers\n}\n' % req_caps
+    p3, conf3 = base_conf(extra_global=cap_mod,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv3 = Server(conf3, name='wasmreqcap')
+    if wait_port(p3):
+        st, h, b = request(p3, '/api/echo', method='POST',
+                           headers={'X-Wasm-Greet': 'cap'},
+                           body=b'hidden-body')
+        try:
+            data = json.loads(b.decode())
+        except Exception:
+            data = {}
+        hdrs = data.get('headers', {})
+        check('wasm: req_body/kv denied without capabilities, request headers still allowed',
+              st == 200 and hdrs.get('x-wasm-seen') == 'cap' and
+              'x-wasm-body' not in hdrs and 'x-wasm-kv-seen' not in hdrs,
+              (st, hdrs, b[:120]))
+    else:
+        check('wasm: request capability test server started', False, srv3.output()[-300:])
+    srv3.stop()
+    srv.stop()
+    # Response filter + hot reload of wasm binary + failed reload keeps old gen.
+    resp_mod = 'module wasm {\n    wasm_path %s\n    allow response_headers response_body\n}\n' % resp_path
+    p4, conf4 = base_conf(extra_global=resp_mod,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv4 = Server(conf4, name='wasmresp')
+    if not wait_port(p4):
+        check('wasm: response server started', False, srv4.output()[-300:])
+    else:
+        st, h, b = request(p4, '/api/plain')
+        check('wasm: response filter sets header and replaces body via hostcalls',
+              st == 200 and h.get('x-wasm-resp') == 'r1' and
+              h.get('x-wasm-had-body') == 'yes' and
+              b == b'r1 response body\n', (st, h, b))
+        open(resp_path, 'wb').write(wasm_asm.build_response_filter('r2'))
+        r = admin_cmd(srv4.sock, 'reload ' + srv4.conf)
+        time.sleep(0.4)
+        st, h, b = request(p4, '/api/plain')
+        check('wasm: hot reload picks up new wasm binary at same path',
+              st == 200 and h.get('x-wasm-resp') == 'r2' and
+              b == b'r2 response body\n', (r, st, h, b))
+        bad_mod = 'module wasm {\n    wasm_path %s\n    allow response_headers response_body\n}\n' % malformed
+        bad_txt = base_conf(extra_global=bad_mod, port=p4,
+                            server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+        bad_file = os.path.join(TMP, 'wasm-bad.conf')
+        open(bad_file, 'w').write(bad_txt.replace('@ADMIN@', srv4.sock))
+        r = admin_cmd(srv4.sock, 'reload ' + bad_file)
+        time.sleep(0.3)
+        st, h, b = request(p4, '/api/plain')
+        check('wasm: failed reload keeps old wasm generation active',
+              st == 200 and h.get('x-wasm-resp') == 'r2' and
+              b == b'r2 response body\n', (r, st, h, b))
+    srv4.stop()
+    # Fuel exhaustion traps are contained; worker stays alive and can reload.
+    trap_mod = 'module wasm {\n    wasm_path %s\n    fuel 500\n}\n' % trap_path
+    p5, conf5 = base_conf(extra_global=trap_mod)
+    srv5 = Server(conf5, name='wasmtrap')
+    if wait_port(p5):
+        st, h, b = request(p5, '/')
+        check('wasm: fuel exhausted trap becomes HTTP 500, not a crash',
+              st == 500 and srv5.p.poll() is None, (st, b[:80], srv5.p.poll()))
+        good_txt = base_conf(extra_global=mod, port=p5,
+                             server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+        good_conf = os.path.join(TMP, 'wasm-trap-recover.conf')
+        open(good_conf, 'w').write(good_txt.replace('@ADMIN@', srv5.sock))
+        admin_cmd(srv5.sock, 'reload ' + good_conf)
+        time.sleep(0.4)
+        st, h, b = request(p5, '/api/echo')
+        check('wasm: worker survives trap and reloads old-free filter generation',
+              st == 200 and srv5.p.poll() is None, (st, b[:120], srv5.p.poll()))
+    else:
+        check('wasm: trap server started', False, srv5.output()[-300:])
+    srv5.stop()
+    # Config-time validation: invalid modules/imports/memory cap fail startup.
+    for label, body, extra in [
+        ('unknown import rejected at compile', 'wasm_path %s' % badimp, ''),
+        ('memory minimum above cap rejected', 'wasm_path %s\n    memory_pages 2' % mem4, ''),
+        ('malformed wasm rejected', 'wasm_path %s' % malformed, ''),
+        ('missing wasm_path rejected', 'fuel 1000', ''),
+        ('missing module file rejected', 'wasm_path %s/nope.wasm' % d, ''),
+    ]:
+        conf_txt = base_conf(extra_global='module wasm {\n    %s\n    %s\n}\n' % (body, extra))[1]
+        srvx = Server(conf_txt, name='wasmbad', wait=True, expect_fail=True)
+        time.sleep(0.15)
+        if srvx.p.poll() is None:
+            srvx.stop()
+        out = srvx.output()
+        check('wasm: ' + label,
+              srvx.p.returncode not in (None, 0) and 'wasm' in out,
+              (srvx.p.returncode, out[-200:]))
+
+
 def test_h2_modules():
     try:
         import h2  # noqa: F401
@@ -1717,7 +1901,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_wasm_module, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
