@@ -2079,6 +2079,8 @@ static int site_cfg_flags(const MfModSet *set, unsigned site) {
             if (f->ops.phases & MF_FILTER_PHASE_STREAM) caps |= MF_MODCAP_STREAM;
             if (f->ops.phases & MF_FILTER_PHASE_REQUEST_BODY)
                 caps |= MF_MODCAP_REQUEST_BODY;
+            if (f->ops.flags & MF_FILTER_FLAG_BODY)
+                caps |= MF_MODCAP_REQUEST_BODY_FULL;
         }
     }
     return (int)caps;
