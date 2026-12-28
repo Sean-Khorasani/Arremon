@@ -1,4 +1,4 @@
-.TH MINNOW 8 "2026" "Minnow 0.5" "System Administration"
+.TH MINNOW 8 "2026" "Minnow 0.6" "System Administration"
 .SH NAME
 minnow \- fast, compact web server for modern protocols
 .SH SYNOPSIS
@@ -43,6 +43,9 @@ as the server configuration.
 .BR \-a " " \fIsocket\fR ", " \-\-admin " \fIsocket\fR
 Send a control command to the Unix socket at
 .IR socket .
+.TP
+.B \-\-acme\-issue " " \fIdirectory-url domain webroot cert-out key-out [account-key]\fR
+Issue a certificate with the built-in ACME HTTP-01 client (OpenSSL builds).
 .TP
 .BR \-t ", " \-\-test\-config
 Validate the configuration and TLS material, then exit with status 0 on
@@ -222,4 +225,4 @@ secrets are expanded at configuration load time.
 .I docs/CONFIG.md
 .I docs/ACME.md
 .I docs/TESTING.md
-.I BENCHMARKS.md
+.I docs/BENCHMARKS.md
