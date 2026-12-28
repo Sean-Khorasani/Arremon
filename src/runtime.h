@@ -34,6 +34,10 @@
 #define MF_LAT_BUCKETS 12
 #define MF_CTL_MAX_WORKERS 256
 #define MF_REPLAY_ENTRIES 512
+#define MF_CTL_KV_SLOTS 256
+#define MF_CTL_KV_NS_LEN 32
+#define MF_CTL_KV_KEY_LEN 64
+#define MF_CTL_KV_VAL_LEN 256
 #define MF_LOG_OVERRIDE_LEVEL  1u
 #define MF_LOG_OVERRIDE_FORMAT 2u
 
@@ -88,6 +92,16 @@ typedef struct {
     uint8_t reload_ack[MF_CTL_MAX_WORKERS];  /* 0 pending, 1 staged, 2 failed */
     uint8_t reload_done[MF_CTL_MAX_WORKERS]; /* 1 commit/abort applied */
     char reload_error[512];
+    /* Cross-worker small value store (module host kv_* APIs). */
+    volatile uint32_t kv_lock;
+    struct {
+        volatile uint32_t used;
+        uint64_t expires_ms;
+        char ns[MF_CTL_KV_NS_LEN];
+        char key[MF_CTL_KV_KEY_LEN];
+        uint32_t len;
+        unsigned char val[MF_CTL_KV_VAL_LEN];
+    } kv[MF_CTL_KV_SLOTS];
     /* Shared cache invalidation generation. */
     volatile uint64_t cache_gen; /* serializes config_path/config_gen publish */
     /* Runtime logging state shared by every worker (logging.c):
@@ -185,6 +199,17 @@ uint64_t mf_ctl_reload_txgen(void);
 void mf_ctl_reload_coordinate(void);
 int mf_ctl_reload_wait(uint64_t txgen, char *err, size_t err_cap,
                        uint32_t timeout_ms);
+
+/* Cross-worker key/value store helpers. Values are bounded to 256 bytes and
+ * persisted in the shared control block across config reloads. Return 0 on
+ * success, -1 not found, -2 invalid argument/too large. */
+int mf_ctl_kv_get(const char *ns, const char *key, void *out, size_t cap,
+                  size_t *len);
+int mf_ctl_kv_set(const char *ns, const char *key, const void *val, size_t len,
+                  uint32_t ttl_ms);
+int mf_ctl_kv_del(const char *ns, const char *key);
+int mf_ctl_kv_incr(const char *ns, const char *key, int64_t delta,
+                   int64_t *value);
 
 /* Creates the admin listener (unix socket at path, 0600) and binds it.
  * Called once in main() before fork; workers inherit the fd. Returns the
