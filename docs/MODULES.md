@@ -46,6 +46,7 @@ libraries are dependencies of individual modules, never core:
 | `wt_echo` | `modules/wt_echo` | none |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
 | `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
+| `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -123,6 +124,18 @@ server {
 * Verification: libraries are copied to content-addressed paths so overwriting
   the original file cannot change a mapped module. Unsigned modules without a
   manifest are rejected unless `allow_unsigned_modules 1`.
+
+## Filter phases and shared KV
+
+`MF_FILTER_PHASE_REQUEST`, `AUTHN`, `AUTHZ`, `UPSTREAM`, `RESPONSE` and `LOG`
+give modules distinct pipeline points. The request, authn and authz phases run
+in priority order and support async pause/resume; `auth_basic`, `oidc` and
+`auth_ldap` register on `AUTHN`. The `UPSTREAM` phase runs after routing and
+before a backend request is constructed (request/path/header mutation or deny).
+Host `kv_get`/`kv_set`/`kv_delete`/`kv_incr` expose a small shared-memory
+namespace/key store (256-byte max value, optional TTL, atomic int64 increment)
+that is consistent across workers and survives config reloads; `test_kv`
+exercises it in multi-worker tests.
 
 ## Module reference
 
@@ -469,7 +482,7 @@ must release everything. See `docs/ABI.md` and the example modules under
 * Non-buffered streaming request/response body filters (current filters
   inspect buffered bodies; async hook pause/resume and non-blocking `extproc`
   are implemented).
-* Separate AUTHN/AUTHZ/UPSTREAM/TLS_HELLO/STREAM phase interfaces and SSE/WS
-  frame filters.
+* TLS_HELLO and STREAM/SSE/WS frame filter phases (AUTHN/AUTHZ/UPSTREAM are
+  implemented).
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
