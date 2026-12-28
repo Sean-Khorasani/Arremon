@@ -1,0 +1,426 @@
+# Minnow Modules
+
+Minnow 0.6+ has a native, hot-pluggable module system. Core stays a small
+single binary; optional capabilities (WAF, ACME, OIDC/JWT, LDAP, PKCS#11
+crypto providers, OpenTelemetry export, forward-auth, regex rewriting,
+dynamic Brotli/Zstd, WebTransport handlers) are modules loaded from
+`module_dir` and enabled by `module <name> { ... }` configuration blocks.
+
+Modules are optional: a core-only build (`make`) has no module dependencies.
+`make modules` builds the first-party modules into `build/modules/`:
+
+```sh
+make                      # core binary (mbedTLS by default)
+make modules              # build + manifest all first-party modules
+make test                 # builds modules, runs core + module probes
+```
+
+## Build artifacts
+
+Each module is a shared library plus a hash manifest:
+
+```
+build/modules/libminnow_mod_<name>.so
+build/modules/libminnow_mod_<name>.so.manifest   # name=<name>, sha256=<hex>
+```
+
+Modules include only the public ABI headers under `include/minnow/`. Optional
+libraries are dependencies of individual modules, never core:
+
+| Module | Source | Optional dependency |
+|---|---|---|
+| `waf` | `modules/waf` | none (built-in rule engine) |
+| `acme` | `modules/acme` | OpenSSL `libssl`/`libcrypto` (compiled with module build) |
+| `auth_basic` | `modules/auth_basic` | none |
+| `oidc` | `modules/auth_oidc` | `libcrypto` (JWT/JWKS verification) |
+| `auth_ldap` | `modules/auth_ldap` | `dlopen("libldap.so.2")` at runtime |
+| `pkcs11` | `modules/pkcs11` | PKCS#11 provider `.so` loaded at runtime (e.g. SoftHSM2) |
+| `otel` | `modules/otel` | none |
+| `extproc` | `modules/extproc` | none |
+| `codec_brotli`, `codec_zstd` | `modules/codec_*` | `dlopen` `libbrotlienc` / `libzstd` |
+| `regex` | `modules/regex` | `libpcre2-8` |
+| `wt_echo` | `modules/wt_echo` | none |
+| `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
+
+## Configuration
+
+Global directives:
+
+```nginx
+module_dir /usr/lib/minnow/modules       # repeatable; search order first
+allow_unsigned_modules 0                 # 1 = allow modules with no manifest
+module_timeout 5000                      # reserved (currently accepted, not enforced)
+
+module waf {
+    mode block
+}
+
+server {
+    listen 0.0.0.0:8080
+    root /srv/www
+
+    # Site-scoped module configuration merges over the global block:
+    module waf {
+        mode detect
+    }
+}
+```
+
+* `module <name> { ... }` may appear at global scope or inside `server { }`.
+  The block body is raw text passed to the module's configuration parser.
+  Global blocks apply to every site; site blocks apply to that site only.
+  Both are passed when a module compiles per-site configuration.
+* Module library lookup: `<module_dir>/libminnow_mod_<name>.so`, then
+  `<module_dir>/<name>.so`, `<module_dir>/lib<name>.so`, then
+  `<module_dir>/<name>/<name>.so`. Default search also includes
+  `$MF_MODULE_DIR` (colon-separated), `build/modules`, `modules` and
+  `/usr/lib/minnow/modules`.
+* Manifests: with `allow_unsigned_modules 0` (default) every module must have
+  a sibling `.manifest` with matching `name=` and `sha256=`. `make modules`
+  generates manifests. (Cryptographic Ed25519 signatures are not implemented
+  yet; the manifest protects against accidental file drift and the config
+  switch makes unsigned/development loading explicit.)
+* `minnow -t <config>` loads and validates module blocks (and runs module
+  threads/background work if configured; use a test config where relevant).
+  `--dump-config` currently dumps core configuration only and omits raw module
+  blocks, so module secrets cannot leak through it.
+
+## Hot reload and lifecycle
+
+* The master process never loads module code. Workers load and initialize
+  modules after `fork()`; `minnow -t` validates in its own process and server
+  startup performs a forked validation child before workers start.
+* `minnow reload [path]` / the admin `reload` command reparses the config in
+  each worker. The worker prepares a new module set (verify manifest, copy the
+  library to `/tmp/minnow-modules-<uid>/<sha256>.so`, `dlopen` with
+  `RTLD_NOW|RTLD_LOCAL`, `init`, `configure`, per-site `compile`) **before**
+  swapping the config. A module failure aborts that worker's reload and keeps
+  the old configuration/modules active.
+* Requests hold a reference to the module generation that started them; a
+  retired generation is shut down and unloaded when its in-flight requests
+  finish. Modules may spawn threads; `shutdown` must stop/join them.
+* Add/remove/change a `module` block and run `reload` to hot-plug or unplug a
+  module. Workers share the existing SHM config-generation mechanism; there is
+  not yet an all-worker two-phase ack protocol for module loads.
+* Admin `module list` (CLI: `minnow module list`) prints loaded modules,
+  versions, hashes, filters and active site counts. There are no `module
+  load/unload` admin verbs yet; configuration reload is the activation path.
+* Verification: libraries are copied to content-addressed paths so overwriting
+  the original file cannot change a mapped module. Unsigned modules without a
+  manifest are rejected unless `allow_unsigned_modules 1`.
+
+## Module reference
+
+### `waf` — inline L7 WAF and response rewriting
+
+```nginx
+module waf {
+    mode block              # block | detect (alias: detection)
+    preset on               # built-in SQLi/XSS/traversal/scanner signatures
+    max_scan 1048576
+    allow_path /health
+    block_body "union select"            # request patterns (case-insensitive substring)
+    block_regex "^/private/.*"           # POSIX ERE, case-insensitive, on request target/headers/body
+    block_response_body "secret-token"   # block response when body contains pattern
+    replace_response "hello world" "hello WAF"   # literal body rewrite
+    add_request_header X-WAF-Checked yes
+    remove_request_header X-Debug
+    add_response_header X-WAF active
+}
+```
+
+* Request inspection runs before routing on path+query (raw and percent-
+  decoded), selected headers and the request body. Blocking returns `403`.
+  `mode detect` logs `waf ALERT ...` instead of blocking.
+* Response inspection runs on buffered proxy/FastCGI responses: it can block
+  with `403`, rewrite body strings, add/remove headers, and updates
+  `Content-Length` automatically. Modified responses drop `ETag`/`Content-MD5`.
+* **TLS-terminating reverse proxy (MITM) mode:** Minnow terminates browser TLS
+  with `tls_listen`/`tls_cert`/`tls_key` and forwards through `proxy /api
+  https://127.0.0.1:8443`. The WAF module sees decrypted request and upstream
+  response bodies and can rewrite or block them. Upstream certificate
+  verification is controlled by `proxy_tls_verify` / `proxy_tls_ca` (never set
+  `proxy_tls_verify 0` in production; use `proxy_tls_ca` with the real CA).
+  This was verified end-to-end in `test/module_probe.py`
+  (`waf: HTTPS client -> Minnow TLS -> HTTPS upstream rewrite`).
+* Detection mode is useful for tuning rules before blocking.
+* Limitations: streaming/long-lived responses (SSE, WebSocket, responses above
+  the proxy's ~256 KiB buffering threshold) are not body-inspected or
+  rewritten; request bodies are buffered when a request filter is active.
+  ModSecurity/CRS rule compatibility is not bundled — use the rule model above
+  or place a Coraza/ModSecurity sidecar behind `extproc`.
+
+### `acme` — ACME HTTP-01 issuance
+
+```nginx
+module acme {
+    directory https://acme-v02.api.letsencrypt.org/directory
+    domain example.com
+    webroot /var/www/acme          # tokens written here and served at /.well-known/acme-challenge/*
+    cert /etc/minnow/cert.pem
+    key /etc/minnow/key.pem
+    account_key /etc/minnow/account.pem
+    insecure 0                     # 1 only for local test ACME CAs
+    ca_file /path/ca.pem
+    delay_ms 500                   # wait for server reachability before issuing
+    renew_interval_s 0             # 0 = issue once; >0 repeat (for tests/demo)
+}
+```
+
+* A background thread (started after config compile) runs the ACME HTTP-01
+  order and writes `cert`/`key`; the request filter serves the challenge token
+  from `webroot` on `/.well-known/acme-challenge/<token>`.
+* Minnow's certificate mtime watcher reloads TLS material when `cert` changes,
+  and `acme_renew_hook` still works for external renewers (certbot/lego).
+* HTTP-01 only in this module version (no DNS-01 wildcard or TLS-ALPN-01 yet).
+  The legacy core `minnow --acme-issue` client remains available for
+  compatibility and is covered by `test/acme_c_probe.py`.
+
+### `auth_basic` — HTTP Basic authentication
+
+```nginx
+module auth_basic {
+    realm "Restricted Area"
+    allow_path /health
+    header X-Auth-User
+    user alice secret
+    user_sha256 bob <sha256-hex-of-password>
+}
+```
+
+Wrong/missing credentials return `401` with `WWW-Authenticate: Basic
+realm="..."`; valid credentials inject `header` (default `X-Auth-User`).
+
+### `oidc` — OIDC/JWT bearer validation
+
+```nginx
+module oidc {
+    issuer https://sso.example.com/realms/main
+    audience minnow-api
+    jwks_file /etc/minnow/jwks.json   # or jwks_url http://... (fetched at compile)
+    header Authorization              # default; accepts "Bearer <jwt>"
+    cookie session                    # optional fallback cookie name
+    user_claim sub
+    skew 60
+    allow_path /health
+    header_map email X-Auth-Email
+    header_map groups X-Auth-Groups
+    required_claim role admin
+}
+```
+
+* Validates compact JWS signatures against RSA/EC JWKS (`RS256/RS384/RS512`,
+  `ES256/ES384/ES512`) or a PEM public key; enforces `exp`, `nbf`, `iss`,
+  `aud`, and `required_claim` values; maps claims to upstream headers.
+* `allow_path` bypasses auth for a prefix. Cookies and Authorization headers
+  are compared without logging token contents.
+* Scope: this module validates OIDC/JWT tokens; a full browser authorization-
+  code flow (login redirect/callback/session refresh) is not implemented in
+  this version — use `extproc`/forward-auth to an OIDC proxy (Authelia,
+  oauth2-proxy, Keycloak) for browser SSO. Token validation via JWKS works for
+  API bearer tokens today.
+
+### `auth_ldap` — LDAP / Active Directory HTTP Basic auth
+
+```nginx
+module auth_ldap {
+    uri ldap://127.0.0.1:389         # ldaps://... also accepted by libldap
+    base dc=example,dc=test
+    bind_dn cn=admin,dc=example,dc=test
+    bind_password secret
+    search_filter "(uid=%s)"          # %s is escaped per RFC 4515
+    required_group cn=admins,dc=example,dc=com
+    header X-Auth-User
+    header_map mail X-Auth-Email
+    allow_path /health
+    starttls 0
+    timeout_ms 3000
+}
+```
+
+Service bind → search user DN/attributes (`uid`, `mail`, `memberOf`) → user
+bind to verify password → optional required-group check. Uses `dlopen` of
+`libldap.so.2` at runtime (no link dependency on core or module build).
+LDAP calls are blocking in the request hook; use a local, low-latency LDAP
+server and monitor latency. TLS options for `ldaps://` come from the system
+libldap configuration (`/etc/openldap/ldap.conf`).
+
+### `pkcs11` — generic external crypto provider
+
+The PKCS#11 module is **only a crypto interface**: it registers a provider
+named `pkcs11` exposing sign/verify/random through the host crypto API. It is
+not coupled to ACME, OIDC or any other consumer; future consumers call the
+generic crypto provider API.
+
+```nginx
+module pkcs11 {
+    library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
+    token minnow
+    pin 1234                 # or: pin_file /run/secrets/hsm-pin
+}
+```
+
+Key URIs: `pkcs11:object=web-key`, `pkcs11:label=web-key`,
+`pkcs11:id=01` (hex), or a bare label. Supported algorithms: `RS256`,
+`RS384`, `RS512`, `PS256`, `ES256`. RSA/ECDSA/EdDSA tokens work according to
+the mechanisms they expose.
+
+Admin test/ops commands:
+
+```sh
+minnow module list
+minnow crypto sign pkcs11 'pkcs11:object=web-key' RS256 'hello'
+minnow crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature>
+```
+
+Sessions are opened lazily per worker, protected by a mutex, and each
+operation is fail-closed. External private keys in TLS handshakes are not
+wired yet (the crypto-provider API is ready for a TLS key-provider consumer;
+see `docs/MODULARITY_PLAN.md` for the remaining TLS-offload work).
+
+### `extproc` — forward-auth / external authorization client
+
+```nginx
+module extproc {
+    url http://127.0.0.1:4180/auth
+    method GET
+    timeout_ms 2000
+    fail_open 0              # 0 = 502 when auth service is unavailable
+    send_body 0
+    allow_path /health
+    copy_header Authorization X-User
+}
+```
+
+Sends `X-Original-Method`, `X-Original-URI`, `X-Original-Host`, selected client
+headers (`Authorization`, `Cookie`, `Content-Type` and `copy_header` sources)
+to the auth service. `2xx` allows the request; response headers named like the
+`copy_header` fields are copied into the upstream request under the second
+name. Other statuses return the auth service's status/body plus
+`WWW-Authenticate`/`Location`/`Retry-After` headers.
+
+Use for Authelia/Authentik/oauth2-proxy/OPA/custom authz sidecars. **Current
+limitation:** the host HTTP client is blocking, so the request hook waits for
+the sidecar; run it on localhost/UDS with low latency. Async hooks are planned
+in the module ABI roadmap.
+
+### `otel` — OpenTelemetry metrics exporter
+
+```nginx
+module otel {
+    endpoint http://127.0.0.1:4318/v1/metrics   # OTLP/HTTP JSON
+    service_name minnow
+    interval_ms 1000
+    timeout_ms 2000
+}
+```
+
+Counts requests, 4xx/5xx errors, response bytes, latency and exporter
+success/failure via the log hook and posts OTLP/HTTP JSON metrics from a
+background thread with a bounded timeout. Exporter never runs on the event
+loop. Each worker exports its own counters.
+
+### `codec_brotli`, `codec_zstd` — dynamic compression modules
+
+```nginx
+module codec_brotli {
+}
+module codec_zstd {
+}
+```
+
+Register the `br` and `zstd` content codecs with the core static-cache
+compression path. Libraries are loaded with `dlopen` (`libbrotlienc`,
+`libzstd`); if missing the request falls back to gzip/precompressed/identity.
+Precompressed `.br`/`.zst` sidecars and gzip remain core features and work
+without these modules.
+
+### `regex` — PCRE2 URL rewriting and denial
+
+```nginx
+module regex {
+    rewrite "^/old/(.*)$" "/api/new/$1"   # $1-style captures (PCRE2 extended substitute)
+    deny "^/admin(?:/|$)"
+    allow_path /health
+}
+```
+
+Rewrites the decoded request path before routing (query string preserved;
+upstream request line updated through `req_set_path`) and denies matching
+paths with `403`. Regexes are compiled once per site; invalid patterns fail
+configuration compile.
+
+### `wt_echo` — WebTransport handler
+
+```nginx
+module wt_echo {
+}
+```
+
+Registers a WebTransport handler for draft-17 HTTP/3 sessions: echoes
+bidirectional streams and datagrams and supports the `open-uni:` /
+`open-bidi:` server-initiated stream markers. When no WebTransport handler
+module is active, core keeps a small built-in echo fallback for compatibility;
+loading `wt_echo` exercises the public handler ABI (`register_wt`,
+`wt_open_stream`, `wt_send_stream`, `wt_send_datagram`).
+
+## Security and trust model
+
+* Native modules run in-process with worker privileges. Treat them as trusted
+  code: use the manifest hash check and restrict `module_dir` to root-owned
+  paths. `allow_unsigned_modules 1` is for development/testing only.
+* Modules never run in the master process; a module crash kills only the
+  worker serving it (master restarts the worker).
+* Module secrets (PINs, bind passwords, API keys) are currently read from the
+  module block; keep config permissions tight. Do not put secrets in logs;
+  module log calls are explicit messages only.
+* Worker privilege drop (`user`/`group`/`chroot`) applies to module workers.
+  Files a module needs (HSM library, cert/key paths, ACME webroot) must remain
+  accessible after the drop/chroot.
+* Untrusted third-party logic belongs in a sidecar (`extproc`) or the planned
+  WASM tier, not in a native module.
+
+## Testing
+
+```sh
+make modules
+python3 test/module_probe.py ./minnow
+minnow -t path/to/with-modules.conf
+```
+
+`test/module_probe.py` covers 45 checks: ABI/config loading, manifest
+rejection and `allow_unsigned_modules`, header/response hooks, hot reload,
+WAF request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 WAF, Basic,
+OIDC/JWT, LDAP (mock BER server), forward-auth, PKCS#11 with SoftHSM2,
+OpenTelemetry export, Brotli/Zstd modules, regex rewriting/deny, and ACME
+module issuance against Pebble when available. It is integrated into
+`make test`.
+
+## ABI for module developers
+
+Public headers: `include/minnow/abi.h`, `module.h`, and umbrella headers.
+Entry symbol:
+
+```c
+MF_EXPORT const mf_module_desc *mf_module_entry_v1(uint32_t host_abi_major,
+                                                   uint32_t host_abi_minor);
+```
+
+`init(host, &ctx, err)` registers interfaces via `host->register_filter`,
+`register_codec`, `register_crypto`, or `register_wt`; `configure` receives
+each raw `module <name> { ... }` block; filter `compile` receives the global
+and site blocks and returns an opaque per-site config. Hooks are synchronous;
+memory is allocated through host functions; `free_site_cfg` and `shutdown`
+must release everything. See `docs/ABI.md` and the example modules under
+`modules/`.
+
+## Deliberately not done yet
+
+* WASM/component plugin tier (`mod-wasm`) and Proxy-Wasm adapter.
+* Cryptographic module signatures (Ed25519 trust store) and cross-worker
+  two-phase module transaction acks.
+* TLS external-key/PKCS#11 handshake integration and kTLS offload.
+* Async/non-blocking hook API for sidecar clients and non-buffered WAF body
+  streaming.
+* K8s/Gateway API integration, disk cache, session store and additional niche
+  modules from the long-range plan.
