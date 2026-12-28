@@ -38,6 +38,21 @@
 #define MF_LOG_OVERRIDE_FORMAT 2u
 
 typedef enum {
+    MF_RELOAD_IDLE = 0,
+    MF_RELOAD_STAGE = 1,
+    MF_RELOAD_COMMIT = 2,
+    MF_RELOAD_ABORT = 3
+} MfCtlReloadPhase;
+
+typedef struct {
+    char path[MF_PATH_LEN];
+    uint64_t gen;
+    uint64_t txgen;
+    uint32_t phase;
+    int slot;                 /* caller's worker slot, -1 if unknown */
+} MfCtlReloadView;
+
+typedef enum {
     MF_SITE_RUNNING = 0,
     MF_SITE_PAUSED = 1,
     MF_SITE_DRAINING = 2 /* accept new conns; new requests get 503 */
@@ -67,6 +82,12 @@ typedef struct {
     char config_path[MF_PATH_LEN];
     uint64_t config_gen;
     volatile uint32_t config_lock;
+    /* Two-phase all-worker config/module reload transaction. */
+    volatile uint32_t reload_phase; /* MfCtlReloadPhase */
+    volatile uint64_t reload_txgen; /* config_gen this transaction applies */
+    uint8_t reload_ack[MF_CTL_MAX_WORKERS];  /* 0 pending, 1 staged, 2 failed */
+    uint8_t reload_done[MF_CTL_MAX_WORKERS]; /* 1 commit/abort applied */
+    char reload_error[512];
     /* Shared cache invalidation generation. */
     volatile uint64_t cache_gen; /* serializes config_path/config_gen publish */
     /* Runtime logging state shared by every worker (logging.c):
@@ -155,6 +176,15 @@ void mf_ctl_set_config(const char *path);
 /* Atomically snapshots the published reload path and returns its
  * generation counter (0 if runtime control is unavailable). */
 uint64_t mf_ctl_config_snapshot(char *out, size_t cap);
+
+/* Two-phase reload transaction helpers (see runtime.c). */
+int mf_ctl_reload_view(MfCtlReloadView *out);
+void mf_ctl_reload_ack(int slot, int ok, const char *error);
+void mf_ctl_reload_done(int slot);
+uint64_t mf_ctl_reload_txgen(void);
+void mf_ctl_reload_coordinate(void);
+int mf_ctl_reload_wait(uint64_t txgen, char *err, size_t err_cap,
+                       uint32_t timeout_ms);
 
 /* Creates the admin listener (unix socket at path, 0600) and binds it.
  * Called once in main() before fork; workers inherit the fd. Returns the
