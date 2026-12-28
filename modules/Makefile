@@ -11,6 +11,8 @@ MODULES := \
   test_headers:test_headers \
   test_async:test_async \
   test_kv:test_kv \
+  test_stream:test_stream \
+  test_tls_hello:test_tls_hello \
   waf:waf \
   pkcs11:pkcs11 \
   auth_basic:auth_basic \
@@ -28,6 +30,8 @@ MODULES := \
 LIBS_test_headers :=
 LIBS_test_async :=
 LIBS_test_kv :=
+LIBS_test_stream :=
+LIBS_test_tls_hello :=
 LIBS_waf :=
 LIBS_pkcs11 := -ldl
 LIBS_auth_basic :=
