@@ -10,6 +10,7 @@ MOD_CFLAGS = $(CFLAGS) -fPIC -fvisibility=hidden -Wno-deprecated-declarations -D
 MODULES := \
   test_headers:test_headers \
   test_async:test_async \
+  test_kv:test_kv \
   waf:waf \
   pkcs11:pkcs11 \
   auth_basic:auth_basic \
@@ -26,6 +27,7 @@ MODULES := \
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
 LIBS_test_async :=
+LIBS_test_kv :=
 LIBS_waf :=
 LIBS_pkcs11 := -ldl
 LIBS_auth_basic :=
