@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 2` (v1.1 appended async completion APIs; v1.2 appends authn/authz/upstream phase callbacks and shared KV host APIs).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 2` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 adds the TLS_HELLO phase).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -78,18 +78,26 @@ or from an `async_submit` worker; never call it directly on the event loop.
 ## Interfaces
 
 * **Filter** (`mf_filter_ops`): `phases` bitmask (`MF_FILTER_PHASE_REQUEST`,
-  `AUTHN`, `AUTHZ`, `UPSTREAM`, `RESPONSE`, `LOG`), priority, optional
-  `compile(m, site, global_text, site_text, &cfg)` and `free_site_cfg`,
-  callbacks `on_request`, `on_authn`, `on_authz`, `on_upstream`, `on_response`,
-  `on_log`. Request phase runs after core API-gateway auth/transforms and
-  before routing/builtins; `AUTHN` then `AUTHZ` run after the request phase in
-  filter priority order (existing auth modules register on `AUTHN`); `UPSTREAM`
-  runs after routing is resolved and before a proxy/FastCGI/WebSocket backend
+  `AUTHN`, `AUTHZ`, `UPSTREAM`, `STREAM`, `TLS_HELLO`, `RESPONSE`, `LOG`),
+  priority, optional `compile(m, site, global_text, site_text, &cfg)` and
+  `free_site_cfg`, callbacks `on_request`, `on_authn`, `on_authz`,
+  `on_upstream`, `on_stream`, `on_tls_hello`, `on_response`, `on_log`.
+  Request phase runs after core API-gateway auth/transforms and before
+  routing/builtins; `AUTHN` then `AUTHZ` run after the request phase in filter
+  priority order (existing auth modules register on `AUTHN`); `UPSTREAM` runs
+  after routing is resolved and before a proxy/FastCGI/WebSocket backend
   request is built. Request/authn/authz callbacks may pause (`MF_FLOW_PAUSE`)
   for async completion; upstream callbacks are synchronous and may deny or
-  mutate request headers/path before backend dispatch. Response phase runs on
-  buffered proxy/FastCGI responses (HTTP/1 and HTTP/2; HTTP/3 path wired in
-  `server.c`). `on_log` runs at request completion.
+  mutate request headers/path before backend dispatch. `STREAM` receives
+  `mf_stream_chunk` for streaming HTTP response bodies (SSE, gRPC, streamed
+  proxies/FastCGI, HTTP/1+2+3) and decoded WebSocket frames (H1/H3): HTTP body
+  chunks are rewritten in place preserving length; WebSocket frame payloads
+  may change length and are re-encoded with FIN/opcode/masking preserved.
+  `TLS_HELLO` receives `mf_tls_hello` with parsed SNI and offered ALPN list
+  during the handshake, can choose another loaded listener site (both
+  backends) and select an offered ALPN protocol (OpenSSL backend). Response
+  phase runs on buffered proxy/FastCGI responses (HTTP/1 and HTTP/2; HTTP/3
+  path wired in `server.c`). `on_log` runs at request completion.
 * **Codec** (`mf_codec_ops`): `name` (`br`, `zstd`) + `encode(in, len, level,
   &out, &out_len)`; registered codecs are used by the static cache dynamic
   compression path.
