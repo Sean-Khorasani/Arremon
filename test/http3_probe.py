@@ -114,10 +114,10 @@ def find_openssl_prefix():
     return None
 
 
-def start_backend(cmd, logname):
+def start_backend(cmd, logname, env=None):
     lf = open(os.path.join(TMP, logname), 'wb')
     p = subprocess.Popen(cmd, stdout=lf, stderr=lf,
-                         start_new_session=True)
+                         start_new_session=True, env=env)
     p._lf = lf
     p._path = os.path.join(TMP, logname)
     PROCS.append(p)
@@ -166,6 +166,46 @@ while True:
     threading.Thread(target=handle, args=(c,), daemon=True).start()
 """
 
+
+STREAM_BACKEND_SRC = r"""
+import http.server, json, os, sys
+port = int(sys.argv[1]); marker = sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_POST(self):
+        te = self.headers.get('Transfer-Encoding', '')
+        cl = self.headers.get('Content-Length')
+        data = b''; trailers = {}
+        r = self.rfile
+        if 'chunked' in te.lower() or cl is None:
+            while True:
+                line = r.readline()
+                if not line: break
+                sz = int(line.split(b';')[0].strip() or b'0', 16)
+                if sz == 0:
+                    while True:
+                        l = r.readline()
+                        if l in (b'\r\n', b'\n', b''): break
+                        if b':' in l:
+                            k, v = l.decode().split(':', 1)
+                            trailers[k.strip().lower()] = v.strip()
+                    break
+                part = r.read(sz); r.read(2); data += part
+                if b'PART1' in data and not os.path.exists(marker):
+                    open(marker, 'w').write('1')
+        else:
+            n = int(cl); data = r.read(n) if n else b''
+        out = json.dumps({'body': data.decode() if len(data) <= 4096 else '',
+                          'len': len(data), 'sum': sum(data) % 1000003,
+                          'trailers': trailers, 'te': te}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(out)))
+        self.end_headers(); self.wfile.write(out)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(('127.0.0.1', port), H)
+s.serve_forever()
+"""
 
 def main():
     features = subprocess.check_output([WS, '--tls-features'],
@@ -229,23 +269,35 @@ def main():
             '    proxy /node 127.0.0.1:18190\n'
             '    fastcgi /php 127.0.0.1:18191 /index.php\n'
             '    ws /ws 127.0.0.1:18192\n'
+            '    proxy /sink 127.0.0.1:18193\n'
             '    proxy /down 127.0.0.1:18199\n'
             '}\n' % (TCP_PORT, root, CERT, KEY, UDP_PORT))
     p = start_server(conf)
     ws_echo_script = os.path.join(TMP, 'ws_echo.py')
     with open(ws_echo_script, 'w') as f:
         f.write(WS_ECHO_SRC)
+    proxy_marker = os.path.join(TMP, 'h3_proxy_part1')
+    fcgi_marker = os.path.join(TMP, 'h3_fcgi_part1')
+    stream_script = os.path.join(TMP, 'stream_backend.py')
+    with open(stream_script, 'w') as f:
+        f.write(STREAM_BACKEND_SRC)
     b_node = start_backend(['node', os.path.join(HERE, 'node_backend.js'),
                             '18190'], 'node_be.log')
+    fcgi_env = dict(os.environ)
+    fcgi_env['MF_FCGI_STREAM_MARKER'] = fcgi_marker
     b_fcgi = start_backend(['python3', os.path.join(HERE, 'fcgi_responder.py'),
-                            '127.0.0.1:18191'], 'fcgi_be.log')
+                            '127.0.0.1:18191'], 'fcgi_be.log', env=fcgi_env)
     b_ws = start_backend(['python3', ws_echo_script, '18192'], 'ws_be.log')
+    b_stream = start_backend(['python3', stream_script, '18193', proxy_marker],
+                             'stream_be.log')
     try:
-        if not (wait_port(18190) and wait_port(18191) and wait_port(18192)):
+        if not (wait_port(18190) and wait_port(18191) and wait_port(18192) and
+                wait_port(18193)):
             check('backends-started', False,
                   open(b_node._path, errors='replace').read()[:200] +
                   open(b_fcgi._path, errors='replace').read()[:200] +
-                  open(b_ws._path, errors='replace').read()[:200])
+                  open(b_ws._path, errors='replace').read()[:200] +
+                  open(b_stream._path, errors='replace').read()[:200])
         else:
             check('backends-started', True)
         env = dict(os.environ)
@@ -275,12 +327,42 @@ def main():
                 seen += 1
         check('h3-client-suite-ran', seen > 0 and rc == 0,
               'rc=%d out=%s' % (rc, out[-600:]))
+        for mf in (proxy_marker, fcgi_marker):
+            try:
+                os.unlink(mf)
+            except OSError:
+                pass
+        try:
+            up = subprocess.run([client_bin, str(UDP_PORT), 'upload',
+                                 proxy_marker, fcgi_marker],
+                                capture_output=True, text=True, timeout=30,
+                                env=env)
+            uout = (up.stdout or '') + (up.stderr or '')
+            urc = up.returncode
+        except subprocess.TimeoutExpired as ex:
+            uout = ((ex.stdout or b'').decode(errors='replace')
+                    if isinstance(ex.stdout, bytes) else (ex.stdout or ''))
+            uout += ((ex.stderr or b'').decode(errors='replace')
+                     if isinstance(ex.stderr, bytes) else (ex.stderr or ''))
+            urc = -1
+        if os.environ.get('MF_H3_DEBUG'):
+            print(uout, file=sys.stderr)
+        useen = 0
+        for line in uout.splitlines():
+            if line.startswith('H3C-PASS '):
+                check(line[len('H3C-PASS '):].strip(), True)
+                useen += 1
+            elif line.startswith('H3C-FAIL '):
+                check(line[len('H3C-FAIL '):].strip(), False)
+                useen += 1
+        check('h3-upload-suite-ran', useen >= 4 and urc == 0,
+              'rc=%d out=%s' % (urc, uout[-600:]))
         check('server-alive-after-http3', p.poll() is None,
               'server exited %r log=%s' %
               (p.poll(), open(p._path + '.log', errors='replace').read()[:300]))
     finally:
         stop_proc(p)
-        for bp in (b_node, b_fcgi, b_ws):
+        for bp in (b_node, b_fcgi, b_ws, b_stream):
             stop_proc(bp)
 
     # Graceful shutdown: GOAWAY advertises the last accepted request stream
