@@ -3706,6 +3706,21 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
             }
         }
     }
+    if (route && c->mod_req) {
+        int ur;
+        c->mod_hook_running = 1;
+        ur = mf_modules_upstream_hook(c->mod_req);
+        c->mod_hook_running = 0;
+        if (ur < 0) {
+            send_error(c, 500);
+            conn_update(c);
+            return;
+        }
+        if (ur > 0) {
+            conn_update(c);
+            return;
+        }
+    }
     /* 103 Early Hints: stage an interim response in c->early (never c->out).
      * handle_write() / client_write_cb() flush it before the final response,
      * so normal dispatch continues and the final status/bytes stay intact. */
@@ -10047,7 +10062,12 @@ hdr_fields:
                 gateway_filter_response(&fc);
             } else if (route->type == ROUTE_PROXY ||
                        route->type == ROUTE_FASTCGI) {
-                QuicH3Req *qr = calloc(1, sizeof(*qr));
+                QuicH3Req *qr;
+                int uph = fc.mod_req ? mf_modules_upstream_hook(fc.mod_req) : 0;
+                if (uph != 0) {
+                    if (uph < 0) send_error(&fc, 500);
+                } else {
+                qr = calloc(1, sizeof(*qr));
                 size_t h3_rhl = 0, h3_mlen = 0;
                 const char *raw_headers = fc.gw_req_headers_active
                                               ? (fc.gw_req_headers.data ? fc.gw_req_headers.data : "")
@@ -10114,6 +10134,7 @@ hdr_fields:
                             async_rc = 1;
                         }
                     }
+                }
                 }
             } else {
                 /* WebSocket routes require extended CONNECT over HTTP/3. */
