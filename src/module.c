@@ -2077,6 +2077,8 @@ static int site_cfg_flags(const MfModSet *set, unsigned site) {
             if (f->ops.phases & MF_FILTER_PHASE_RESPONSE) caps |= MF_MODCAP_RESPONSE;
             if (f->ops.phases & MF_FILTER_PHASE_LOG) caps |= MF_MODCAP_LOG;
             if (f->ops.phases & MF_FILTER_PHASE_STREAM) caps |= MF_MODCAP_STREAM;
+            if (f->ops.phases & MF_FILTER_PHASE_REQUEST_BODY)
+                caps |= MF_MODCAP_REQUEST_BODY;
         }
     }
     return (int)caps;
@@ -2410,24 +2412,16 @@ static mf_flow run_filter_phases(MfModRequest *req, int *paused) {
     return MF_FLOW_CONTINUE;
 }
 
-int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
+static MfModRequest *request_alloc_from_ctx(const MfModReqCtx *ctx,
+                                            MfModSet *set) {
     MfModRequest *req;
-    MfModSet *set = g_active;
-    if (out) *out = NULL;
-    if (!ctx || !set || set->nmods == 0) return 0;
-    if (ctx->site_index >= MF_MAX_SITES) return 0;
-    if (!(set->site_caps[ctx->site_index] & (MF_MODCAP_REQUEST |
-                                             MF_MODCAP_RESPONSE |
-                                             MF_MODCAP_LOG |
-                                             MF_MODCAP_STREAM)))
-        return 0;
     if (g_req_pool) {
         req = g_req_pool;
         g_req_pool = req->pool_next;
         g_req_pool_count--;
     } else {
         req = calloc(1, sizeof(*req));
-        if (!req) return -1;
+        if (!req) return NULL;
     }
     req->set = set;
     set->refs++;
@@ -2452,7 +2446,7 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
         need = tl + rhl + 1;
         if (!req->str_arena || req->str_arena_cap < need) {
             char *na = realloc(req->str_arena, need);
-            if (!na) { free_request(req); return -1; }
+            if (!na) { free_request(req); return NULL; }
             req->str_arena = na;
             req->str_arena_cap = need;
         }
@@ -2481,8 +2475,25 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
     req->respond_cb = ctx->respond;
     if (collect_active_filters(req)) {
         free_request(req);
-        return -1;
+        return NULL;
     }
+    return req;
+}
+
+int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
+    MfModRequest *req;
+    MfModSet *set = g_active;
+    if (out) *out = NULL;
+    if (!ctx || !set || set->nmods == 0) return 0;
+    if (ctx->site_index >= MF_MAX_SITES) return 0;
+    if (!(set->site_caps[ctx->site_index] & (MF_MODCAP_REQUEST |
+                                             MF_MODCAP_RESPONSE |
+                                             MF_MODCAP_LOG |
+                                             MF_MODCAP_STREAM |
+                                             MF_MODCAP_REQUEST_BODY)))
+        return 0;
+    req = request_alloc_from_ctx(ctx, set);
+    if (!req) return -1;
     {
         int paused = 0;
         mf_flow fl = run_filter_phases(req, &paused);
@@ -2507,6 +2518,84 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
     if (out) *out = req;
     else if (req->denied) free_request(req);
     return req->denied ? 1 : 0;
+}
+
+int mf_modules_stream_ws_open(const MfModReqCtx *ctx, MfModRequest **out) {
+    MfModSet *set = g_active;
+    MfModRequest *req;
+    size_t i;
+    int has_stream = 0;
+    if (!out) return -1;
+    *out = NULL;
+    if (!ctx || !set || set->nmods == 0) return 0;
+    if (ctx->site_index >= MF_MAX_SITES) return 0;
+    if (!(set->site_caps[ctx->site_index] & MF_MODCAP_STREAM)) return 0;
+    req = request_alloc_from_ctx(ctx, set);
+    if (!req) return -1;
+    for (i = 0; i < req->nfilters; i++)
+        if ((req->filters[i]->ops.phases & MF_FILTER_PHASE_STREAM) &&
+            req->filters[i]->ops.on_stream)
+            has_stream = 1;
+    if (!has_stream) {
+        free_request(req);
+        return 0;
+    }
+    *out = req;
+    return 0;
+}
+
+int mf_modules_request_body_open(const MfModReqCtx *ctx, MfModRequest **out) {
+    MfModSet *set = g_active;
+    MfModRequest *req;
+    size_t i;
+    int has = 0;
+    if (!out) return -1;
+    *out = NULL;
+    if (!ctx || !set || set->nmods == 0) return 0;
+    if (ctx->site_index >= MF_MAX_SITES) return 0;
+    if (!(set->site_caps[ctx->site_index] & MF_MODCAP_REQUEST_BODY)) return 0;
+    req = request_alloc_from_ctx(ctx, set);
+    if (!req) return -1;
+    for (i = 0; i < req->nfilters; i++)
+        if ((req->filters[i]->ops.phases & MF_FILTER_PHASE_REQUEST_BODY) &&
+            req->filters[i]->ops.on_request_body)
+            has = 1;
+    if (!has) {
+        free_request(req);
+        return 0;
+    }
+    *out = req;
+    return 0;
+}
+
+int mf_modules_request_body_chunk(MfModRequest *req, unsigned char *data,
+                                  size_t len, int fin) {
+    size_t i;
+    if (!req || !data || !len) return 0;
+    for (i = 0; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        mf_stream_chunk chunk;
+        mf_flow fl;
+        if (!(f->ops.phases & MF_FILTER_PHASE_REQUEST_BODY) ||
+            !f->ops.on_request_body)
+            continue;
+        memset(&chunk, 0, sizeof(chunk));
+        chunk.size = sizeof(chunk);
+        chunk.version = 1;
+        chunk.direction = MF_STREAM_DIR_REQUEST;
+        chunk.flags = fin ? MF_STREAM_FLAG_FIN : 0;
+        chunk.data = data;
+        chunk.len = len;
+        chunk.cap = len;
+        g_current_mod = f->mod;
+        fl = f->ops.on_request_body(f->mod->ctx,
+                                    f->site_cfg[req->site_index], req, &chunk);
+        g_current_mod = NULL;
+        if (fl == MF_FLOW_DENY) return 1;
+        if (fl == MF_FLOW_ERROR) return -1;
+        if (chunk.data != data || chunk.len != len) return -1;
+    }
+    return 0;
 }
 
 static int run_stream_filters(MfModRequest *req, mf_stream_chunk *chunk) {
