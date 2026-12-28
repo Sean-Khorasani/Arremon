@@ -723,7 +723,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 | `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
 | `sh test/asan_probe.sh` | ASan/UBSan build and live request probe |
 | `python3 test/session_features_probe.py ./minnow` | New directives: WAF deny rules, `error_page`, `max_requests_per_conn`, route rate limits/mirror, `admin_token`, log rotation, `shutdown_grace`, config hardening, framing validation, HTTP/2 push |
-| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd modules, regex and ACME module issuance |
+| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules: manifest/signature checks, header/body hooks, two-phase multi-worker hot reload, async pause/resume/timeout, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM (EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd modules, regex, sandboxed WASM filter host and ACME module issuance |
 | `sh test/run_qa.sh ./minnow` | Full QA catalog: fuzzers, property tests, h2spec, perf/stability/benchmark gates, Valgrind, ASan, ACME simulation, static analysis and dependency scan |
 | `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
 | `make check` | Build, `make test`, static analysis and ASan/UBSan |
@@ -782,6 +782,16 @@ Additional Minnow measurements:
 `wrk` and `ab` are closed-loop load generators; tail numbers are observed
 percentiles, not coordinated-omission-corrected latency. Results vary with
 host load, kernel and client tooling.
+
+## Optional WASM filter host
+
+`modules/wasm` provides an optional capability-limited WebAssembly 1.0
+MVP-subset filter host with no external runtime dependency (`make module-wasm`
+or `make modules`). Filters execute in a bounded interpreter with per-call
+fuel, memory caps and an explicit `allow` capability list; no filesystem,
+network or environment access exists. See `docs/MODULES.md` and
+`docs/adr/0006-wasm-host.md` (wasmtime/WASI component hosting and Proxy-Wasm
+compatibility remain deferred).
 
 ## Releases and Example Bundles
 
