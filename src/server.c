@@ -4172,6 +4172,9 @@ struct H2Stream {
     int urgency;             /* RFC 9218 urgency 0..7 (default 3) */
     int incremental;         /* RFC 9218 incremental flag */
     WsTunnel *ws;            /* active Extended CONNECT tunnel */
+    MfModRequest *mod_req;   /* STREAM-phase context for H2 WS frames */
+    MfModRequest *body_mod_req; /* REQUEST_BODY phase handle for H2 DATA */
+    int body_filter_checked; /* attempted to open body_mod_req */
     MfClient ws_io;          /* sink/source callbacks handed to WsTunnel */
     int ws_ep_done;
     int ws_head_sent;        /* :status 200 HEADERS sent to client */
@@ -4271,6 +4274,14 @@ static void h2_free_rc(Conn *rc) {
 
 static void h2_stream_free_fields(H2Stream *st) {
     if (!st) return;
+    if (st->mod_req) {
+        mf_modules_request_end(st->mod_req);
+        st->mod_req = NULL;
+    }
+    if (st->body_mod_req) {
+        mf_modules_request_end(st->body_mod_req);
+        st->body_mod_req = NULL;
+    }
     if (st->rc) {
         if (st->rc->mod_req) {
             mf_modules_request_end(st->rc->mod_req);
@@ -5192,6 +5203,115 @@ static const Site *h2_stream_site(Conn *pc, H2Stream *st) {
     return pick_site(&listeners[pc->listener], (Slice){host, n}, pc->site);
 }
 
+static int h2_ws_frame_filter(void *ctx, int direction, int opcode, int fin,
+                              Buffer *payload) {
+    H2Stream *st = (H2Stream *)ctx;
+    if (!st || !st->mod_req) return 0;
+    return mf_modules_stream_ws(st->mod_req, direction, opcode, fin, payload);
+}
+
+/* Build a module request context from HTTP/2 stream headers and open either a
+ * STREAM-only WS context or a REQUEST_BODY context. Returns 0 on success
+ * (including no matching filters -> *out NULL), -1 on error. */
+static int h2_mod_req_open(Conn *pc, H2Stream *st, const Site *site,
+                           int stream_only, MfModRequest **out) {
+    Buffer raw = {0};
+    char method_buf[32], target_buf[MF_PATH_LEN + 1024], host_buf[512];
+    char path_buf[MF_PATH_LEN], query_buf[1024];
+    const char *mp = "GET", *auth = "";
+    size_t ml = 3, al = 0, i;
+    Slice query = {NULL, 0};
+    Slice target_slice;
+    MfModReqCtx ctx;
+    int r;
+    if (out) *out = NULL;
+    if (!pc || !st || !site) return -1;
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < st->hdr_count; i++) {
+        HHeader *h = &st->hdrs[i];
+        if (!h->name) continue;
+        if (h->name_len == 7 && !memcmp(h->name, ":method", 7)) {
+            mp = h->value ? h->value : "";
+            ml = h->value_len;
+        } else if (h->name_len == 10 && !memcmp(h->name, ":authority", 10)) {
+            auth = h->value ? h->value : "";
+            al = h->value_len;
+        } else if (h->name_len == 4 && !memcmp(h->name, "host", 4) && !al) {
+            auth = h->value ? h->value : "";
+            al = h->value_len;
+        }
+    }
+    if (ml >= sizeof(method_buf)) ml = sizeof(method_buf) - 1;
+    memcpy(method_buf, mp, ml);
+    method_buf[ml] = 0;
+    if (al >= sizeof(host_buf)) al = sizeof(host_buf) - 1;
+    memcpy(host_buf, auth, al);
+    host_buf[al] = 0;
+    target_buf[0] = 0;
+    for (i = 0; i < st->hdr_count; i++) {
+        HHeader *h = &st->hdrs[i];
+        if (h->name && h->name_len == 5 &&
+            !memcmp(h->name, ":path", 5) && h->value && h->value_len) {
+            size_t n = h->value_len < sizeof(target_buf) - 1
+                           ? h->value_len : sizeof(target_buf) - 1;
+            memcpy(target_buf, h->value, n);
+            target_buf[n] = 0;
+            break;
+        }
+    }
+    if (!target_buf[0]) snprintf(target_buf, sizeof(target_buf), "/");
+    target_slice = (Slice){target_buf, strlen(target_buf)};
+    http_decode_path(target_slice, path_buf, sizeof(path_buf), &query);
+    if (query.n && query.n < sizeof(query_buf)) {
+        size_t n = query.n < sizeof(query_buf) - 1 ? query.n : sizeof(query_buf) - 1;
+        memcpy(query_buf, query.p, n);
+        query_buf[n] = 0;
+    } else {
+        query_buf[0] = 0;
+    }
+    buffer_append(&raw, method_buf, strlen(method_buf));
+    buffer_puts(&raw, " ");
+    buffer_append(&raw, target_buf, strlen(target_buf));
+    buffer_puts(&raw, " HTTP/1.1\r\nhost: ");
+    buffer_append(&raw, host_buf, strlen(host_buf));
+    buffer_puts(&raw, "\r\n");
+    for (i = 0; i < st->hdr_count; i++) {
+        HHeader *h = &st->hdrs[i];
+        Slice nm;
+        if (!h->name || !h->name_len || h->name[0] == ':') continue;
+        nm = (Slice){h->name, h->name_len};
+        if (slice_ieq(nm, "host") || slice_ieq(nm, "content-length") ||
+            slice_ieq(nm, "expect"))
+            continue;
+        buffer_append(&raw, h->name, h->name_len);
+        buffer_puts(&raw, ": ");
+        if (h->value && h->value_len)
+            buffer_append(&raw, h->value, h->value_len);
+        buffer_puts(&raw, "\r\n");
+    }
+    buffer_puts(&raw, "\r\n");
+    ctx.method = method_buf;
+    ctx.target = target_buf;
+    ctx.path = path_buf;
+    ctx.query = query_buf;
+    ctx.host = host_buf;
+    ctx.client_ip = pc->client;
+    ctx.local_addr = pc->local_addr;
+    ctx.protocol = "HTTP/2";
+    ctx.sni = "";
+    ctx.server_name = (site->name_count && site->names[0].name[0])
+                          ? site->names[0].name : "default";
+    ctx.is_tls = pc->tls != NULL;
+    ctx.site_index = (unsigned)(site - cfg.sites);
+    ctx.raw_headers = raw.data ? raw.data : "";
+    ctx.raw_headers_len = raw.len;
+    ctx.keep_alive = 1;
+    r = stream_only ? mf_modules_stream_ws_open(&ctx, out)
+                    : mf_modules_request_body_open(&ctx, out);
+    buffer_free(&raw);
+    return r ? -1 : 0;
+}
+
 static void h2_start_ws_tunnel(Conn *c, H2Stream *st) {
     const char *tp = NULL;
     size_t tn = 0, i;
@@ -5223,6 +5343,17 @@ static void h2_start_ws_tunnel(Conn *c, H2Stream *st) {
     if (!ws) { h2_reject_preactive(c, st, stt ? stt : 502, 0); return; }
     st->ws = ws;
     st->state = H2ST_TUNNEL;
+    if (mf_modules_site_caps((unsigned)(stream_site - cfg.sites)) &
+        MF_MODCAP_STREAM) {
+        if (h2_mod_req_open(c, st, stream_site, 1, &st->mod_req) != 0) {
+            ws_destroy(ws);
+            st->ws = NULL;
+            h2_reject_preactive(c, st, 500, 0);
+            return;
+        }
+        if (st->mod_req)
+            ws_set_frame_filter(ws, h2_ws_frame_filter, st);
+    }
     h2_ws_backend_update(c, st);
 }
 
@@ -5938,7 +6069,63 @@ static void h2_consume_input(Conn *c) {
                     h2_reject_preactive(c, st, 413, 0);
                     break;
                 }
-                if (buffer_append(&st->body, f.data, f.data_len)) {
+                {
+                    const Site *bs = h2_stream_site(c, st);
+                    if (!st->body_filter_checked &&
+                        bs && (mf_modules_site_caps(
+                                   (unsigned)(bs - cfg.sites)) &
+                               MF_MODCAP_REQUEST_BODY)) {
+                        st->body_filter_checked = 1;
+                        if (h2_mod_req_open(c, st, bs, 0,
+                                            &st->body_mod_req) != 0) {
+                            if (flow_n > 0) {
+                                http2_pack_window_update(&s->out, 0, flow_n);
+                                s->fr->recv_connection_window += flow_n;
+                            }
+                            h2_reject_preactive(c, st, 500, 0);
+                            break;
+                        }
+                    }
+                }
+                if (st->body_mod_req) {
+                    unsigned char stack[4096];
+                    unsigned char *buf = f.data_len <= sizeof(stack)
+                                             ? stack : malloc(f.data_len);
+                    int br;
+                    if (!buf) {
+                        if (flow_n > 0) {
+                            http2_pack_window_update(&s->out, 0, flow_n);
+                            s->fr->recv_connection_window += flow_n;
+                        }
+                        h2_reject_preactive(c, st, 0, H2_ERR_INTERNAL_ERROR);
+                        break;
+                    }
+                    memcpy(buf, f.data, f.data_len);
+                    br = mf_modules_request_body_chunk(st->body_mod_req, buf,
+                                                       f.data_len,
+                                                       f.end_stream ? 1 : 0);
+                    if (br != 0) {
+                        if (buf != stack) free(buf);
+                        if (flow_n > 0) {
+                            http2_pack_window_update(&s->out, 0, flow_n);
+                            http2_pack_window_update(&s->out, st->id, flow_n);
+                            s->fr->recv_connection_window += flow_n;
+                            st->recv_window += (int64_t)flow_n;
+                        }
+                        h2_reject_preactive(c, st, br > 0 ? 403 : 500, 0);
+                        break;
+                    }
+                    if (buffer_append(&st->body, buf, f.data_len)) {
+                        if (buf != stack) free(buf);
+                        if (flow_n > 0) {
+                            http2_pack_window_update(&s->out, 0, flow_n);
+                            s->fr->recv_connection_window += flow_n;
+                        }
+                        h2_reject_preactive(c, st, 0, H2_ERR_INTERNAL_ERROR);
+                        break;
+                    }
+                    if (buf != stack) free(buf);
+                } else if (buffer_append(&st->body, f.data, f.data_len)) {
                     if (flow_n > 0) {
                         http2_pack_window_update(&s->out, 0, flow_n);
                         s->fr->recv_connection_window += flow_n;
@@ -8220,10 +8407,17 @@ typedef struct {
     uint64_t max;            /* peer flow-control limit */
 } QuicTxStream;
 
+typedef struct QuicH3Body {
+    struct QuicH3Body *next;
+    uint64_t stream_id;
+    MfModRequest *req;
+} QuicH3Body;
+
 typedef struct {
     QuicHs *hs;
     QuicUdpConn *c;
     int li;
+    QuicH3Body *body_filters;
 } QuicH3Ctx;
 
 static void quic_h3_req_free_all(QuicHs *hs);
@@ -8373,6 +8567,12 @@ static void quic_hs_free(QuicHs *hs) {
     if (hs->qtls) mf_quic_tls_destroy(hs->qtls);
     if (hs->h3_reqs) quic_h3_req_free_all(hs);
     if (hs->h3) h3_conn_destroy(hs->h3);
+    while (hs->h3ctx.body_filters) {
+        QuicH3Body *b = hs->h3ctx.body_filters;
+        hs->h3ctx.body_filters = b->next;
+        if (b->req) mf_modules_request_end(b->req);
+        free(b);
+    }
     for (i = 0; i < 4; i++) buffer_free(&hs->tx[i]);
     buffer_free(&hs->ctrl);
     it = hs->tx_head;
@@ -9018,6 +9218,150 @@ static const Site *quic_h3_pick_site(const QuicListener *ql,
     if (def) return def;
     (void)auth; (void)auth_len;
     return &cfg.sites[ql->first_site];
+}
+
+static QuicH3Body *quic_h3_body_find(QuicH3Ctx *ctx, uint64_t stream_id) {
+    QuicH3Body *b;
+    if (!ctx) return NULL;
+    for (b = ctx->body_filters; b; b = b->next)
+        if (b->stream_id == stream_id) return b;
+    return NULL;
+}
+
+static void quic_h3_body_release_cb(void *arg, uint64_t stream_id) {
+    QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
+    QuicH3Body **pp;
+    if (!ctx) return;
+    pp = &ctx->body_filters;
+    while (*pp) {
+        QuicH3Body *b = *pp;
+        if (b->stream_id == stream_id) {
+            *pp = b->next;
+            if (b->req) mf_modules_request_end(b->req);
+            free(b);
+            return;
+        }
+        pp = &b->next;
+    }
+}
+
+static int quic_h3_body_open(QuicH3Ctx *ctx, const H3Request *req,
+                             QuicH3Body **out) {
+    const QuicListener *ql;
+    const Site *site;
+    char hostbuf[MF_NAME_LEN], method_buf[32], target_buf[MF_PATH_LEN + 1024];
+    char host_buf[512], path_buf[MF_PATH_LEN], query_buf[1024];
+    char client_buf[64];
+    Slice host = {NULL, 0}, query = {NULL, 0};
+    int has_host;
+    Buffer raw = {0};
+    MfModReqCtx mctx;
+    MfModRequest *handle = NULL;
+    QuicH3Body *b;
+    size_t i;
+    if (!ctx || !req || !out) return -1;
+    *out = NULL;
+    ql = &quic_listeners[ctx->li];
+    has_host = quic_h3_host_of(req->authority, req->authority_len, hostbuf,
+                               sizeof(hostbuf), &host);
+    site = quic_h3_pick_site(ql, req->authority, req->authority_len,
+                             hostbuf, has_host ? host.n : 0);
+    if (!site || !(mf_modules_site_caps((unsigned)(site - cfg.sites)) &
+                   MF_MODCAP_REQUEST_BODY))
+        return 0;
+    memset(&mctx, 0, sizeof(mctx));
+    if (req->method_len < sizeof(method_buf)) {
+        memcpy(method_buf, req->method ? req->method : "GET",
+               req->method ? req->method_len : 3);
+        method_buf[req->method ? req->method_len : 3] = 0;
+    } else {
+        memcpy(method_buf, req->method, sizeof(method_buf) - 1);
+        method_buf[sizeof(method_buf) - 1] = 0;
+    }
+    if (req->path_len < sizeof(target_buf)) {
+        memcpy(target_buf, req->path ? req->path : "/",
+               req->path ? req->path_len : 1);
+        target_buf[req->path ? req->path_len : 1] = 0;
+    } else {
+        memcpy(target_buf, req->path, sizeof(target_buf) - 1);
+        target_buf[sizeof(target_buf) - 1] = 0;
+    }
+    http_decode_path((Slice){target_buf, strlen(target_buf)}, path_buf,
+                     sizeof(path_buf), &query);
+    if (query.n && query.n < sizeof(query_buf)) {
+        memcpy(query_buf, query.p, query.n);
+        query_buf[query.n] = 0;
+    } else {
+        query_buf[0] = 0;
+    }
+    snprintf(host_buf, sizeof(host_buf), "%s",
+             has_host ? hostbuf : "localhost");
+    if (ctx->c) addr_to_str(&ctx->c->peer, client_buf, sizeof(client_buf));
+    else snprintf(client_buf, sizeof(client_buf), "%s", "quic");
+    buffer_printf(&raw, "%s %s HTTP/1.1\r\nhost: %s\r\n",
+                  method_buf, target_buf, host_buf);
+    for (i = 0; i < req->header_count; i++) {
+        const HHeader *h = &req->headers[i];
+        Slice nm;
+        if (!h->name || !h->name_len || h->name[0] == ':') continue;
+        nm = (Slice){h->name, h->name_len};
+        if (slice_ieq(nm, "host") || slice_ieq(nm, "content-length") ||
+            slice_ieq(nm, "expect"))
+            continue;
+        buffer_append(&raw, h->name, h->name_len);
+        buffer_puts(&raw, ": ");
+        if (h->value && h->value_len)
+            buffer_append(&raw, h->value, h->value_len);
+        buffer_puts(&raw, "\r\n");
+    }
+    buffer_puts(&raw, "\r\n");
+    mctx.method = method_buf;
+    mctx.target = target_buf;
+    mctx.path = path_buf;
+    mctx.query = query_buf;
+    mctx.host = host_buf;
+    mctx.client_ip = client_buf;
+    mctx.local_addr = "";
+    mctx.protocol = "HTTP/3";
+    mctx.sni = "";
+    mctx.server_name = (site->name_count && site->names[0].name[0])
+                           ? site->names[0].name : "default";
+    mctx.is_tls = 1;
+    mctx.site_index = (unsigned)(site - cfg.sites);
+    mctx.raw_headers = raw.data ? raw.data : "";
+    mctx.raw_headers_len = raw.len;
+    mctx.keep_alive = 0;
+    if (mf_modules_request_body_open(&mctx, &handle) != 0) {
+        buffer_free(&raw);
+        return -1;
+    }
+    buffer_free(&raw);
+    if (!handle) return 0;
+    b = calloc(1, sizeof(*b));
+    if (!b) {
+        mf_modules_request_end(handle);
+        return -1;
+    }
+    b->stream_id = req->stream_id;
+    b->req = handle;
+    b->next = ctx->body_filters;
+    ctx->body_filters = b;
+    *out = b;
+    return 0;
+}
+
+static int quic_h3_req_body_cb(void *arg, const H3Request *req,
+                               unsigned char *data, size_t len, int fin) {
+    QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
+    QuicH3Body *b;
+    if (!ctx || !req) return 0;
+    b = quic_h3_body_find(ctx, req->stream_id);
+    if (!b) {
+        if (quic_h3_body_open(ctx, req, &b) != 0) return -1;
+        if (!b) return 0;
+    }
+    if (!b->req) return 0;
+    return mf_modules_request_body_chunk(b->req, data, len, fin);
 }
 
 static int quic_cc_no_cache(Slice v) {
@@ -10504,6 +10848,8 @@ static QuicHs *quic_hs_create(int li, QuicUdpConn *c, const QuicHeader *h) {
         hcb.send_stream = quic_h3_send_stream;
         hcb.serve = quic_h3_serve_bridge;
         hcb.connect_data = quic_h3_connect_data_cb;
+        hcb.req_body = quic_h3_req_body_cb;
+        hcb.req_body_release = quic_h3_body_release_cb;
         hcb.stream_reset = quic_h3_stream_reset_cb;
         hcb.wt_stream = quic_h3_wt_stream_cb;
         hcb.wt_datagram = quic_h3_wt_datagram_cb;
