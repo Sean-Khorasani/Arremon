@@ -342,7 +342,10 @@ typedef struct {
     int run_user_line, run_group_line, chroot_line, pid_file_line;
     char module_dirs[MF_MAX_MODULE_DIRS][MF_PATH_LEN];
     unsigned module_dir_count;
+    char module_trust_dirs[MF_MAX_MODULE_DIRS][MF_PATH_LEN];
+    unsigned module_trust_dir_count;
     int allow_unsigned_modules;   /* 0 = require manifest/signature when available */
+    int require_signed_modules;   /* 1 = reject unsigned manifests unless allow_unsigned */
     unsigned module_timeout_ms;
     MfModuleBlock mod_blocks[MF_MAX_MODULE_BLOCKS];
     unsigned mod_block_count;
