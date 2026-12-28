@@ -47,6 +47,7 @@ libraries are dependencies of individual modules, never core:
 | `wt_echo` | `modules/wt_echo` | none |
 | `wasm` | `modules/wasm` | none (compact in-process WebAssembly MVP-subset interpreter; no wasmtime) |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
+| `test_crypto` | `modules/test_crypto` | fixture crypto provider with configurable sign latency (libcrypto) |
 | `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
 | `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
 | `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
@@ -348,8 +349,27 @@ handshake signatures (`ECDSA-RAW` and `RSA-RAW`); no PKCS#11-specific code is
 present in core. Requires an OpenSSL build (mbedTLS reports a clear
 configuration error). EC keys (P-256/P-384/P-521 per token/OpenSSL support)
 and RSA keys (TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS) are implemented and verified
-in `test/module_probe.py` with SoftHSM2; async handshake offload and kTLS
-remain pending.
+in `test/module_probe.py` with SoftHSM2.
+
+With the default `tls_handshake_offload auto`, external-key handshakes run on
+the shared per-worker offload pool using OpenSSL memory BIOs
+(`offload_threads`, default 2). A slow HSM/PKCS#11 sign call therefore does not
+block the event loop; `header_timeout` bounds the handshake and late
+completions after disconnect/timeout are discarded. `tls_handshake_offload 0`
+keeps synchronous inline handshakes for testing/fallback, while `1`/`on`
+offloads every TLS handshake. The generic provider callbacks (and `TLS_HELLO`
+filters active during an offloaded handshake) may execute on worker threads,
+so providers must synchronize shared key/session state (the `pkcs11` module
+uses a mutex). External-key QUIC handshakes stay synchronous.
+
+`tls_ktls 1` enables Linux kernel TLS on OpenSSL builds that advertise
+`ktls=1` in `--tls-features`; large static files use `SSL_sendfile` when the
+kernel negotiates kTLS TX. Unsupported OpenSSL builds (for example a build
+configured `no-ktls`), kernels without TLS ULP, and mbedTLS fall back cleanly
+to userspace TLS. kTLS is not negotiated over memory-BIO offloaded external-key
+handshakes. `modules/test_crypto` is a latency-injecting fixture provider used
+by `test/module_probe.py` to verify event-loop responsiveness and timeout
+cleanup without requiring SoftHSM2.
 
 ### `extproc` — forward-auth / external authorization client
 
@@ -560,11 +580,7 @@ must release everything. See `docs/ABI.md` and the example modules under
   guest body/async hooks and Proxy-Wasm adapter for `mod-wasm` (the optional
   `wasm` module currently provides a dependency-free MVP-subset interpreter
   host with capability limits; see ADR 0006).
-* Async handshake offload/kTLS for external TLS keys (EC/RSA external key
-  handshakes work synchronously through the generic provider API).
-* Buffered request-body delivery optimization for H2/H3 proxy uploads (the
-  REQUEST_BODY phase is non-buffered, but core still buffers the request body
-  before dispatching to backend; H1 streaming upload remains separate).
-* Async external-key handshake offload/kTLS (synchronous EC/RSA keys work).
+* HTTP/2 module client (h2c/TLS pooling, streaming, cancellation) and host
+  SHM arena/metrics/trace APIs.
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
