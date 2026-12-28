@@ -701,6 +701,279 @@ def test_pkcs11():
     trsrv.stop()
 
 
+def test_tls_offload_ktls():
+    feats = subprocess.run([WS, '--tls-features'], capture_output=True,
+                           text=True).stdout
+    ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    cert, key = make_self_signed()
+
+    def tls_get(port, path='/', version=None, timeout=4.0, keep=None):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        if version is not None:
+            ctx.minimum_version = version
+            ctx.maximum_version = version
+        if keep is not None:
+            c = http.client.HTTPSConnection('127.0.0.1', port, timeout=timeout, context=ctx)
+            try:
+                c.request('GET', path)
+                r = c.getresponse(); b = r.read()
+                return r.status, b, c
+            except Exception:
+                c.close()
+                raise
+        c = http.client.HTTPSConnection('127.0.0.1', port, timeout=timeout, context=ctx)
+        try:
+            c.request('GET', path)
+            r = c.getresponse()
+            return r.status, r.read()
+        finally:
+            c.close()
+
+    # --- kTLS option: real kernel TLS when OpenSSL advertises it, otherwise
+    # clean userspace-TLS fallback on the same config. ---
+    kd = os.path.join(TMP, 'ktls')
+    os.makedirs(os.path.join(kd, 'root'), exist_ok=True)
+    big = os.urandom(1024 * 1024 + 123)
+    open(os.path.join(kd, 'root', 'big.bin'), 'wb').write(big)
+    open(os.path.join(kd, 'root', 'index.html'), 'wb').write(b'<html>ktls-ok</html>\n')
+    kp = free_port()
+    kconf = '''workers 1
+admin_listen @ADMIN@
+tls_ktls 1
+server {
+    tls_listen 127.0.0.1:%d
+    server_name localhost
+    tls_cert %s
+    tls_key %s
+    root %s
+}\n''' % (kp, cert, key, os.path.join(kd, 'root'))
+    ksrv = Server(kconf, name='ktls')
+    try:
+        if not wait_port(kp):
+            check('ktls: server started', False, ksrv.output()[-300:])
+        else:
+            st, body = tls_get(kp, '/big.bin', timeout=10)
+            sha_ok = hashlib.sha256(body).hexdigest() == hashlib.sha256(big).hexdigest()
+            st2, body2 = tls_get(kp, '/')
+            check('ktls: tls_ktls 1 serves small + large static files with intact bytes',
+                  st == 200 and sha_ok and st2 == 200 and b'ktls-ok' in body2,
+                  (st, len(body), st2, body2[:60], ksrv.output()[-200:]))
+            # keep-alive over the kTLS/direct socket BIO path
+            try:
+                st3, b3, conn = tls_get(kp, '/', keep=True)
+                conn.request('GET', '/')
+                r4 = conn.getresponse(); b4 = r4.read(); conn.close()
+                check('ktls: keep-alive requests work after TLS setup',
+                      st3 == 200 and r4.status == 200 and b'ktls-ok' in b3 and b'ktls-ok' in b4,
+                      (st3, r4.status, b3[:30], b4[:30]))
+            except Exception as e:
+                check('ktls: keep-alive requests work after TLS setup', False, repr(e))
+            check('ktls: --tls-features reports ktls capability',
+                  ('ktls=1' in feats) or ('ktls=0' in feats), feats.strip())
+            if 'ktls=1' in feats and os.path.exists('/proc/net/tls_stat'):
+                def tls_tx():
+                    for line in open('/proc/net/tls_stat'):
+                        if line.startswith('TlsTxSw'):
+                            return int(line.split()[1])
+                    return 0
+                before = tls_tx()
+                st5, _ = tls_get(kp, '/big.bin', timeout=10)
+                after = tls_tx()
+                check('ktls: kernel TLS TX offload active on supported build/kernel',
+                      st5 == 200 and after > before, (before, after, st5))
+            else:
+                check('ktls: unsupported build/kernel falls back cleanly to userspace TLS',
+                      st == 200 and st2 == 200, feats.strip())
+    finally:
+        ksrv.stop()
+
+    # --- External-key handshake offload: a slow generic crypto provider must
+    # not block other connections on the same worker. ---
+    if 'offload=1' not in feats or 'backend=OpenSSL' not in feats:
+        skip('tls offload: external-key handshake offload', 'requires an OpenSSL build')
+        return
+    if not ossl or not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_crypto.so')):
+        skip('tls offload: external-key handshake offload', 'openssl/test_crypto module unavailable')
+        return
+    od = os.path.join(TMP, 'tlsoffload')
+    os.makedirs(od, exist_ok=True)
+    ec_key = os.path.join(od, 'ec.key')
+    ec_crt = os.path.join(od, 'ec.crt')
+    r = subprocess.run([ossl, 'req', '-x509', '-newkey', 'ec',
+                        '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+                        '-keyout', ec_key, '-out', ec_crt, '-days', '2',
+                        '-subj', '/CN=localhost',
+                        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
+                       capture_output=True, text=True)
+    if r.returncode:
+        skip('tls offload: external-key handshake offload', 'openssl EC keygen failed')
+        return
+    plain_p = free_port()
+    tls_p = free_port()
+    oconf = '''workers 1
+admin_listen @ADMIN@
+module_dir %s
+tls_handshake_offload auto
+offload_threads 2
+module test_crypto {
+    key_file %s
+    delay_ms 250
+}
+server {
+    listen 127.0.0.1:%d
+    tls_listen 127.0.0.1:%d
+    server_name localhost
+    tls_cert %s
+    tls_key provider:testcrypto:key1
+    root %s/static
+    header_timeout 5
+}\n''' % (MOD_DIR, ec_key, plain_p, tls_p, ec_crt, ROOT)
+    osrv = Server(oconf, name='tlsoffload')
+    try:
+        if not wait_port(plain_p):
+            check('tls offload: server started', False, osrv.output()[-300:])
+            return
+        slow = {}
+
+        def slow_tls():
+            t0 = time.time()
+            try:
+                st, b = tls_get(tls_p, '/', timeout=5)
+                slow['v'] = (st, b, time.time() - t0)
+            except Exception as e:
+                slow['v'] = ('ERR', repr(e), time.time() - t0)
+
+        th = threading.Thread(target=slow_tls)
+        th.start()
+        time.sleep(0.05)
+        t1 = time.time()
+        stf, hf, bf = request(plain_p, '/')
+        fast_elapsed = time.time() - t1
+        th.join()
+        sv = slow.get('v', (0, b'', 0))
+        check('tls offload: slow HSM sign does not block event loop',
+              stf == 200 and fast_elapsed < 0.12 and sv[0] == 200 and
+              (b'Minnow' in sv[1] or b'<!DOCTYPE html>' in sv[1]) and sv[2] >= 0.20,
+              (stf, round(fast_elapsed, 3), sv[0], round(sv[2], 3), sv[1][:40]))
+        # TLS 1.2 and 1.3 external-key handshakes both complete through the
+        # memory-BIO offload + queue-BIO handoff path.
+        try:
+            s12, b12 = tls_get(tls_p, '/', version=ssl.TLSVersion.TLSv1_2, timeout=5)
+            s13, b13 = tls_get(tls_p, '/', version=ssl.TLSVersion.TLSv1_3, timeout=5)
+            check('tls offload: external-key TLS 1.2 and TLS 1.3 handshakes succeed',
+                  s12 == 200 and s13 == 200 and len(b12) > 100 and len(b13) > 100,
+                  (s12, s13, len(b12), len(b13)))
+        except Exception as e:
+            check('tls offload: external-key TLS 1.2 and TLS 1.3 handshakes succeed',
+                  False, repr(e))
+        # Keep-alive after switching from memory BIOs to the record BIO.
+        try:
+            st3, b3, conn = tls_get(tls_p, '/', keep=True, timeout=5)
+            conn.request('GET', '/')
+            r4 = conn.getresponse(); b4 = r4.read(); conn.close()
+            check('tls offload: keep-alive works after offloaded handshake',
+                  st3 == 200 and r4.status == 200 and len(b3) > 100 and len(b4) > 100,
+                  (st3, r4.status))
+        except Exception as e:
+            check('tls offload: keep-alive works after offloaded handshake', False, repr(e))
+    finally:
+        osrv.stop()
+
+    # --- Handshake timeout: when the provider stalls past header_timeout,
+    # the event loop closes the TLS connection yet keeps serving other traffic
+    # while the offload worker is still blocked; late completion is discarded. ---
+    p2 = free_port()
+    tp2 = free_port()
+    tconf = '''workers 1
+admin_listen @ADMIN@
+module_dir %s
+tls_handshake_offload auto
+offload_threads 2
+module test_crypto {
+    key_file %s
+    delay_ms 1500
+}
+server {
+    listen 127.0.0.1:%d
+    tls_listen 127.0.0.1:%d
+    server_name localhost
+    tls_cert %s
+    tls_key provider:testcrypto:key1
+    root %s/static
+    header_timeout 1
+}\n''' % (MOD_DIR, ec_key, p2, tp2, ec_crt, ROOT)
+    tsrv = Server(tconf, name='tlsoffloadtimeout')
+    try:
+        if not wait_port(p2):
+            check('tls offload: timeout server started', False, tsrv.output()[-300:])
+        else:
+            res = {}
+            def timed_tls():
+                t0 = time.time()
+                try:
+                    st, b = tls_get(tp2, '/', timeout=4)
+                    res['v'] = ('ok', st, time.time() - t0)
+                except Exception as e:
+                    res['v'] = ('err', type(e).__name__, time.time() - t0)
+            th = threading.Thread(target=timed_tls)
+            th.start()
+            time.sleep(0.08)
+            t1 = time.time()
+            stf, hf, bf = request(p2, '/')
+            fast_elapsed = time.time() - t1
+            th.join()
+            rv = res.get('v', ('none', 0, 0))
+            time.sleep(0.05)
+            st_after, h_after, b_after = request(p2, '/')
+            check('tls offload: handshake timeout closes stalled TLS but loop stays responsive',
+                  stf == 200 and fast_elapsed < 0.12 and rv[0] == 'err' and
+                  rv[2] < 2.2 and st_after == 200 and tsrv.p.poll() is None,
+                  (stf, round(fast_elapsed, 3), rv, st_after, tsrv.p.poll()))
+    finally:
+        tsrv.stop()
+        time.sleep(1.1)  # let the stalled fixture job finish/discard cleanup
+
+    # --- Explicit off (inline) mode still works as a fallback, and config
+    # dump preserves the new directives. ---
+    p3 = free_port()
+    tp3 = free_port()
+    fconf = '''workers 1
+admin_listen @ADMIN@
+module_dir %s
+tls_handshake_offload 0
+offload_threads 1
+tls_ktls 0
+module test_crypto {
+    key_file %s
+    delay_ms 40
+}
+server {
+    listen 127.0.0.1:%d
+    tls_listen 127.0.0.1:%d
+    server_name localhost
+    tls_cert %s
+    tls_key provider:testcrypto:key1
+    root %s/static
+}\n''' % (MOD_DIR, ec_key, p3, tp3, ec_crt, ROOT)
+    fsrv = Server(fconf, name='tlsoffloadsync')
+    try:
+        if not wait_port(p3):
+            check('tls offload: inline fallback server started', False, fsrv.output()[-300:])
+        else:
+            st, b = tls_get(tp3, '/', timeout=4)
+            check('tls offload: mode 0 falls back to inline external-key handshake',
+                  st == 200 and len(b) > 100, (st, len(b)))
+    finally:
+        fsrv.stop()
+    dump = subprocess.run([WS, '-T', fsrv.conf], capture_output=True, text=True)
+    check('tls offload: dump-config preserves offload/ktls directives',
+          dump.returncode == 0 and 'tls_handshake_offload 0' in dump.stdout and
+          'offload_threads 1' in dump.stdout and 'tls_ktls 0' in dump.stdout,
+          (dump.returncode, dump.stdout[:200], dump.stderr[:120]))
+
+
 def test_otel():
     out_path = os.path.join(TMP, 'otel.jsonl')
     posts = []
@@ -2173,7 +2446,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
