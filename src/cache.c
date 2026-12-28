@@ -7,7 +7,7 @@
  * when the last reference is released.
  */
 #include "cache.h"
-#include "dyncomp.h"
+#include "module_sys.h"
 #include "deflate.h"
 #include "http.h"
 
@@ -757,12 +757,18 @@ int cache_dyncomp_variant(Cache *cache, CacheEntry *entry, const Site *site,
         }
         src = tmp;
     }
-    if (kind == 0) {
-        /* Map gzip levels 1..9 onto Brotli quality 0..9. */
-        rc = mf_dyncomp_brotli(src, (size_t)entry->stat.size,
-                               (int)level > 9 ? 9 : (int)level, &comp);
-    } else {
-        rc = mf_dyncomp_zstd(src, (size_t)entry->stat.size, (int)level, &comp);
+    {
+        unsigned char *co = NULL;
+        size_t cl = 0;
+        const char *cname = kind == 0 ? "br" : "zstd";
+        int lv = kind == 0 ? ((int)level > 9 ? 9 : (int)level) : (int)level;
+        rc = mf_modules_codec_encode(cname, src, (size_t)entry->stat.size,
+                                     lv, &co, &cl);
+        if (rc == 0 && co) {
+            comp.data = (char *)co;
+            comp.len = cl;
+            comp.cap = cl;
+        }
     }
     free(tmp);
     if (rc != 0) return -1;
