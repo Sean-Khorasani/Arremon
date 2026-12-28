@@ -87,9 +87,11 @@ Set `require_signed_modules 1` to require signatures; sign manifests with
 
 `minnow reload` stages config/modules per worker, then commits or aborts the
 transaction across all workers as a unit; failed module compiles keep the
-previous config active everywhere. `minnow module list` shows loaded modules.
-See `docs/MODULES.md` for the module catalog, configuration directives,
-security model and the public module ABI.
+previous config active everywhere. `minnow module list` shows loaded modules,
+their filters and phases. Module host APIs include async request hooks, a
+cross-worker shared KV store, external crypto providers and codecs. See
+`docs/MODULES.md` for the module catalog, configuration directives, security
+model and the public module ABI.
 
 ## Server block
 
