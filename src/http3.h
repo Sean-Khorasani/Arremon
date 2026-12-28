@@ -165,6 +165,10 @@ typedef struct {
  * other nonzero value produces an internally generated 500 response. */
 #define H3_SERVE_OK        0
 #define H3_SERVE_DEFERRED  1
+/* serve() accepted the request but an async module hook paused dispatch;
+ * the server will later respond via h3_conn_respond*() (or cancel on
+ * timeout/disconnect). H3 keeps request headers/body alive until then. */
+#define H3_SERVE_PAUSED    2
 
 typedef struct {
     void *arg;
