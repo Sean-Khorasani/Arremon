@@ -7,7 +7,9 @@ optional external tools used by the broader QA runner.
 
 | Command | Scope | Needs |
 |---|---|---|
-| `make test` | Full integration suite: HTTP/1.1, TLS, HTTP/2, HTTP/3, QUIC, gateway, logging, caching, ops, probes, ML-KEM/ML-DSA KATs | `python3`, `node`, `openssl` CLI; ports `18080–18262` and `3000`/`9000` free |
+| `make test` | Full integration suite: HTTP/1.1, TLS, HTTP/2, HTTP/3, QUIC, gateway, logging, caching, ops, probes, module system probe, ML-KEM/ML-DSA KATs | `python3`, `node`, `openssl` CLI; ports `18080–18262` and `3000`/`9000` free |
+| `make modules` | Build first-party modules + `.manifest` files into `build/modules/` (run automatically by `make test`) | C compiler, optional libssl/libcrypto, libpcre2-8, libdl |
+| `python3 test/module_probe.py ./minnow` | Module ABI/loader/manifest checks, hot reload, WAF HTTP + TLS MITM, HTTP/2, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM, OTel, Brotli/Zstd codecs, regex, ACME module issuance | `python3`, `cryptography`, `PyJWT`, `h2`; optional `softhsm2-util`, `pkcs11-tool`, Go/Pebble |
 | `make test-codecs` | Standalone codec and data-structure unit tests (HPACK, HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory pools, gateway, resolver, QUIC recovery, QUIC) | C compiler |
 | `make test-pq`, `make test-dsa` | ML-KEM / ML-DSA known-answer tests against the NIST ACVP vector subset | C compiler |
 | `sh test/static_analysis.sh` | Clang Static Analyzer over all C sources (zero-warning gate) | `clang` |
@@ -43,7 +45,8 @@ of curl/Python/OpenSSL checks covering:
 - the probes below, plus the ML-KEM and ML-DSA known-answer tests.
 
 The final line is `passed: N failed: 0`; the suite exits nonzero on any
-failure. The 0.5 tree runs 693 checks on this host.
+failure. The 0.6 tree runs 781 checks on this host (736 core + 45 module
+checks).
 
 ## Codec and property tests
 
@@ -74,6 +77,7 @@ Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
 | Script | Scope |
 |---|---|
 | `test/endpoint_probe.py` | Built-in `health_path` and Prometheus `metrics_path` endpoints (including `minnow_build_info{version="..."}`) |
+| `test/module_probe.py` | Hot-pluggable module system: manifest/unsigned checks, header/response hooks, config hot reload, WAF request/response rewriting and TLS-terminating HTTPS-upstream (MITM) reverse-proxy inspection, HTTP/2 WAF hooks, Basic/OIDC/JWT/LDAP auth, forward-auth sidecar, PKCS#11 SoftHSM sign/verify, OTel collector export, Brotli/Zstd codec modules, regex rewrite/deny, ACME module HTTP-01 issuance |
 | `test/session_features_probe.py` | `deny_ip`/`deny_path`, `error_page`, `strict_host`, `max_requests_per_conn`, `route_rate_limit`, `route_mirror`, `admin_token`, `log_rotate_*`, `shutdown_grace`, config hardening (negative sizes, unset `${ENV}` secrets, oversized unix paths), backend `Content-Length` framing, HTTP/2 push |
 | `test/ops_probe.py` | `user`/`group`, `chroot`, `pid_file`, sd_notify readiness/reload/shutdown, fail-closed validation |
 | `test/ops_pause_probe.py` | Manual smoke test for runtime control pause/drain/resume/quit against a server on port 18091 |
