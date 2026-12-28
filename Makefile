@@ -46,7 +46,7 @@ else
 $(error unknown TLS_BACKEND '$(TLS_BACKEND)' (use mbedtls or openssl))
 endif
 
-CFLAGS  += -Iinclude
+override CFLAGS += -Iinclude
 SRCS    := $(wildcard src/*.c) $(wildcard src/crypto/*.c) $(TLS_SRC)
 # The SSE2 header scanner is x86_64 assembly; other architectures use the
 # scalar fallback paths in src/simd.c.
