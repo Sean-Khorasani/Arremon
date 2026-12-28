@@ -354,6 +354,7 @@ typedef struct Proxy {
     int upstream_close;/* upstream asked for Connection: close */
     int pool_ok;       /* response ended cleanly; fd may be returned to pool */
     Buffer trailers;   /* HTTP/1-style upstream response trailers */
+    int upload_chunked;/* decoded H2/H3 upload needs chunked framing upstream */
     /* Upstream TLS (https:// proxy routes). */
     int tls;
     int tls_ready;
@@ -892,10 +893,14 @@ static const Buffer *proxy_resp_trailers(const Backend *b);
 static ssize_t proxy_upload_feed(Backend *b, const char *data, size_t len);
 static int proxy_upload_finish(Backend *b);
 
+static ssize_t proxy_upload_feed_decoded(Backend *, const char *, size_t);
+static int proxy_upload_finish_decoded(Backend *, const char *, size_t);
+
 static const BackendOps proxy_ops = {
     proxy_want, proxy_event, proxy_response, proxy_status, proxy_fd,
     proxy_free, proxy_streams, proxy_client_blocked, proxy_finished,
-    proxy_resp_trailers, proxy_upload_feed, proxy_upload_finish
+    proxy_resp_trailers, proxy_upload_feed, proxy_upload_finish,
+    proxy_upload_feed_decoded, proxy_upload_finish_decoded
 };
 
 /* Formats the upstream address for the rewritten Host header. */
@@ -961,6 +966,7 @@ Backend *backend_create_proxy(const Route *route,
     }
     p->tls = route->upstream_tls;
     p->tls_ready = 0;
+    p->upload_chunked = (request->body_incomplete && request->chunked) ? 1 : 0;
     p->tls_verify = cfg.proxy_tls_verify;
     snprintf(p->tls_host, sizeof(p->tls_host), "%s", route->upstream_sni);
     snprintf(p->tls_ca, sizeof(p->tls_ca), "%s", cfg.proxy_tls_ca);
@@ -1190,6 +1196,50 @@ static ssize_t proxy_upload_feed(Backend *b, const char *data, size_t len) {
 static int proxy_upload_finish(Backend *b) {
     (void)b;
     return 0; /* Content-Length framing completes the request implicitly */
+}
+
+/* Decoded request-body streaming (HTTP/2/HTTP/3). Unlike the HTTP/1 upload
+ * path, which forwards the client's raw chunk framing, these octets are
+ * de-framed body bytes; add upstream chunked framing when the request has no
+ * Content-Length. */
+static ssize_t proxy_upload_feed_decoded(Backend *b, const char *data,
+                                         size_t len) {
+    Proxy *p = (Proxy *)b;
+    size_t accepted = 0;
+    if (!p || p->done) return -1;
+    if (!p->upload_chunked) return proxy_upload_feed(b, data, len);
+    while (accepted < len) {
+        size_t room, n;
+        char hdr[24];
+        int hn;
+        if (p->send.len >= PROXY_UPLOAD_HIGH_WATER) break;
+        room = PROXY_UPLOAD_HIGH_WATER - p->send.len;
+        if (room <= 64) break;
+        n = len - accepted;
+        if (n > room - 32) n = room - 32;
+        if (n > 16384) n = 16384;
+        if (!n) break;
+        hn = snprintf(hdr, sizeof(hdr), "%zx\r\n", n);
+        if (hn <= 0 || (size_t)hn >= sizeof(hdr)) return -1;
+        if (buffer_append(&p->send, hdr, (size_t)hn) ||
+            buffer_append(&p->send, data + accepted, n) ||
+            buffer_puts(&p->send, "\r\n"))
+            return -1;
+        accepted += n;
+    }
+    return (ssize_t)accepted;
+}
+
+static int proxy_upload_finish_decoded(Backend *b, const char *trailers,
+                                       size_t trailers_len) {
+    Proxy *p = (Proxy *)b;
+    if (!p) return -1;
+    if (!p->upload_chunked) return 0; /* Content-Length already satisfied */
+    if (buffer_puts(&p->send, "0\r\n")) return -1;
+    if (trailers_len && buffer_append(&p->send, trailers, trailers_len))
+        return -1;
+    if (buffer_puts(&p->send, "\r\n")) return -1;
+    return 0;
 }
 
 static int proxy_want(const Backend *b) {
