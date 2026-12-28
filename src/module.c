@@ -2076,6 +2076,7 @@ static int site_cfg_flags(const MfModSet *set, unsigned site) {
                 caps |= MF_MODCAP_REQUEST;
             if (f->ops.phases & MF_FILTER_PHASE_RESPONSE) caps |= MF_MODCAP_RESPONSE;
             if (f->ops.phases & MF_FILTER_PHASE_LOG) caps |= MF_MODCAP_LOG;
+            if (f->ops.phases & MF_FILTER_PHASE_STREAM) caps |= MF_MODCAP_STREAM;
         }
     }
     return (int)caps;
@@ -2417,7 +2418,8 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
     if (ctx->site_index >= MF_MAX_SITES) return 0;
     if (!(set->site_caps[ctx->site_index] & (MF_MODCAP_REQUEST |
                                              MF_MODCAP_RESPONSE |
-                                             MF_MODCAP_LOG)))
+                                             MF_MODCAP_LOG |
+                                             MF_MODCAP_STREAM)))
         return 0;
     if (g_req_pool) {
         req = g_req_pool;
@@ -2505,6 +2507,124 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
     if (out) *out = req;
     else if (req->denied) free_request(req);
     return req->denied ? 1 : 0;
+}
+
+static int run_stream_filters(MfModRequest *req, mf_stream_chunk *chunk) {
+    size_t i;
+    if (!req || !chunk) return 0;
+    for (i = 0; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        mf_flow fl;
+        if (!(f->ops.phases & MF_FILTER_PHASE_STREAM) || !f->ops.on_stream)
+            continue;
+        g_current_mod = f->mod;
+        fl = f->ops.on_stream(f->mod->ctx,
+                              f->site_cfg[req->site_index], req, chunk);
+        g_current_mod = NULL;
+        if (fl == MF_FLOW_ERROR || fl == MF_FLOW_DENY) return -1;
+    }
+    return 0;
+}
+
+int mf_modules_stream_body(MfModRequest *req, unsigned char *data, size_t len) {
+    mf_stream_chunk chunk;
+    size_t orig = len;
+    if (!req || !data || !len) return 0;
+    memset(&chunk, 0, sizeof(chunk));
+    chunk.size = sizeof(chunk);
+    chunk.version = 1;
+    chunk.direction = MF_STREAM_DIR_RESPONSE;
+    chunk.data = data;
+    chunk.len = len;
+    chunk.cap = len;
+    if (run_stream_filters(req, &chunk)) return -1;
+    if (chunk.data != data || chunk.len != orig) return -1;
+    return 0;
+}
+
+int mf_modules_stream_ws(MfModRequest *req, int direction, int opcode, int fin,
+                         Buffer *payload) {
+    mf_stream_chunk chunk;
+    unsigned char *orig_data;
+    size_t orig_len;
+    if (!req || !payload) return 0;
+    orig_data = (unsigned char *)payload->data;
+    orig_len = payload->len;
+    memset(&chunk, 0, sizeof(chunk));
+    chunk.size = sizeof(chunk);
+    chunk.version = 1;
+    chunk.direction = direction;
+    chunk.opcode = opcode;
+    chunk.fin = fin;
+    chunk.flags = MF_STREAM_FLAG_FRAME | (fin ? MF_STREAM_FLAG_FIN : 0);
+    chunk.data = orig_data;
+    chunk.len = orig_len;
+    chunk.cap = payload->cap > 0 ? payload->cap - 1 : 0;
+    if (chunk.cap < orig_len) chunk.cap = orig_len;
+    if (run_stream_filters(req, &chunk)) return -1;
+    if (chunk.data != orig_data) {
+        if (chunk.len > 8u * 1024u * 1024u) return -1;
+        buffer_clear(payload);
+        if (chunk.len && buffer_append(payload, chunk.data, chunk.len))
+            return -1;
+    } else {
+        if (chunk.len > chunk.cap) return -1;
+        payload->len = chunk.len;
+        if (payload->data) payload->data[chunk.len] = 0;
+    }
+    return 0;
+}
+
+int mf_modules_tls_hello(const char *sni, const char *alpn_offered,
+                         int current_site, uint64_t site_mask,
+                         int *site_out, char *alpn_out, size_t alpn_cap) {
+    MfModSet *set = g_active;
+    unsigned mi;
+    size_t j;
+    int site = current_site;
+    if (alpn_out && alpn_cap) alpn_out[0] = 0;
+    if (!set) {
+        if (site_out) *site_out = site;
+        return 0;
+    }
+    if (site < 0 || site >= MF_MAX_SITES) return -1;
+    for (mi = 0; mi < set->nmods; mi++) {
+        Module *m = &set->mods[mi];
+        for (j = 0; j < m->nfilters; j++) {
+            ModFilter *f = &m->filters[j];
+            mf_tls_hello h;
+            mf_flow fl;
+            if (!(f->ops.phases & MF_FILTER_PHASE_TLS_HELLO) ||
+                !f->ops.on_tls_hello)
+                continue;
+            if (!f->active[site]) continue;
+            memset(&h, 0, sizeof(h));
+            h.size = sizeof(h);
+            h.version = 1;
+            h.sni = sni ? sni : "";
+            h.alpn_offered = alpn_offered ? alpn_offered : "";
+            h.site_index = site;
+            g_current_mod = m;
+            fl = f->ops.on_tls_hello(m->ctx, f->site_cfg[site], &h);
+            g_current_mod = NULL;
+            if (fl == MF_FLOW_ERROR || fl == MF_FLOW_DENY) return -1;
+            if (h.site_index != site) {
+                if (h.site_index < 0 || h.site_index >= MF_MAX_SITES)
+                    return -1;
+                if (site_mask && !(site_mask & (1ULL << h.site_index)))
+                    return -1;
+                site = h.site_index;
+            }
+            if (h.selected_alpn[0] && alpn_out && alpn_cap) {
+                snprintf(alpn_out, alpn_cap, "%.*s",
+                         (int)(sizeof(h.selected_alpn) - 1),
+                         h.selected_alpn);
+                alpn_out[alpn_cap - 1] = 0;
+            }
+        }
+    }
+    if (site_out) *site_out = site;
+    return 0;
 }
 
 const char *mf_modules_request_headers(MfModRequest *req, size_t *len) {
