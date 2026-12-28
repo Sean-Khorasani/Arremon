@@ -8,9 +8,10 @@ Process-wide directives are **global-only**: they are rejected inside
 `server { ... }` with a `path:line` error. These are `workers`,
 `max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
 `log_file`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
-`pid_file`, `acme_renew_hook`, `module_dir`, `allow_unsigned_modules` and
-`module_timeout`. Everything else may be set globally (as a
-default for every site) or inside a `server { }` block.
+`pid_file`, `acme_renew_hook`, `module_dir`, `allow_unsigned_modules`,
+`module_timeout`, `tls_handshake_offload`, `offload_threads` and `tls_ktls`.
+Everything else may be set globally (as a default for every site) or inside a
+`server { }` block.
 
 `include <path|glob>` loads another configuration file (or every match of a
 shell glob) at global or block scope; relative paths resolve against the
@@ -49,6 +50,9 @@ directory.
 | `require_signed_modules 0\|1` | `0` | Reject hash-only unsigned manifests (unless `allow_unsigned_modules 1`) |
 | `allow_unsigned_modules 0\|1` | `0` | Permit modules without a manifest/unsigned manifests (development only); signed manifests are still verified and invalid signatures rejected |
 | `module_timeout ms` | `5000` | Async module hook timeout for `MF_FLOW_PAUSE` requests; expired hooks answer 504 (`100..600000`) |
+| `tls_handshake_offload 0\|1\|auto` | `auto` | External-key TLS handshake offload. `auto` moves handshakes on listeners serving an external-key site to the per-worker offload pool using OpenSSL memory BIOs; `1`/`on` forces offload for every TLS handshake; `0`/`off` keeps synchronous inline handshakes. OpenSSL builds; mbedTLS accepts the option but uses inline TLS |
+| `offload_threads N` | `0` (auto: 2) | Shared per-worker offload pool threads (`0..32`), used by module async hooks and TLS handshake offload. Fixed at worker startup when the pool starts |
+| `tls_ktls 0\|1` | `0` | Enable Linux kernel TLS (kTLS) on OpenSSL builds where supported. Reports `ktls=1` in `--tls-features`; on unsupported builds/kernels or mbedTLS it falls back cleanly to userspace TLS. Large static files use `SSL_sendfile` when kTLS is active. Not available for QUIC or memory-BIO offloaded handshakes |
 
 ## Modules
 
@@ -180,10 +184,18 @@ WebAssembly filters configured with `wasm_path`, `fuel`, `memory_pages`,
 ### TLS and ACME
 
 External private keys: on OpenSSL builds `tls_key` accepts a `pkcs11:` (or
-`provider:<name>:<uri>`) URI resolved through a crypto-provider module such
-as `modules/pkcs11`; the certificate chain remains a PEM file and the private
-key never leaves the token. RSA and EC keys are supported (mbedTLS rejects
-external key URIs with a clear error).
+generic `provider:<name>:<uri>`) URI resolved through a crypto-provider module
+such as `modules/pkcs11`; the certificate chain remains a PEM file and the
+private key never leaves the token. RSA and EC keys are supported (mbedTLS
+rejects external key URIs with a clear error). With the default
+`tls_handshake_offload auto`, handshakes on listeners serving an external-key
+site run on the per-worker offload pool over memory BIOs, so a slow HSM/PKCS#11
+signature does not stall the event loop; `header_timeout` bounds the handshake
+and late completions after disconnect/timeout are discarded. `tls_handshake_offload 0`
+forces synchronous inline provider calls. External-key QUIC handshakes remain
+synchronous, and kTLS is not negotiated over offloaded memory-BIO handshakes
+(they use userspace TLS records). Provider callbacks may run on worker threads
+and must synchronize shared key/session state.
 
 - `tls_cert path`, `tls_key path` — certificate chain and private key
 - `tls_cert_pq path`, `tls_key_pq path` — optional ML-DSA dual-certificate
