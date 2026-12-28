@@ -2391,6 +2391,27 @@ EOF
     fi
 fi
 
+# --- Built-in ACME client (minnow --acme-issue against Pebble) -------------
+echo
+echo "--- Built-in ACME client ---"
+ACMEC_RC=0
+ACMEC_OUT=$(timeout 180 python3 test/acme_c_probe.py 2>$TMP/acmec.err) || ACMEC_RC=$?
+if [ "$ACMEC_RC" -eq 2 ]; then
+    ok "built-in ACME client skipped ($(head -1 $TMP/acmec.err))"
+else
+    while IFS= read -r aline; do
+        case "$aline" in
+            ACME-C-PASS\ *) ok "acme-client: ${aline#ACME-C-PASS }" ;;
+            ACME-C-FAIL\ *) bad "acme-client: ${aline#ACME-C-FAIL }" ;;
+        esac
+    done <<EOF
+$ACMEC_OUT
+EOF
+    if [ "$ACMEC_RC" -ne 0 ]; then
+        bad "acme_c_probe exited rc=$ACMEC_RC ($(head -2 $TMP/acmec.err))"
+    fi
+fi
+
 # --- mTLS client certificates & CRL enforcement -----------------------------
 echo
 echo "--- mTLS client certificates & CRL enforcement ---"
