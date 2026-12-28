@@ -154,6 +154,9 @@ void config_defaults(Config *cfg) {
     cfg->allow_unsigned_modules = 0;
     cfg->require_signed_modules = 0;
     cfg->module_timeout_ms = 5000;
+    cfg->tls_handshake_offload = 2; /* auto: offload external-key handshakes */
+    cfg->tls_ktls = 0;
+    cfg->offload_threads = 0;       /* auto (2 threads when needed) */
     cfg->mod_block_count = 0;
     site_defaults(&cfg->sites[0]);
     cfg->site_count = 1;
@@ -699,6 +702,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
             "module_dir", "module_trust_dir", "allow_unsigned_modules",
             "require_signed_modules", "module_timeout",
+            "tls_handshake_offload", "tls_ktls", "offload_threads",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -777,6 +781,28 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (parse_uint(words[1], 600000, &cfg->module_timeout_ms) ||
             cfg->module_timeout_ms < 100)
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "tls_handshake_offload")) {
+        REQUIRE(2);
+        if (!strcmp(words[1], "0") || !strcmp(words[1], "off"))
+            cfg->tls_handshake_offload = 0;
+        else if (!strcmp(words[1], "1") || !strcmp(words[1], "on"))
+            cfg->tls_handshake_offload = 1;
+        else if (!strcmp(words[1], "auto"))
+            cfg->tls_handshake_offload = 2;
+        else
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "tls_ktls")) {
+        REQUIRE(2);
+        if (!strcmp(words[1], "1") || !strcmp(words[1], "on"))
+            cfg->tls_ktls = 1;
+        else if (!strcmp(words[1], "0") || !strcmp(words[1], "off"))
+            cfg->tls_ktls = 0;
+        else
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "offload_threads")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 32, &cfg->offload_threads))
             BAD_VALUE();
     } else if (!strcmp(words[0], "admin_token")) {
         REQUIRE(2);
