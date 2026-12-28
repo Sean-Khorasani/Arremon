@@ -4,9 +4,10 @@
  * with cloned request metadata, copies selected response headers on 2xx, or
  * returns the service's denial response (401/403/3xx) to the client.
  *
- * NOTE: v1 uses the host's blocking HTTP client inside the request hook.
- * Use it behind a local UDS/low-latency auth service; future core async
- * hooks will remove the event-loop wait.
+ * Async: request metadata is snapshotted in the request hook, the blocking
+ * HTTP client call runs on the host worker thread pool (host->async_submit),
+ * and the response is applied on the event-loop thread before req_resume().
+ * The event loop is never blocked by an auth service.
  */
 #define _GNU_SOURCE
 #include <minnow/module.h>
@@ -96,92 +97,163 @@ static const char *header_in_block(const char *raw, size_t len,
     return NULL;
 }
 
-static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
-    Ctx *ctx = (Ctx *)m;
-    struct mf_site_cfg *c = (struct mf_site_cfg *)cfgp;
-    const char *path, *method, *target, *auth, *cookie, *ct;
-    const char *hdrs[16];
+typedef struct {
+    const mf_host_api *host;
+    mf_request *req;
+    const struct mf_site_cfg *cfg;
+    char method[16];
+    char url[768];
     char hbuf[16][256];
-    int hn = 0, i;
-    size_t al = 0, cl = 0, tl = 0, bl = 0, ctl = 0;
-    const unsigned char *body = NULL;
+    const char *hdrs[16];
+    int hn;
+    unsigned char *body;
+    size_t body_len;
     mf_http_response resp;
     mf_error err;
     mf_status st;
-    int allow = 0;
-    if (!c) return MF_FLOW_CONTINUE;
-    path = ctx->host->req_path(req);
-    for (i = 0; i < c->nallow; i++)
-        if (!strncmp(path, c->allow_path[i], strlen(c->allow_path[i]))) return MF_FLOW_CONTINUE;
-    method = ctx->host->req_method(req);
-    target = ctx->host->req_target(req);
-    { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "X-Original-Method: %s", method); hdrs[k] = hbuf[k]; }
-    { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "X-Original-URI: %s", target); hdrs[k] = hbuf[k]; }
-    { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "X-Original-Host: %s", ctx->host->req_host(req)); hdrs[k] = hbuf[k]; }
-    auth = ctx->host->req_header_get(req, "Authorization", &al);
-    if (auth) { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "Authorization: %.*s", (int)al, auth); hdrs[k] = hbuf[k]; }
-    cookie = ctx->host->req_header_get(req, "Cookie", &cl);
-    if (cookie) { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "Cookie: %.*s", (int)cl, cookie); hdrs[k] = hbuf[k]; }
-    ct = ctx->host->req_header_get(req, "Content-Type", &ctl);
-    if (ct) { int k = hn++; snprintf(hbuf[k], sizeof(hbuf[k]), "Content-Type: %.*s", (int)ctl, ct); hdrs[k] = hbuf[k]; }
-    for (i = 0; i < c->ncopy && hn < 15; i++) {
-        const char *v = ctx->host->req_header_get(req, c->copy[0][i], &tl);
-        if (v) {
-            int k = hn++;
-            snprintf(hbuf[k], sizeof(hbuf[k]), "%s: %.*s", c->copy[0][i], (int)tl, v);
-            hdrs[k] = hbuf[k];
+} ExtJob;
+
+static void ext_work(void *arg) {
+    ExtJob *j = (ExtJob *)arg;
+    memset(&j->resp, 0, sizeof(j->resp));
+    memset(&j->err, 0, sizeof(j->err));
+    j->st = j->host->http_request(j->method, j->url, j->hdrs, (size_t)j->hn,
+                                  j->body, j->body_len,
+                                  (uint32_t)j->cfg->timeout_ms, &j->resp,
+                                  &j->err);
+}
+
+static void ext_done(void *arg) {
+    ExtJob *j = (ExtJob *)arg;
+    const struct mf_site_cfg *c = j->cfg;
+    if (!j->host->req_is_alive(j->req)) {
+        j->host->http_response_free(&j->resp);
+        j->host->req_resume(j->req, MF_FLOW_CONTINUE);
+        free(j->body);
+        free(j);
+        return;
+    }
+    if (j->st != MF_STATUS_OK) {
+        j->host->log(MF_LOGLEVEL_WARN, "extproc: auth service unavailable");
+        j->host->http_response_free(&j->resp);
+        if (c->fail_open) {
+            j->host->req_resume(j->req, MF_FLOW_CONTINUE);
+        } else {
+            j->host->req_respond(j->req, 502, "text/plain; charset=utf-8",
+                                 "Auth service unavailable\n", 25);
+            j->host->req_resume(j->req, MF_FLOW_DENY);
         }
+        free(j->body);
+        free(j);
+        return;
     }
-    if (c->send_body) body = ctx->host->req_body(req, &bl);
-    memset(&resp, 0, sizeof(resp)); memset(&err, 0, sizeof(err));
-    st = ctx->host->http_request(c->method, c->url, hdrs, (size_t)hn,
-                                 body, bl, (uint32_t)c->timeout_ms, &resp, &err);
-    if (st != MF_STATUS_OK) {
-        ctx->host->log(MF_LOGLEVEL_WARN, "extproc: auth service unavailable");
-        ctx->host->http_response_free(&resp);
-        if (c->fail_open) return MF_FLOW_CONTINUE;
-        ctx->host->req_respond(req, 502, "text/plain; charset=utf-8", "Auth service unavailable\n", 25);
-        return MF_FLOW_DENY;
-    }
-    allow = (resp.status >= 200 && resp.status < 300);
-    if (allow) {
+    if (j->resp.status >= 200 && j->resp.status < 300) {
+        int i;
         for (i = 0; i < c->ncopy; i++) {
             size_t vl = 0;
-            const char *v = header_in_block(resp.headers ? resp.headers : "", resp.headers_len,
+            const char *v = header_in_block(j->resp.headers ? j->resp.headers : "",
+                                            j->resp.headers_len,
                                             c->copy[0][i], &vl);
-            if (!v) v = header_in_block(resp.headers ? resp.headers : "", resp.headers_len,
+            if (!v) v = header_in_block(j->resp.headers ? j->resp.headers : "",
+                                        j->resp.headers_len,
                                         c->copy[1][i], &vl);
             if (v) {
                 char val[256];
                 size_t n = vl < sizeof(val) - 1 ? vl : sizeof(val) - 1;
                 memcpy(val, v, n); val[n] = 0;
-                ctx->host->req_header_set(req, c->copy[1][i], val);
+                j->host->req_header_set(j->req, c->copy[1][i], val);
             }
         }
-        ctx->host->http_response_free(&resp);
-        return MF_FLOW_MODIFIED;
-    }
-    {
+        j->host->http_response_free(&j->resp);
+        j->host->req_resume(j->req, MF_FLOW_MODIFIED);
+    } else {
         size_t vl = 0;
-        const char *ctv = header_in_block(resp.headers ? resp.headers : "", resp.headers_len,
+        const char *ctv = header_in_block(j->resp.headers ? j->resp.headers : "",
+                                          j->resp.headers_len,
                                           "Content-Type", &vl);
         char ctvb[128] = "text/plain; charset=utf-8";
         const char *wa, *loc, *retry;
         if (ctv && vl < sizeof(ctvb) - 1) {
             memcpy(ctvb, ctv, vl); ctvb[vl] = 0;
         }
-        wa = header_in_block(resp.headers ? resp.headers : "", resp.headers_len, "WWW-Authenticate", &vl);
-        if (wa) { char v[256]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, wa, n); v[n]=0; ctx->host->req_response_header(req, "WWW-Authenticate", v); }
-        loc = header_in_block(resp.headers ? resp.headers : "", resp.headers_len, "Location", &vl);
-        if (loc) { char v[512]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, loc, n); v[n]=0; ctx->host->req_response_header(req, "Location", v); }
-        retry = header_in_block(resp.headers ? resp.headers : "", resp.headers_len, "Retry-After", &vl);
-        if (retry) { char v[64]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, retry, n); v[n]=0; ctx->host->req_response_header(req, "Retry-After", v); }
-        ctx->host->req_respond(req, resp.status, ctvb,
-                               resp.body ? (const char *)resp.body : "Forbidden\n",
-                               resp.body ? resp.body_len : 10);
+        wa = header_in_block(j->resp.headers ? j->resp.headers : "",
+                             j->resp.headers_len, "WWW-Authenticate", &vl);
+        if (wa) { char v[256]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, wa, n); v[n]=0; j->host->req_response_header(j->req, "WWW-Authenticate", v); }
+        loc = header_in_block(j->resp.headers ? j->resp.headers : "",
+                              j->resp.headers_len, "Location", &vl);
+        if (loc) { char v[512]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, loc, n); v[n]=0; j->host->req_response_header(j->req, "Location", v); }
+        retry = header_in_block(j->resp.headers ? j->resp.headers : "",
+                                j->resp.headers_len, "Retry-After", &vl);
+        if (retry) { char v[64]; size_t n = vl < sizeof(v)-1 ? vl : sizeof(v)-1; memcpy(v, retry, n); v[n]=0; j->host->req_response_header(j->req, "Retry-After", v); }
+        j->host->req_respond(j->req, j->resp.status, ctvb,
+                             j->resp.body ? (const char *)j->resp.body : "Forbidden\n",
+                             j->resp.body ? j->resp.body_len : 10);
+        j->host->http_response_free(&j->resp);
+        j->host->req_resume(j->req, MF_FLOW_DENY);
     }
-    ctx->host->http_response_free(&resp);
-    return MF_FLOW_DENY;
+    free(j->body);
+    free(j);
+}
+
+static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
+    Ctx *ctx = (Ctx *)m;
+    struct mf_site_cfg *c = (struct mf_site_cfg *)cfgp;
+    const char *path, *method, *target, *auth, *cookie, *ct;
+    size_t al = 0, cl = 0, tl = 0, bl = 0, ctl = 0;
+    const unsigned char *body = NULL;
+    ExtJob *j;
+    int i;
+    if (!c) return MF_FLOW_CONTINUE;
+    path = ctx->host->req_path(req);
+    for (i = 0; i < c->nallow; i++)
+        if (!strncmp(path, c->allow_path[i], strlen(c->allow_path[i]))) return MF_FLOW_CONTINUE;
+    j = calloc(1, sizeof(*j));
+    if (!j) return MF_FLOW_ERROR;
+    j->host = ctx->host;
+    j->req = req;
+    j->cfg = c;
+    snprintf(j->method, sizeof(j->method), "%s", c->method);
+    snprintf(j->url, sizeof(j->url), "%s", c->url);
+#define EXT_ADD_HDR(...) do { \
+        if (j->hn < 16) { \
+            snprintf(j->hbuf[j->hn], sizeof(j->hbuf[0]), __VA_ARGS__); \
+            j->hdrs[j->hn] = j->hbuf[j->hn]; \
+            j->hn++; \
+        } \
+    } while (0)
+    method = ctx->host->req_method(req);
+    target = ctx->host->req_target(req);
+    EXT_ADD_HDR("X-Original-Method: %s", method);
+    EXT_ADD_HDR("X-Original-URI: %s", target);
+    EXT_ADD_HDR("X-Original-Host: %s", ctx->host->req_host(req));
+    auth = ctx->host->req_header_get(req, "Authorization", &al);
+    if (auth) EXT_ADD_HDR("Authorization: %.*s", (int)al, auth);
+    cookie = ctx->host->req_header_get(req, "Cookie", &cl);
+    if (cookie) EXT_ADD_HDR("Cookie: %.*s", (int)cl, cookie);
+    ct = ctx->host->req_header_get(req, "Content-Type", &ctl);
+    if (ct) EXT_ADD_HDR("Content-Type: %.*s", (int)ctl, ct);
+    for (i = 0; i < c->ncopy && j->hn < 15; i++) {
+        const char *v = ctx->host->req_header_get(req, c->copy[0][i], &tl);
+        if (v)
+            EXT_ADD_HDR("%s: %.*s", c->copy[0][i], (int)tl, v);
+    }
+#undef EXT_ADD_HDR
+    if (c->send_body) {
+        body = ctx->host->req_body(req, &bl);
+        if (body && bl) {
+            j->body = malloc(bl);
+            if (!j->body) { free(j); return MF_FLOW_ERROR; }
+            memcpy(j->body, body, bl);
+            j->body_len = bl;
+        }
+    }
+    if (ctx->host->async_submit(m, ext_work, ext_done, j) != 0) {
+        ctx->host->log(MF_LOGLEVEL_ERROR, "extproc: async_submit failed");
+        free(j->body);
+        free(j);
+        return MF_FLOW_ERROR;
+    }
+    return MF_FLOW_PAUSE;
 }
 
 static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *err) {
