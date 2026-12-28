@@ -177,6 +177,14 @@ typedef struct {
      * HTTP/3). Called for each DATA frame payload (and fin=1 on FIN). */
     void (*connect_data)(void *arg, uint64_t stream_id,
                          const uint8_t *data, size_t len, int fin);
+    /* Optional non-buffered request-body filter: called for each DATA frame
+     * payload after request headers are decoded. data is a writable copy.
+     * Return 0 continue (in-place edits are kept), 1 deny with 403, -1 error.
+     * req describes request headers/metadata; req->body is NULL. */
+    int (*req_body)(void *arg, const H3Request *req, unsigned char *data,
+                    size_t len, int fin);
+    /* Called once when request state for stream_id is released. */
+    void (*req_body_release)(void *arg, uint64_t stream_id);
     /* Stream cancelled by the peer (QUIC RESET_STREAM or STOP_SENDING).
      * H3 has already released request state and marked the stream finished. */
     void (*stream_reset)(void *arg, uint64_t stream_id, uint64_t error_code);
