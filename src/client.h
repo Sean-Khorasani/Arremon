@@ -19,6 +19,10 @@ typedef struct MfClient {
     void *ctx;
     ssize_t (*write)(void *ctx, const void *data, size_t len);
     ssize_t (*read)(void *ctx, void *buf, size_t cap);
+    /* Optional STREAM phase body filter for streaming responses (SSE,
+     * streamed proxies). data is mutable and length must stay unchanged.
+     * Return 0 to continue or -1 to abort. */
+    int (*stream_body)(void *ctx, unsigned char *data, size_t len);
 } MfClient;
 
 #endif /* MF_CLIENT_H */
