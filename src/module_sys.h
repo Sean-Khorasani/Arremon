@@ -72,6 +72,9 @@ void mf_modules_async_drain(void);
  * module hooks complete. result: 0 = continue, 1 = denied (response queued),
  * -1 = error (server sends 500). */
 void mf_server_module_resume_request(void *conn, int result);
+/* Upstream-phase filters (after routing, before backend creation).
+ * Returns 0 continue, 1 denied (response queued), -1 error. */
+int mf_modules_upstream_hook(MfModRequest *req);
 /* Modified upstream header block, or NULL if unmodified. */
 const char *mf_modules_request_headers(MfModRequest *req, size_t *len);
 const char *mf_modules_request_path(MfModRequest *req);
