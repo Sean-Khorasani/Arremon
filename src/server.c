@@ -3322,7 +3322,8 @@ static int try_stream_upload(Conn *c) {
     if (c->site->request_signing) return 0; /* needs the complete body */
     if (http_decode_path(hr.target, path, sizeof(path), &q) != 0) return 0;
     route = config_route(c->site, path);
-    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI))
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI) ||
+        route->upstream_h2)
         return 0;
     if (hr.expect_continue && !c->sent_100_continue)
         send_interim_100(c);
@@ -13667,7 +13668,9 @@ static void dump_config(FILE *out, const Config *c) {
             config_dump_addr(&rt->address, a, sizeof(a));
             fprintf(out, "    %s %s %s%s", rt->type == ROUTE_PROXY ? "proxy" :
                     (rt->type == ROUTE_FASTCGI ? "fastcgi" : "ws"),
-                    rt->prefix, rt->upstream_tls ? "https://" : "", a);
+                    rt->prefix,
+                    rt->upstream_h2 ? "h2c://" :
+                    (rt->upstream_tls ? "https://" : ""), a);
             if (rt->type == ROUTE_FASTCGI && rt->script[0])
                 fprintf(out, " %s", rt->script);
             fputc('\n', out);
@@ -13677,7 +13680,8 @@ static void dump_config(FILE *out, const Config *c) {
                 pool_address_to(&rt->pool[pk], &pa);
                 config_dump_addr(&pa, pbuf, sizeof(pbuf));
                 fprintf(out, "    proxy %s %s%s\n", rt->prefix,
-                        rt->upstream_tls ? "https://" : "", pbuf);
+                        rt->upstream_h2 ? "h2c://" :
+                        (rt->upstream_tls ? "https://" : ""), pbuf);
             }
             if (rt->rl_enabled)
                 fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,
