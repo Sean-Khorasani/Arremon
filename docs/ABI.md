@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 2` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 5` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -76,6 +76,12 @@ Other module concurrency (OTel export, ACME issuance, module-owned HTTP
 clients) uses module threads started in `init`/`configure` and stopped in
 `shutdown`. The host `http_request` helper may be called from a module thread
 or from an `async_submit` worker; never call it directly on the event loop.
+Crypto-provider callbacks (`crypto_sign`/`crypto_verify`) and `TLS_HELLO`
+filters can run on the shared offload worker pool when external-key TLS
+handshake offload is active (`tls_handshake_offload auto|on`); modules must
+synchronize shared state and avoid event-loop-thread-only APIs in those
+callbacks. The host pins the active module generation for the duration of the
+handshake so hot reload cannot unload a provider mid-call.
 
 ## Interfaces
 
@@ -110,7 +116,10 @@ or from an `async_submit` worker; never call it directly on the event loop.
   compression path.
 * **Crypto provider** (`mf_crypto_provider_ops`): `name`, `sign`, `verify`,
   `random`, optional `public_key`; generic key-URI based. The `pkcs11` module
-  is only a provider; no consumer-specific logic lives in it.
+  is only a provider; no consumer-specific logic lives in it. Provider
+  callbacks may be invoked from the offload pool for TLS external-key
+  handshake offload and from admin/background threads; they must be
+  thread-safe with respect to shared module state.
 * **WebTransport handler** (`mf_wt_ops`): `on_stream(session_id, stream_id,
   is_uni, data, len, fin)`, `on_datagram(session_id, data, len)`; when a
   handler is registered it overrides the core demo fallback.
