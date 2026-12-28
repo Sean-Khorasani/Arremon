@@ -228,6 +228,7 @@ struct Conn {
     int mod_paused;          /* async module hook paused dispatch */
     int mod_resume_err;      /* path decode error captured before pause */
     int mod_resume_bep;      /* builtin endpoint captured before pause */
+    void *h3_req;            /* paused HTTP/3 request context (QuicH3Req) */
     /* Streaming request upload (HTTP/1 proxy/FastCGI) */
     int stream_upload;
     int upload_chunked;
@@ -297,6 +298,7 @@ static int site_rejects_host(const Site *site, Slice host);
 static void handle_tls_progress(Conn *c, int can_read);
 static void h2_sweep_stream(Conn *c);
 static void h2_drive_active(Conn *c);
+static void quic_h3_paused_resume(void *qr, int result);
 static int setup_tls_for(const Config *conf, MfTlsContext **ctx_out,
                           const MfTlsCapability **cap_out, int verbose);
 
@@ -535,13 +537,19 @@ void mf_server_module_resume_request(void *conn, int result) {
     Conn *c = (Conn *)conn;
     if (!c || c->closing || !c->mod_paused) return;
     c->mod_paused = 0;
+    if (c->h3_req) {
+        quic_h3_paused_resume(c->h3_req, result);
+        return;
+    }
     if (result < 0) {
         send_error(c, 500);
-        conn_update(c);
+        if (c->is_h2 && c->h2_stream && c->h2_parent) h2_drive_active(c);
+        else conn_update(c);
         return;
     }
     if (result > 0) {
-        conn_update(c);
+        if (c->is_h2 && c->h2_stream && c->h2_parent) h2_drive_active(c);
+        else conn_update(c);
         return;
     }
     if (!c->site) return;
@@ -8293,6 +8301,11 @@ typedef struct QuicH3Req {
     Buffer upload_pending;
     size_t upload_pending_off;
     Buffer upload_trailers;
+    /* Paused module request (kind == 2) */
+    H3Request paused_req;
+    int paused_path_err;
+    Buffer req_raw;          /* raw HTTP/1.1 header block for resumed routing */
+    Buffer req_trailers;     /* raw trailer lines */
 } QuicH3Req;
 
 static int quic_h3_stream_body(void *ctx, unsigned char *data, size_t len) {
@@ -9712,6 +9725,10 @@ static QuicH3Req *quic_h3_req_find(QuicHs *hs, uint64_t stream_id) {
 
 static void quic_h3_req_destroy(QuicH3Req *r) {
     if (!r) return;
+    if (r->kind == 2 && r->rc.mod_req) {
+        mf_modules_request_end(r->rc.mod_req);
+        r->rc.mod_req = NULL;
+    }
     if (r->mod_req) { mf_modules_request_end(r->mod_req); r->mod_req = NULL; }
     if (r->ep_done && r->fd >= 0) epoll_ctl(ep_fd, EPOLL_CTL_DEL, r->fd, NULL);
     r->ep_done = 0;
@@ -9733,6 +9750,8 @@ static void quic_h3_req_destroy(QuicH3Req *r) {
     buffer_free(&r->inbuf);
     buffer_free(&r->upload_pending);
     buffer_free(&r->upload_trailers);
+    buffer_free(&r->req_raw);
+    buffer_free(&r->req_trailers);
     free(r->req_arena);
     free(r);
 }
@@ -10558,7 +10577,15 @@ static void quic_h3_reqs_tick(QuicHs *hs, uint64_t now) {
     for (r = hs->h3_reqs; r; ) {
         QuicH3Req *next = r->next;
         if (r->deadline && r->deadline <= now && !r->freeing) {
-            if (r->kind == 1) {
+            if (r->kind == 2) {
+                r->rc.mod_paused = 0;
+                if (r->rc.mod_req) {
+                    mf_modules_log_hook(r->rc.mod_req, 504, 0, 0);
+                    mf_modules_request_end(r->rc.mod_req);
+                    r->rc.mod_req = NULL;
+                }
+                quic_h3_req_send_error(r, 504);
+            } else if (r->kind == 1) {
                 r->ws_done = 1;
                 if (r->outbuf_off >= r->outbuf.len)
                     quic_h3_req_finish_stream(r);
@@ -10653,6 +10680,187 @@ static int quic_h3_request_trailer_hint(const H3Request *req) {
         if (h->name_len == 7 && !memcmp(h->name, "trailer", 7))
             return 1;
     }
+    return 0;
+}
+
+static void quic_h3_fc_buffers_free(Conn *c) {
+    if (!c) return;
+    buffer_free(&c->in);
+    buffer_free(&c->out);
+    buffer_free(&c->early);
+    buffer_free(&c->gw_req_headers);
+}
+
+/* Route/dispatch an H3 request after gateway + module request hooks have
+ * completed. Returns 0 for an immediate response queued in fc->out, 1 when an
+ * asynchronous backend QuicH3Req was created (H3_SERVE_DEFERRED), or 2 when a
+ * WebSocket tunnel was created and resp->status is filled. */
+static int quic_h3_dispatch_route(QuicH3Ctx *ctx, const H3Request *req,
+                                  Conn *fc, const Buffer *gwh,
+                                  int path_err, int early, int upload_chunked,
+                                  H3Response *resp) {
+    Route *route;
+    if (path_err) {
+        send_error(fc, path_err);
+        return 0;
+    }
+    if (builtin_endpoint_path(fc->site, fc->path)) {
+        serve_builtin_endpoint(fc, builtin_endpoint_path(fc->site, fc->path));
+        return 0;
+    }
+    if (req->is_connect) {
+        route = config_route(fc->site, fc->path);
+        if (!route || route->type != ROUTE_WS) {
+            send_error(fc, 404);
+            return 0;
+        }
+        {
+            QuicH3Req *qr = calloc(1, sizeof(*qr));
+            int stt = 0;
+            WsTunnel *ws;
+            if (!qr) {
+                send_error(fc, 500);
+                return 0;
+            }
+            qr->hs = ctx->hs;
+            qr->li = ctx->li;
+            qr->stream_id = req->stream_id;
+            qr->site = fc->site;
+            qr->kind = 1;
+            qr->fd = -1;
+            qr->deadline = now_ms() +
+                (uint64_t)(fc->site->backend_timeout
+                               ? fc->site->backend_timeout : 60u) * 1000u;
+            qr->io.ctx = qr;
+            qr->io.write = quic_h3_sink_write;
+            qr->io.read = quic_h3_sink_read;
+            qr->io.stream_body = quic_h3_stream_body;
+            ws = ws_create_h2(route, (Slice){req->path, req->path_len},
+                              fc->client, &qr->io, &stt);
+            if (!ws) {
+                qr->freeing = 1;
+                qr->hs = NULL;
+                quic_h3_req_destroy(qr);
+                send_error(fc, stt ? stt : 502);
+                return 0;
+            }
+            qr->ws = ws;
+            qr->mod_req = fc->mod_req;
+            fc->mod_req = NULL;
+            if (qr->mod_req &&
+                (mf_modules_site_caps((unsigned)(fc->site - cfg.sites)) &
+                 MF_MODCAP_STREAM))
+                ws_set_frame_filter(ws, quic_h3_ws_frame, qr);
+            qr->fd = ws_fd(ws);
+            qr->next = ctx->hs->h3_reqs;
+            ctx->hs->h3_reqs = qr;
+            quic_h3_req_ep_update(qr);
+            if (qr->fd < 0 || !qr->ep_done) {
+                quic_h3_req_unlink_free(qr);
+                send_error(fc, 502);
+                return 0;
+            }
+            resp->status = 200;
+            resp->body_fd = -1;
+            return 2;
+        }
+    }
+    route = config_route(fc->site, fc->path);
+    if (!route) {
+        serve_static(fc);
+        gateway_filter_response(fc);
+        return 0;
+    }
+    if (route->type == ROUTE_PROXY || route->type == ROUTE_FASTCGI) {
+        QuicH3Req *qr;
+        size_t h3_rhl = 0, h3_mlen = 0;
+        int uph = fc->mod_req ? mf_modules_upstream_hook(fc->mod_req) : 0;
+        if (uph != 0) {
+            if (uph < 0) send_error(fc, 500);
+            return 0;
+        }
+        qr = calloc(1, sizeof(*qr));
+        if (!qr) {
+            send_error(fc, 500);
+            return 0;
+        }
+        {
+            const char *raw_headers = fc->gw_req_headers_active
+                ? (fc->gw_req_headers.data ? fc->gw_req_headers.data : "")
+                : (gwh && gwh->data ? gwh->data : "");
+            const char *mh;
+            HttpRequest req2 = fc->req;
+            Backend *b;
+            h3_rhl = fc->gw_req_headers_active ? fc->gw_req_headers.len
+                                               : (gwh ? gwh->len : 0);
+            mh = mf_modules_request_headers(fc->mod_req, &h3_mlen);
+            if (mh) {
+                raw_headers = mh;
+                h3_rhl = h3_mlen;
+            }
+            if (fc->mod_req) {
+                const char *mt = mf_modules_request_target(fc->mod_req);
+                if (mt) {
+                    req2.target.p = mt;
+                    req2.target.n = strlen(mt);
+                }
+            }
+            if (fc->gw_req_headers_active || fc->mod_req) {
+                req2.header_len = h3_rhl;
+                req2.wire_len = h3_rhl + fc->req.body_len;
+            }
+            qr->hs = ctx->hs;
+            qr->li = ctx->li;
+            qr->stream_id = req->stream_id;
+            qr->site = fc->site;
+            qr->kind = 0;
+            qr->fd = -1;
+            qr->upload_stream = early;
+            qr->upload_chunked = upload_chunked;
+            qr->upload_limit = fc->site->max_body;
+            qr->deadline = now_ms() +
+                (uint64_t)(fc->site->backend_timeout
+                               ? fc->site->backend_timeout : 60u) * 1000u;
+            qr->io.ctx = qr;
+            qr->io.write = quic_h3_sink_write;
+            qr->io.read = quic_h3_sink_read;
+            qr->io.stream_body = quic_h3_stream_body;
+            memset(&qr->rc, 0, sizeof(qr->rc));
+            qr->rc.site = fc->site;
+            qr->rc.cache = &caches[fc->site - cfg.sites];
+            qr->rc.fake = 1;
+            qr->rc.ctl_slot = UINT32_MAX;
+            qr->rc.state = 1;
+            snprintf(qr->rc.client, sizeof(qr->rc.client), "%s", fc->client);
+            b = backend_create(route->type, route, &req2, raw_headers,
+                               fc->client, "", actual_port, fc->path, &qr->io);
+            if (!b) {
+                qr->freeing = 1;
+                qr->hs = NULL;
+                quic_h3_req_destroy(qr);
+                send_error(fc, 502);
+                return 0;
+            }
+            qr->backend = b;
+            qr->rc.backend = b;
+            qr->fd = backend_fd(b);
+            quic_h3_req_freeze(qr, &req2, fc->path, fc->api_key_id,
+                               fc->client, fc->req_id);
+            qr->mod_req = fc->mod_req;
+            fc->mod_req = NULL;
+            qr->next = ctx->hs->h3_reqs;
+            ctx->hs->h3_reqs = qr;
+            quic_h3_req_ep_update(qr);
+            if (qr->fd < 0 || !qr->ep_done) {
+                quic_h3_req_unlink_free(qr);
+                send_error(fc, 502);
+                return 0;
+            }
+            return 1;
+        }
+    }
+    /* WebSocket routes require extended CONNECT over HTTP/3. */
+    send_error(fc, 501);
     return 0;
 }
 
@@ -10751,7 +10959,6 @@ static int quic_h3_serve_bridge(void *arg, const H3Request *req,
     }
     {
         Buffer gwh = {0}, tr = {0};
-        int async_rc = 0; /* 0 = response in fc.out, 1 = deferred, 2 = resp filled */
         buffer_printf(&gwh, "%.*s %.*s HTTP/1.1\r\n",
                       (int)req->method_len, req->method,
                       (int)req->path_len, req->path);
@@ -10852,171 +11059,75 @@ hdr_fields:
         }
         r = http_decode_path(fc.req.target, fc.path, sizeof(fc.path), &query);
         gateway_reset_request(&fc);
-        if (gateway_apply_request(&fc, gwh.data ? gwh.data : "", gwh.len)) {
-            async_rc = 0;
-        } else if (mf_modules_site_caps((unsigned)(site - cfg.sites)) &&
-                   module_request_hook_raw(&fc, gwh.data ? gwh.data : "",
-                                           gwh.len, 1) != 0) {
-            async_rc = 0;
-        } else if (r) {
-            send_error(&fc, r);
-        } else if (builtin_endpoint_path(site, fc.path)) {
-            serve_builtin_endpoint(&fc, builtin_endpoint_path(site, fc.path));
-        } else if (req->is_connect) {
-            /* Extended CONNECT :protocol=websocket (RFC 9220). */
-            Route *route = config_route(site, fc.path);
-            if (!route || route->type != ROUTE_WS) {
-                send_error(&fc, 404);
-            } else {
-                QuicH3Req *qr = calloc(1, sizeof(*qr));
-                int stt = 0;
-                WsTunnel *ws;
-                if (!qr) {
-                    send_error(&fc, 500);
-                } else {
-                    qr->hs = ctx->hs;
-                    qr->li = ctx->li;
-                    qr->stream_id = req->stream_id;
-                    qr->site = site;
-                    qr->kind = 1;
-                    qr->fd = -1;
-                    qr->deadline = now_ms() +
-                        (uint64_t)(site->backend_timeout ? site->backend_timeout
-                                                        : 60u) * 1000u;
-                    qr->io.ctx = qr;
-                    qr->io.write = quic_h3_sink_write;
-                    qr->io.read = quic_h3_sink_read;
-                    qr->io.stream_body = quic_h3_stream_body;
-                    ws = ws_create_h2(route,
-                                      (Slice){ req->path, req->path_len },
-                                      fc.client, &qr->io, &stt);
-                    if (!ws) {
-                        quic_h3_req_unlink_free(qr);
-                        send_error(&fc, stt ? stt : 502);
-                    } else {
-                        qr->ws = ws;
-                        qr->mod_req = fc.mod_req;
-                        fc.mod_req = NULL;
-                        if (qr->mod_req &&
-                            (mf_modules_site_caps((unsigned)(site - cfg.sites)) &
-                             MF_MODCAP_STREAM))
-                            ws_set_frame_filter(ws, quic_h3_ws_frame, qr);
-                        qr->fd = ws_fd(ws);
-                        qr->next = ctx->hs->h3_reqs;
-                        ctx->hs->h3_reqs = qr;
-                        quic_h3_req_ep_update(qr);
-                        if (qr->fd < 0 || !qr->ep_done) {
-                            quic_h3_req_unlink_free(qr);
-                            send_error(&fc, 502);
-                        } else {
-                            resp->status = 200;
-                            resp->body_fd = -1;
-                            async_rc = 2;
-                        }
+        {
+            int disp = 0;
+            if (gateway_apply_request(&fc, gwh.data ? gwh.data : "", gwh.len)) {
+                disp = 0;
+            } else if (mf_modules_site_caps((unsigned)(site - cfg.sites))) {
+                int mr = module_request_hook_raw(&fc, gwh.data ? gwh.data : "",
+                                                 gwh.len, 1);
+                if (mr == 2) {
+                    QuicH3Req *pq = calloc(1, sizeof(*pq));
+                    if (pq) {
+                        int mto = cfg.module_timeout_ms ? cfg.module_timeout_ms
+                                                        : 5000;
+                        pq->hs = ctx->hs;
+                        pq->li = ctx->li;
+                        pq->stream_id = req->stream_id;
+                        pq->site = site;
+                        pq->kind = 2;
+                        pq->fd = -1;
+                        pq->deadline = now_ms() + (uint64_t)mto;
+                        pq->paused_req = *req;
+                        pq->paused_path_err = r;
+                        fc.closing = 0;
+                        pq->rc = fc;
+                        pq->rc.h3_req = pq;
+                        pq->rc.mod_paused = 1;
+                        if (pq->rc.mod_req)
+                            mf_modules_request_set_conn(pq->rc.mod_req,
+                                                        &pq->rc);
+                        pq->req_raw = gwh;
+                        memset(&gwh, 0, sizeof(gwh));
+                        pq->req_trailers = tr;
+                        memset(&tr, 0, sizeof(tr));
+                        pq->next = ctx->hs->h3_reqs;
+                        ctx->hs->h3_reqs = pq;
+                        return H3_SERVE_PAUSED;
                     }
-                }
-            }
-        } else {
-            Route *route = config_route(site, fc.path);
-            if (!route) {
-                serve_static(&fc);
-                gateway_filter_response(&fc);
-            } else if (route->type == ROUTE_PROXY ||
-                       route->type == ROUTE_FASTCGI) {
-                QuicH3Req *qr;
-                int uph = fc.mod_req ? mf_modules_upstream_hook(fc.mod_req) : 0;
-                if (uph != 0) {
-                    if (uph < 0) send_error(&fc, 500);
-                } else {
-                qr = calloc(1, sizeof(*qr));
-                size_t h3_rhl = 0, h3_mlen = 0;
-                const char *raw_headers = fc.gw_req_headers_active
-                                              ? (fc.gw_req_headers.data ? fc.gw_req_headers.data : "")
-                                              : (gwh.data ? gwh.data : "");
-                h3_rhl = fc.gw_req_headers_active ? fc.gw_req_headers.len : gwh.len;
-                {
-                    const char *mh = mf_modules_request_headers(fc.mod_req, &h3_mlen);
-                    if (mh) { raw_headers = mh; h3_rhl = h3_mlen; }
-                }
-                if (!qr) {
-                    send_error(&fc, 500);
-                } else {
-                    Backend *b;
-                    HttpRequest req2 = fc.req;
+                    fc.mod_paused = 0;
                     if (fc.mod_req) {
-                        const char *mt = mf_modules_request_target(fc.mod_req);
-                        if (mt) { req2.target.p = mt; req2.target.n = strlen(mt); }
-                    }
-                    if (fc.gw_req_headers_active || fc.mod_req) {
-                        req2.header_len = h3_rhl;
-                        req2.wire_len = h3_rhl + fc.req.body_len;
-                    }
-                    qr->hs = ctx->hs;
-                    qr->li = ctx->li;
-                    qr->stream_id = req->stream_id;
-                    qr->site = site;
-                    qr->kind = 0;
-                    qr->fd = -1;
-                    qr->upload_stream = early;
-                    qr->upload_chunked = upload_chunked;
-                    qr->upload_limit = site->max_body;
-                    qr->deadline = now_ms() +
-                        (uint64_t)(site->backend_timeout ? site->backend_timeout
-                                                        : 60u) * 1000u;
-                    qr->io.ctx = qr;
-                    qr->io.write = quic_h3_sink_write;
-                    qr->io.read = quic_h3_sink_read;
-                    qr->io.stream_body = quic_h3_stream_body;
-                    memset(&qr->rc, 0, sizeof(qr->rc));
-                    qr->rc.site = site;
-                    qr->rc.cache = &caches[site - cfg.sites];
-                    qr->rc.fake = 1;
-                    qr->rc.ctl_slot = UINT32_MAX;
-                    qr->rc.state = 1;
-                    snprintf(qr->rc.client, sizeof(qr->rc.client), "%s",
-                             fc.client);
-                    b = backend_create(route->type, route, &req2,
-                                       raw_headers, fc.client, "",
-                                       actual_port, fc.path, &qr->io);
-                    if (!b) {
-                        quic_h3_req_unlink_free(qr);
-                        send_error(&fc, 502);
-                    } else {
-                        qr->backend = b;
-                        qr->rc.backend = b;
-                        qr->fd = backend_fd(b);
-                        quic_h3_req_freeze(qr, &req2, fc.path, fc.api_key_id,
-                                           fc.client, fc.req_id);
-                        qr->mod_req = fc.mod_req;
+                        mf_modules_request_end(fc.mod_req);
                         fc.mod_req = NULL;
-                        qr->next = ctx->hs->h3_reqs;
-                        ctx->hs->h3_reqs = qr;
-                        quic_h3_req_ep_update(qr);
-                        if (qr->fd < 0 || !qr->ep_done) {
-                            quic_h3_req_unlink_free(qr);
-                            send_error(&fc, 502);
-                        } else {
-                            async_rc = 1;
-                        }
                     }
-                }
+                    send_error(&fc, 500);
+                    disp = 0;
+                } else if (mr != 0) {
+                    disp = 0;
+                } else {
+                    disp = quic_h3_dispatch_route(ctx, req, &fc, &gwh, r,
+                                                  early, upload_chunked, resp);
                 }
             } else {
-                /* WebSocket routes require extended CONNECT over HTTP/3. */
-                send_error(&fc, 501);
+                disp = quic_h3_dispatch_route(ctx, req, &fc, &gwh, r, early,
+                                              upload_chunked, resp);
             }
-        }
-        buffer_free(&tr);
-        buffer_free(&gwh);
-        if (async_rc == 1) return H3_SERVE_DEFERRED;
-        if (async_rc == 2) {
-            if (fc.mod_req) { mf_modules_request_end(fc.mod_req); fc.mod_req = NULL; }
-            return 0;
-        }
-        if (fc.mod_req) {
-            if (fc.out.len) (void)mf_modules_response_hook(fc.mod_req, &fc.out);
-            mf_modules_request_end(fc.mod_req);
-            fc.mod_req = NULL;
+            buffer_free(&tr);
+            buffer_free(&gwh);
+            if (disp == 1) {
+                quic_h3_fc_buffers_free(&fc);
+                return H3_SERVE_DEFERRED;
+            }
+            if (disp == 2) {
+                quic_h3_fc_buffers_free(&fc);
+                return 0;
+            }
+            if (fc.mod_req) {
+                if (fc.out.len)
+                    (void)mf_modules_response_hook(fc.mod_req, &fc.out);
+                mf_modules_request_end(fc.mod_req);
+                fc.mod_req = NULL;
+            }
         }
     }
 
@@ -11114,6 +11225,8 @@ hdr_fields:
         memcpy(body, raw + hdrlen, body_len);
     }
     if (fc.entry) { cache_release(fc.cache, fc.entry); fc.entry = NULL; }
+    buffer_free(&fc.in);
+    buffer_free(&fc.early);
     buffer_free(&fc.gw_req_headers);
     buffer_free(&fc.out);
     resp->status = status;
@@ -11129,6 +11242,8 @@ hdr_fields:
 fail:
     if (stream_fd >= 0) close(stream_fd);
     if (fc.entry) { cache_release(fc.cache, fc.entry); fc.entry = NULL; }
+    buffer_free(&fc.in);
+    buffer_free(&fc.early);
     buffer_free(&fc.gw_req_headers);
     if (resp->headers) {
         hpack_headers_free(resp->headers, clen);
@@ -11138,6 +11253,130 @@ fail:
     free(body);
     buffer_free(&fc.out);
     return -1;
+}
+
+/* Send an immediate HTTP/1.1-style response accumulated in a paused H3
+ * request's fake Conn (module denial/respond, timeout, error or route output)
+ * over HTTP/3 and release the paused context/module handle. */
+static void quic_h3_paused_send_out(QuicH3Req *r) {
+    QuicHs *hs;
+    Conn *fc;
+    size_t hlen = 0, cnt = 0, blen = 0;
+    int st = 0;
+    HHeader *hdrs = NULL;
+    const char *body;
+    uint64_t rc;
+    if (!r || r->freeing) return;
+    hs = r->hs;
+    if (!hs || !hs->h3) {
+        quic_h3_req_unlink_free(r);
+        return;
+    }
+    fc = &r->rc;
+    if (fc->mod_req && fc->out.len) {
+        if (mf_modules_response_hook(fc->mod_req, &fc->out) < 0)
+            send_error(fc, 500);
+    }
+    if (!fc->gw_resp_filtered) gateway_filter_response(fc);
+    if (!fc->out.data ||
+        fc->out.len < 12 ||
+        quic_h3_parse_head(fc->out.data, fc->out.len, &hlen, &st, &hdrs,
+                           &cnt) != 1) {
+        static const char ebody[] = "Internal Server Error";
+        HHeader eh[2];
+        char clbuf[24];
+        snprintf(clbuf, sizeof(clbuf), "%zu", sizeof(ebody) - 1);
+        memset(eh, 0, sizeof(eh));
+        eh[0].name = (char *)"content-type";
+        eh[0].name_len = 12;
+        eh[0].value = (char *)"text/plain; charset=utf-8";
+        eh[0].value_len = 25;
+        eh[1].name = (char *)"content-length";
+        eh[1].name_len = 14;
+        eh[1].value = clbuf;
+        eh[1].value_len = strlen(clbuf);
+        if (fc->mod_req) {
+            mf_modules_log_hook(fc->mod_req, 500, sizeof(ebody) - 1, 0);
+            mf_modules_request_end(fc->mod_req);
+            fc->mod_req = NULL;
+        }
+        rc = h3_conn_respond(hs->h3, r->stream_id, 500, eh, 2,
+                             (const uint8_t *)ebody, sizeof(ebody) - 1, 1);
+        if (rc) hs->h3_error = rc;
+        quic_h3_req_unlink_free(r);
+        return;
+    }
+    blen = fc->out.len - hlen;
+    body = fc->out.data + hlen;
+    if (fc->mod_req) {
+        mf_modules_log_hook(fc->mod_req, st, blen, 0);
+        mf_modules_request_end(fc->mod_req);
+        fc->mod_req = NULL;
+    }
+    rc = h3_conn_respond(hs->h3, r->stream_id, st, hdrs, cnt,
+                         (const uint8_t *)body, blen, 1);
+    if (rc) hs->h3_error = rc;
+    if (hdrs) {
+        hpack_headers_free(hdrs, cnt);
+        free(hdrs);
+    }
+    quic_h3_req_unlink_free(r);
+}
+
+/* Resume a paused HTTP/3 module request after async completion/timeout.
+ * result: 0 continue routing, 1 module response already queued in rc.out,
+ * -1 hook error (500). Runs on the worker event loop. */
+static void quic_h3_paused_resume(void *arg, int result) {
+    QuicH3Req *r = (QuicH3Req *)arg;
+    QuicHs *hs;
+    Conn *fc;
+    H3Response resp;
+    int disp = 0;
+    if (!r || r->freeing || r->kind != 2) return;
+    hs = r->hs;
+    if (!hs || !hs->h3) {
+        quic_h3_req_unlink_free(r);
+        return;
+    }
+    fc = &r->rc;
+    fc->mod_paused = 0;
+    if (result < 0) {
+        send_error(fc, 500);
+        quic_h3_paused_send_out(r);
+        return;
+    }
+    if (result > 0) {
+        quic_h3_paused_send_out(r);
+        return;
+    }
+    fc->closing = 1;
+    if (r->req_trailers.len)
+        fc->req.trailers = (Slice){r->req_trailers.data, r->req_trailers.len};
+    memset(&resp, 0, sizeof(resp));
+    resp.body_fd = -1;
+    disp = quic_h3_dispatch_route(&hs->h3ctx, &r->paused_req, fc,
+                                  &r->req_raw, r->paused_path_err, 0, 0,
+                                  &resp);
+    if (disp == 1) {
+        /* New backend context owns the module handle; H3 request state stays
+         * alive until that context responds via h3_conn_respond*(). */
+        quic_h3_req_unlink_free(r);
+        return;
+    }
+    if (disp == 2) {
+        uint64_t rc = h3_conn_respond_headers(hs->h3, r->stream_id,
+                                              resp.status ? resp.status : 200,
+                                              resp.headers, resp.header_count);
+        if (rc) hs->h3_error = rc;
+        if (resp.headers) {
+            hpack_headers_free(resp.headers, resp.header_count);
+            free(resp.headers);
+        }
+        free(resp.body);
+        quic_h3_req_unlink_free(r);
+        return;
+    }
+    quic_h3_paused_send_out(r);
 }
 
 static void quic_h3_resp_free_local(H3Response *r) {
@@ -12527,6 +12766,16 @@ static void quic_h3_hs_flush_owned(QuicHs *hs) {
         quic_h3_send_close(li, c, hs, hs->h3_error);
         quic_hs_free(hs);
         c->hs = NULL;
+    }
+}
+
+static void quic_modules_flush_pending(void) {
+    unsigned qi;
+    for (qi = 0; qi < MF_QUIC_UDP_MAX_CONNS; qi++) {
+        QuicUdpConn *qc = &quic_udp_conns[qi];
+        if (!qc->in_use || !qc->hs) continue;
+        if (qc->hs->failed || qc->hs->h3_error) continue;
+        quic_h3_hs_flush_owned(qc->hs);
     }
 }
 
@@ -13925,6 +14174,7 @@ static void worker_loop(void) {
             if (events[i].data.ptr &&
                 (((uintptr_t)events[i].data.ptr & 7u) == 7u)) {
                 mf_modules_async_drain();
+                quic_modules_flush_pending();
                 continue;
             }
             if (events[i].data.ptr && (((uintptr_t)events[i].data.ptr & 7u) == 2u)) {
