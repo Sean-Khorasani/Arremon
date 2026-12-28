@@ -167,6 +167,12 @@ directives, security model and the public module ABI.
 
 ### TLS and ACME
 
+External private keys: on OpenSSL builds `tls_key` accepts a `pkcs11:` (or
+`provider:<name>:<uri>`) URI resolved through a crypto-provider module such
+as `modules/pkcs11`; the certificate chain remains a PEM file and the private
+key never leaves the token. EC keys are supported today (mbedTLS rejects
+external key URIs with a clear error).
+
 - `tls_cert path`, `tls_key path` — certificate chain and private key
 - `tls_cert_pq path`, `tls_key_pq path` — optional ML-DSA dual-certificate
   pair (OpenSSL ≥ 3.5; rejected with a clear error by mbedTLS)
