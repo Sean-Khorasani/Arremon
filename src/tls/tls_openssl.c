@@ -27,6 +27,7 @@
  *     worker-side reseed hook calls RAND_poll() as belt-and-suspenders.
  */
 #include "tls_api.h"
+#include "module_sys.h"
 #include "deflate.h"
 #include "quic_tls.h"
 #include "common.h"
@@ -730,6 +731,172 @@ static int copy_alpn_wire(const char *protocols, unsigned char **out,
     return 0;
 }
 
+/* ---------- external key provider (PKCS#11/provider URIs) ---------- */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+static int g_ext_ec_ex_index = -1;
+
+static void ext_key_ex_free(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+                            int idx, long argl, void *argp) {
+    (void)parent; (void)ad; (void)idx; (void)argl; (void)argp;
+    free(ptr);
+}
+
+static int ext_split_uri(const char *uri, char *provider, size_t pcap,
+                         const char **key_uri) {
+    if (!uri) return -1;
+    if (!strncmp(uri, "pkcs11:", 7)) {
+        snprintf(provider, pcap, "pkcs11");
+        *key_uri = uri;
+        return 0;
+    }
+    if (!strncmp(uri, "provider:", 9)) {
+        const char *p = uri + 9, *colon = strchr(p, ':');
+        size_t n;
+        if (!colon || colon == p) return -1;
+        n = (size_t)(colon - p);
+        if (n >= pcap) return -1;
+        memcpy(provider, p, n); provider[n] = 0;
+        *key_uri = colon + 1;
+        return 0;
+    }
+    return -1;
+}
+
+static ECDSA_SIG *ext_ec_sign_sig(const unsigned char *dgst, int dlen,
+                                  const BIGNUM *in_kinv, const BIGNUM *in_r,
+                                  EC_KEY *eckey) {
+    const char *uri;
+    char provider[32], err[256] = "";
+    const char *key_uri = NULL;
+    unsigned char raw[256];
+    size_t rawlen = 0;
+    ECDSA_SIG *sig;
+    BIGNUM *r, *s;
+    size_t half;
+    (void)in_kinv; (void)in_r;
+    if (!eckey || g_ext_ec_ex_index < 0) return NULL;
+    uri = EC_KEY_get_ex_data(eckey, g_ext_ec_ex_index);
+    if (!uri || ext_split_uri(uri, provider, sizeof(provider), &key_uri)) return NULL;
+    if (dgst == NULL || dlen <= 0 || dlen > 128) return NULL;
+    if (mf_modules_crypto_sign(provider, key_uri, "ECDSA-RAW", dgst,
+                               (size_t)dlen, raw, &rawlen, sizeof(raw),
+                               err, sizeof(err)))
+        return NULL;
+    if (rawlen < 2 || (rawlen & 1)) return NULL;
+    half = rawlen / 2;
+    r = BN_bin2bn(raw, (int)half, NULL);
+    s = BN_bin2bn(raw + half, (int)half, NULL);
+    sig = ECDSA_SIG_new();
+    if (!r || !s || !sig || ECDSA_SIG_set0(sig, r, s) != 1) {
+        BN_free(r); BN_free(s); ECDSA_SIG_free(sig);
+        return NULL;
+    }
+    return sig;
+}
+
+static int ext_ec_sign(int type, const unsigned char *dgst, int dlen,
+                       unsigned char *sig, unsigned int *siglen,
+                       const BIGNUM *kinv, const BIGNUM *r, EC_KEY *eckey) {
+    ECDSA_SIG *es = ext_ec_sign_sig(dgst, dlen, kinv, r, eckey);
+    int dl;
+    unsigned char *p;
+    (void)type;
+    if (!es) return 0;
+    dl = i2d_ECDSA_SIG(es, NULL);
+    if (dl <= 0) { ECDSA_SIG_free(es); return 0; }
+    if (!sig) { if (siglen) *siglen = (unsigned int)dl; ECDSA_SIG_free(es); return 1; }
+    p = sig;
+    dl = i2d_ECDSA_SIG(es, &p);
+    ECDSA_SIG_free(es);
+    if (dl <= 0) return 0;
+    if (siglen) *siglen = (unsigned int)dl;
+    return 1;
+}
+
+static EVP_PKEY *load_external_pkey(X509 *x509, const char *uri,
+                                    char *error, size_t error_len) {
+    EVP_PKEY *pub = NULL, *out = NULL;
+    EC_KEY *ec = NULL, *ec2 = NULL;
+    EC_KEY_METHOD *meth = NULL;
+    char *uridup = NULL;
+    char provider[32];
+    const char *key_uri = NULL;
+    if (ext_split_uri(uri, provider, sizeof(provider), &key_uri) ||
+        strcmp(provider, "pkcs11") != 0) {
+        if (error && error_len)
+            snprintf(error, error_len,
+                     "external TLS key URI must use pkcs11: or provider: scheme");
+        return NULL;
+    }
+    pub = X509_get_pubkey(x509);
+    if (!pub) {
+        if (error && error_len) snprintf(error, error_len, "certificate has no public key");
+        return NULL;
+    }
+    if (EVP_PKEY_base_id(pub) != EVP_PKEY_EC) {
+        EVP_PKEY_free(pub);
+        if (error && error_len)
+            snprintf(error, error_len,
+                     "external TLS key provider currently supports EC certificates only");
+        return NULL;
+    }
+    ec = EVP_PKEY_get1_EC_KEY(pub);
+    EVP_PKEY_free(pub);
+    if (!ec) {
+        if (error && error_len) snprintf(error, error_len, "cannot extract EC public key");
+        return NULL;
+    }
+    ec2 = EC_KEY_dup(ec);
+    EC_KEY_free(ec);
+    if (!ec2) {
+        if (error && error_len) snprintf(error, error_len, "cannot duplicate EC key");
+        return NULL;
+    }
+    if (g_ext_ec_ex_index < 0)
+        g_ext_ec_ex_index = EC_KEY_get_ex_new_index(0, NULL, NULL, NULL, ext_key_ex_free);
+    if (g_ext_ec_ex_index < 0) {
+        EC_KEY_free(ec2);
+        if (error && error_len) snprintf(error, error_len, "cannot allocate key ex_data index");
+        return NULL;
+    }
+    uridup = strdup(uri);
+    if (!uridup || EC_KEY_set_ex_data(ec2, g_ext_ec_ex_index, uridup) != 1) {
+        free(uridup); EC_KEY_free(ec2);
+        if (error && error_len) snprintf(error, error_len, "cannot attach external key URI");
+        return NULL;
+    }
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+    meth = EC_KEY_METHOD_new(EC_KEY_get_method(ec2));
+    if (meth) {
+        EC_KEY_METHOD_set_sign(meth, ext_ec_sign, NULL, ext_ec_sign_sig);
+        EC_KEY_set_method(ec2, meth);
+    }
+#else
+    {
+        const EC_KEY_METHOD *orig = EC_KEY_get_method(ec2);
+        meth = EC_KEY_METHOD_new(orig);
+        if (meth) {
+            EC_KEY_METHOD_set_sign(meth, ext_ec_sign, NULL, ext_ec_sign_sig);
+            EC_KEY_set_method(ec2, meth);
+        }
+    }
+#endif
+    out = EVP_PKEY_new();
+    if (!out || EVP_PKEY_assign_EC_KEY(out, ec2) != 1) {
+        EVP_PKEY_free(out);
+        EC_KEY_free(ec2);
+        if (error && error_len) snprintf(error, error_len, "cannot build external EVP_PKEY");
+        return NULL;
+    }
+    return out;
+}
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
                             char *error, size_t error_len) {
     SiteTlsMaterial *mat;
@@ -790,21 +957,30 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
                      source->cert_path);
         return -1;
     }
-    pkey = load_key_file(source->key_path);
-    if (!pkey) {
-        if (error && error_len)
-            snprintf(error, error_len, "failed to parse private key %s",
-                     source->key_path);
-        X509_free(x509);
-        return -1;
-    }
-    if (X509_check_private_key(x509, pkey) != 1) {
-        if (error && error_len)
-            snprintf(error, error_len, "certificate and private key do not match for site %u",
-                     source->site_index);
-        X509_free(x509);
-        EVP_PKEY_free(pkey);
-        return -1;
+    if (!strncmp(source->key_path, "pkcs11:", 7) ||
+        !strncmp(source->key_path, "provider:", 9)) {
+        pkey = load_external_pkey(x509, source->key_path, error, error_len);
+        if (!pkey) {
+            X509_free(x509);
+            return -1;
+        }
+    } else {
+        pkey = load_key_file(source->key_path);
+        if (!pkey) {
+            if (error && error_len)
+                snprintf(error, error_len, "failed to parse private key %s",
+                         source->key_path);
+            X509_free(x509);
+            return -1;
+        }
+        if (X509_check_private_key(x509, pkey) != 1) {
+            if (error && error_len)
+                snprintf(error, error_len, "certificate and private key do not match for site %u",
+                         source->site_index);
+            X509_free(x509);
+            EVP_PKEY_free(pkey);
+            return -1;
+        }
     }
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
     if (want_pq) {
