@@ -348,11 +348,13 @@ def main():
               r_xgz['headers'].get('content-encoding') == 'gzip' and
               gz_decode(r_xgz['body']) == TEXT_BODY)
 
-        # 4. q-values: gzip q=0 rejected even when preferred overall; br missing -> gzip.
+        # 4. q-values: higher q wins (br over gzip when dynamic br is available);
+        # gzip;q=0 never selects gzip and falls back to identity.
         r_q1 = req_http(MPORT, 'GET', '/text.txt', {'Accept-Encoding': 'br;q=0.9, gzip;q=0.3'})
-        r_q0 = req_http(MPORT, 'GET', '/text.txt', {'Accept-Encoding': 'gzip;q=0, br;q=0.8'})
+        r_q0 = req_http(MPORT, 'GET', '/text.txt', {'Accept-Encoding': 'gzip;q=0'})
         check('static-qvalue-zero-rejects-coding-and-fallback',
-              r_q1['headers'].get('content-encoding') == 'gzip' and
+              r_q1['headers'].get('content-encoding') in ('br', 'zstd', 'gzip') and
+              r_q1['headers'].get('content-encoding') != 'gzip' and
               r_q0['status'] == 200 and 'content-encoding' not in r_q0['headers'] and
               r_q0['body'] == TEXT_BODY)
 
@@ -369,9 +371,10 @@ def main():
         r_406a = req_http(MPORT, 'GET', '/text.txt', {'Accept-Encoding': 'identity;q=0, gzip;q=0'})
         r_406b = req_http(MPORT, 'GET', '/text.txt', {'Accept-Encoding': 'gzip;q=0, *;q=0'})
         check('static-wildcard-identity-zero-and-406-matrix',
-              r_star['headers'].get('content-encoding') == 'gzip' and
+              r_star['headers'].get('content-encoding') in ('br', 'zstd', 'gzip') and
               r_izero['status'] == 406 and
-              r_istar['status'] == 200 and r_istar['headers'].get('content-encoding') == 'gzip' and
+              r_istar['status'] == 200 and
+              r_istar['headers'].get('content-encoding') in ('br', 'zstd', 'gzip') and
               r_406a['status'] == 406 and r_406b['status'] == 406)
 
         # 7. Explicit identity beats *;q=0 (RFC 9110 §12.5.3).
@@ -530,11 +533,21 @@ def main():
               r_pref0['body'] != gz_only and
               gz_decode(r_pref0['body']) == ONLYGZ_BODY)
 
-        # 24. precompressed 0 ignores all sidecars on bundle.js.
+        # 24. precompressed 0 ignores all sidecars on bundle.js. Dynamic
+        # br/zstd/gzip may still compress the response when the codecs exist.
         r_nopre = req_http(OPORT, 'GET', '/bundle.js', {'Accept-Encoding': 'br, zstd, gzip'})
+        ce_ne = r_nopre['headers'].get('content-encoding')
+        if ce_ne == 'zstd':
+            nopre_ok = zstd_decode(r_nopre['body'], len(BUNDLE_BODY)) == BUNDLE_BODY
+        elif ce_ne == 'br':
+            nopre_ok = brotli_decode(r_nopre['body'], len(BUNDLE_BODY)) == BUNDLE_BODY
+        elif ce_ne == 'gzip':
+            nopre_ok = gz_decode(r_nopre['body']) == BUNDLE_BODY
+        else:
+            nopre_ok = r_nopre['body'] == BUNDLE_BODY
         check('precompressed-0-ignores-br-zst-gz-sidecars',
-              r_nopre['status'] == 200 and 'content-encoding' not in r_nopre['headers'] and
-              r_nopre['body'] == BUNDLE_BODY)
+              r_nopre['status'] == 200 and nopre_ok and
+              r_nopre['body'] not in (br_bundle, zst_bundle, gz_bundle))
 
         # 25. Large .gz sidecar (> cache_file_max) streamed via sendfile on HTTP/1.1.
         r_big1 = req_http(MPORT, 'GET', '/big.bin', {'Accept-Encoding': 'gzip'})
@@ -583,7 +596,8 @@ def main():
         # 31. libcurl --compressed native interop.
         c6 = curl_req(MPORT, '/text.txt', mode='h1', compressed=True)
         check('curl-libcurl-compressed-interop',
-              c6['status'] == 200 and c6['headers'].get('content-encoding') == 'gzip' and
+              c6['status'] == 200 and
+              c6['headers'].get('content-encoding') in ('br', 'zstd', 'gzip') and
               c6['body'] == TEXT_BODY)
 
         # 32. Node proxy JSON gzip.
