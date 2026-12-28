@@ -1,0 +1,963 @@
+#!/usr/bin/env python3
+"""Integration probe for Minnow's hot-pluggable module system.
+
+Usage: python3 test/module_probe.py ./minnow
+
+Covers: loader/ABI/manifest rejection, request/response hooks on HTTP and
+TLS reverse-proxy (WAF MITM), config hot reload, auth_basic, OIDC/JWT,
+forward-auth extproc, PKCS#11 crypto provider (SoftHSM2), OTel exporter,
+Brotli/Zstd codec modules, and ACME HTTP-01 module issuance when Pebble is
+available.
+"""
+import base64
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'minnow')
+MOD_DIR = os.path.join(ROOT, 'build', 'modules')
+TMP = tempfile.mkdtemp(prefix='minnow-modprobe-')
+PASS = FAIL = SKIP = 0
+PROCS = []
+SERVERS = []
+SOCK_SEQ = [0]
+
+
+def check(name, cond, detail=''):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print('MOD-PASS ' + name)
+    else:
+        FAIL += 1
+        print('MOD-FAIL %s%s' % (name, (' (' + str(detail)[:240] + ')') if detail else ''))
+
+
+def skip(name, why):
+    global SKIP
+    SKIP += 1
+    print('MOD-SKIP %s (%s)' % (name, why))
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def wait_port(port, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            s = socket.create_connection(('127.0.0.1', port), 0.2)
+            s.close()
+            return True
+        except OSError:
+            time.sleep(0.03)
+    return False
+
+
+def admin_cmd(sock, line):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(60)
+    s.connect(sock)
+    s.sendall(line.encode() + b'\n')
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    out = b''
+    while True:
+        try:
+            b = s.recv(65536)
+        except socket.timeout:
+            break
+        if not b:
+            break
+        out += b
+    s.close()
+    return out.decode(errors='replace').strip()
+
+
+class Server:
+    def __init__(self, conf_text, env_extra=None, name='srv', wait=True, expect_fail=False):
+        SOCK_SEQ[0] += 1
+        self.sock = '/tmp/mf-modprobe-%d-%d.sock' % (os.getpid(), SOCK_SEQ[0])
+        self.conf = os.path.join(TMP, '%s-%d.conf' % (name, SOCK_SEQ[0]))
+        self.log = os.path.join(TMP, '%s-%d.log' % (name, SOCK_SEQ[0]))
+        conf_text = conf_text.replace('@ADMIN@', self.sock)
+        with open(self.conf, 'w') as f:
+            f.write(conf_text)
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
+        self.lf = open(self.log, 'w')
+        self.p = subprocess.Popen([WS, self.conf], stdout=self.lf, stderr=subprocess.STDOUT, env=env)
+        self.port = None
+        if wait:
+            for _ in range(120):
+                if self.p.poll() is not None:
+                    break
+                if os.path.exists(self.sock) or b'listening' in open(self.log, 'rb').read():
+                    break
+                time.sleep(0.03)
+            if self.p.poll() is not None and not expect_fail:
+                pass
+        PROCS.append(self)
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+        self.lf.flush()
+        self.lf.close()
+
+    def output(self):
+        try:
+            self.lf.flush()
+            return open(self.log, errors='replace').read()
+        except OSError:
+            return ''
+
+
+def start_http_backend(port, handler_fn, tls_cert=None, tls_key=None):
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def _handle(self):
+            n = int(self.headers.get('Content-Length', '0') or '0')
+            body = self.rfile.read(n) if n else b''
+            status, headers, out = handler_fn(self.command, self.path, dict(self.headers), body)
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            if 'Content-Length' not in headers:
+                self.send_header('Content-Length', str(len(out)))
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(out)
+
+        def do_GET(self):
+            self._handle()
+
+        def do_POST(self):
+            self._handle()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), H)
+    if tls_cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(tls_cert, tls_key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    SERVERS.append(srv)
+    return srv
+
+
+def request(port, path='/', method='GET', headers=None, body=None, tls=False, timeout=4):
+    headers = headers or {}
+    if tls:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        conn = http.client.HTTPSConnection('127.0.0.1', port, timeout=timeout, context=ctx)
+    else:
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        r = conn.getresponse()
+        data = r.read()
+        hdrs = {k.lower(): v for k, v in r.getheaders()}
+        return r.status, hdrs, data
+    finally:
+        conn.close()
+
+
+def echo_handler(method, path, headers, body):
+    if 'secret' in path:
+        return 200, {'Content-Type': 'text/plain'}, b'contains secret-token here'
+    if 'plain' in path:
+        return 200, {'Content-Type': 'text/plain'}, b'hello world from backend'
+    if method == 'POST':
+        return 200, {'Content-Type': 'text/plain'}, b'echo:' + body
+    out = ('user=%s;email=%s;injected=%s;user2=%s' % (
+        headers.get('X-Auth-User', '-'), headers.get('X-Auth-Email', '-'),
+        headers.get('X-Mod-Injected', headers.get('X-Waf-Injected', '-')),
+        headers.get('X-User', '-'))).encode()
+    return 200, {'Content-Type': 'text/plain'}, out
+
+
+def base_conf(extra_global='', server_extra='', port=None, tls=False, tls_cert='', tls_key=''):
+    p = port or free_port()
+    listen = ('tls_listen 127.0.0.1:%d' % p) if tls else ('listen 127.0.0.1:%d' % p)
+    tls_lines = ''
+    if tls:
+        tls_lines = '    tls_cert %s\n    tls_key %s\n    server_name localhost\n' % (tls_cert, tls_key)
+    return p, '''workers 1
+admin_listen @ADMIN@
+module_dir %s
+%s
+server {
+    %s
+%s    root %s/static
+%s
+}
+''' % (MOD_DIR, extra_global, listen, tls_lines, ROOT, server_extra)
+
+
+def make_self_signed():
+    d = os.path.join(TMP, 'tls')
+    os.makedirs(d, exist_ok=True)
+    cert = os.path.join(d, 'cert.pem')
+    key = os.path.join(d, 'key.pem')
+    ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    subprocess.run([ossl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
+                    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
+                   check=True, capture_output=True)
+    return cert, key
+
+
+def test_headers_and_reload():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = '''module test_headers {
+    request_header X-Mod-Injected yes
+    response_header X-Mod-Resp active
+    replace world minnow
+    deny_path /denied
+}
+'''
+    conf_extra = '    proxy /api 127.0.0.1:%d\n' % bp
+    p, conf = base_conf(extra_global=mod, server_extra=conf_extra)
+    srv = Server(conf, name='headers')
+    if not wait_port(p):
+        check('headers: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/plain')
+    check('headers: module proxy header/body response',
+          st == 200 and h.get('x-mod-resp') == 'active' and b == b'hello minnow from backend',
+          (st, h, b))
+    st, h, b = request(p, '/api/echo')
+    check('headers: request header injected upstream', st == 200 and b'injected=yes' in b, (st, b))
+    st, h, b = request(p, '/denied')
+    check('headers: deny_path blocks request', st == 403 and b == b'module denied\n', (st, b))
+    # hot reload: change config to a different response header and deny path
+    mod2 = mod.replace('X-Mod-Resp active', 'X-Mod-Resp reloaded').replace('deny_path /denied', 'deny_path /blocked2')
+    p2, conf2 = base_conf(extra_global=mod2, server_extra=conf_extra, port=p)
+    with open(srv.conf, 'w') as f:
+        f.write(conf2.replace('@ADMIN@', srv.sock))
+    r = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    time.sleep(0.4)
+    st, h, b = request(p, '/api/plain')
+    check('headers: hot reload applied new module config',
+          st == 200 and h.get('x-mod-resp') == 'reloaded' and b == b'hello minnow from backend',
+          (r, st, h, b))
+    st, h, b = request(p, '/denied')
+    check('headers: hot reload removed old deny rule', st != 403, (st, b))
+    # module list admin command
+    lst = admin_cmd(srv.sock, 'module list')
+    check('headers: admin module list shows module', 'test_headers' in lst and 'filter headers' in lst, lst)
+    srv.stop()
+
+
+def test_waf_and_mitm():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    cert, key = make_self_signed()
+    bpp = free_port()
+    start_http_backend(bpp, echo_handler, tls_cert=cert, tls_key=key)
+    waf_global = '''module waf {
+    mode block
+    preset off
+    block_body "union select"
+    block_response_body "secret-token"
+    replace_response "hello world" "hello WAF"
+    add_response_header X-WAF active
+    add_request_header X-Waf-Injected waf-ok
+}
+'''
+    p, conf = base_conf(extra_global=waf_global,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='waf')
+    if not wait_port(p):
+        check('waf: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/plain')
+    check('waf: response rewrite + response header',
+          st == 200 and h.get('x-waf') == 'active' and b == b'hello WAF from backend',
+          (st, h, b))
+    st, h, b = request(p, '/api/echo')
+    check('waf: injected request header reaches upstream',
+          st == 200 and b'injected=waf-ok' in b, (st, b))
+    st, h, b = request(p, '/api/secret')
+    check('waf: blocks response by body signature', st == 403 and b == b'Blocked by Minnow WAF\n', (st, b))
+    st, h, b = request(p, '/api/q?x=1%20union%20select%20pw')
+    check('waf: blocks percent-encoded query SQLi', st == 403, (st, b))
+    st, h, b = request(p, '/api/echo', method='POST', body=b'id=1 union select pw from users')
+    check('waf: blocks request body SQLi', st == 403, (st, b))
+    st, h, b = request(p, '/api/echo', method='POST', body=b'hello=world')
+    check('waf: allows benign POST', st == 200 and b.startswith(b'echo:hello=world'), (st, b))
+    # detection mode via per-site override
+    p2, conf2 = base_conf(extra_global=waf_global,
+                          server_extra='    proxy /api 127.0.0.1:%d\n    module waf {\n        mode detect\n    }\n' % bp)
+    srv2 = Server(conf2, name='wafdetect')
+    if wait_port(p2):
+        st, h, b = request(p2, '/api/q?x=1%20union%20select%20pw')
+        check('waf: detection mode allows but logs alert',
+              st == 200 and 'waf ALERT' in srv2.output(), (st, srv2.output()[-200:]))
+        srv2.stop()
+    else:
+        check('waf: detection server started', False)
+    # TLS-terminating reverse proxy with HTTPS upstream (MITM inspection/rewrite)
+    mitm_global = '''proxy_tls_verify 0
+module waf {
+    mode block
+    preset off
+    block_response_body "secret-token"
+    replace_response "hello world" "TLS-MITM"
+}
+'''
+    pt, conf3 = base_conf(extra_global=mitm_global,
+                          server_extra='    proxy /api https://127.0.0.1:%d\n' % bpp,
+                          tls=True, tls_cert=cert, tls_key=key)
+    srv3 = Server(conf3, name='wafmitm')
+    if wait_port(pt):
+        st, h, b = request(pt, '/api/plain', tls=True)
+        check('waf: HTTPS client -> Minnow TLS -> HTTPS upstream rewrite',
+              st == 200 and b == b'TLS-MITM from backend', (st, b))
+        st, h, b = request(pt, '/api/secret', tls=True)
+        check('waf: HTTPS MITM blocks upstream body', st == 403 and b == b'Blocked by Minnow WAF\n', (st, b))
+        srv3.stop()
+    else:
+        check('waf: MITM server started', False, srv3.output()[-300:])
+    srv.stop()
+
+
+def test_auth_basic():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = '''module auth_basic {
+    realm "Test Realm"
+    user alice secret
+    user_sha256 bob %s
+    allow_path /health
+}
+''' % hashlib.sha256(b'bobpass').hexdigest()
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='basic')
+    if not wait_port(p):
+        check('basic: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/echo')
+    check('basic: missing credentials 401 + WWW-Authenticate',
+          st == 401 and 'Basic realm="Test Realm"' in h.get('www-authenticate', ''), (st, h))
+    tok = base64.b64encode(b'alice:secret').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('basic: valid plaintext user sets identity header', st == 200 and b'user=alice' in b, (st, b))
+    tok = base64.b64encode(b'bob:bobpass').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('basic: valid sha256 user', st == 200 and b'user=bob' in b, (st, b))
+    tok = base64.b64encode(b'alice:nope').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('basic: wrong password 401', st == 401, (st, b))
+    srv.stop()
+
+
+def test_oidc():
+    try:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        import jwt
+    except Exception as e:
+        skip('oidc', 'python cryptography/PyJWT missing: %s' % e)
+        return
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub = key.public_key().public_numbers()
+    def b64u(i):
+        n = (i.bit_length() + 7) // 8
+        return base64.urlsafe_b64encode(i.to_bytes(n, 'big')).decode().rstrip('=')
+    jwks = {'keys': [{'kty': 'RSA', 'kid': 'k1', 'use': 'sig', 'alg': 'RS256',
+                      'n': b64u(pub.n), 'e': b64u(pub.e)}]}
+    jwks_path = os.path.join(TMP, 'jwks.json')
+    open(jwks_path, 'w').write(json.dumps(jwks))
+    pem = key.private_bytes(serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    now = int(time.time())
+    tok = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+                      'email': 'alice@example.test', 'role': 'admin',
+                      'exp': now + 3600}, pem, algorithm='RS256', headers={'kid': 'k1'})
+    bad_aud = jwt.encode({'iss': 'https://issuer.test', 'aud': 'other', 'sub': 'alice',
+                          'email': 'a@b', 'role': 'admin', 'exp': now + 3600},
+                         pem, algorithm='RS256', headers={'kid': 'k1'})
+    expired = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+                          'email': 'a@b', 'role': 'admin', 'exp': now - 3600},
+                         pem, algorithm='RS256', headers={'kid': 'k1'})
+    wrong_claim = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+                              'email': 'a@b', 'role': 'user', 'exp': now + 3600},
+                             pem, algorithm='RS256', headers={'kid': 'k1'})
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = '''module oidc {
+    issuer https://issuer.test
+    audience minnow-api
+    jwks_file %s
+    required_claim role admin
+    user_claim sub
+    header_map email X-Auth-Email
+    allow_path /health
+}
+''' % jwks_path
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='oidc')
+    if not wait_port(p):
+        check('oidc: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Bearer ' + tok})
+    check('oidc: valid JWT maps claims to headers', st == 200 and b'user=alice' in b and b'email=alice@example.test' in b, (st, b))
+    st, h, b = request(p, '/api/echo')
+    check('oidc: missing token 401', st == 401 and 'Bearer' in h.get('www-authenticate', ''), (st, h))
+    for name, t in [('bad audience', bad_aud), ('expired', expired), ('missing required claim', wrong_claim)]:
+        st, h, b = request(p, '/api/echo', headers={'Authorization': 'Bearer ' + t})
+        check('oidc: rejects ' + name, st == 401, (st, b))
+    srv.stop()
+
+
+def test_extproc():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+
+    def auth_handler(method, path, headers, body):
+        auth = headers.get('Authorization', '')
+        uri = headers.get('X-Original-URI', '')
+        if auth == 'Bearer good':
+            return 200, {'X-User': 'alice'}, b'ok'
+        if auth == 'Bearer forbid':
+            return 403, {'Content-Type': 'text/plain', 'WWW-Authenticate': 'Bearer error="forbidden"'}, b'denied by sidecar'
+        return 401, {'Content-Type': 'text/plain', 'WWW-Authenticate': 'Bearer realm="auth"'}, b'login required'
+    ap = free_port()
+    start_http_backend(ap, auth_handler)
+    mod = '''module extproc {
+    url http://127.0.0.1:%d/auth
+    timeout_ms 2000
+    fail_open 0
+    copy_header Authorization X-User
+    allow_path /health
+}
+''' % ap
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='extproc')
+    if not wait_port(p):
+        check('extproc: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Bearer good'})
+    check('extproc: allow copies auth response header upstream',
+          st == 200 and b'user2=alice' in b, (st, b))
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Bearer forbid'})
+    check('extproc: deny forwards status/header/body',
+          st == 403 and h.get('www-authenticate') == 'Bearer error="forbidden"' and b == b'denied by sidecar',
+          (st, h, b))
+    st, h, b = request(p, '/api/echo')
+    check('extproc: 401 challenge returned', st == 401 and 'Bearer' in h.get('www-authenticate', ''), (st, h))
+    # fail-closed when auth backend is down
+    deadp = free_port()
+    mod2 = mod.replace('127.0.0.1:%d/auth' % ap, '127.0.0.1:%d/auth' % deadp)
+    p2, conf2 = base_conf(extra_global=mod2,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv2 = Server(conf2, name='extprocdead')
+    if wait_port(p2):
+        st, h, b = request(p2, '/api/echo', headers={'Authorization': 'Bearer good'})
+        check('extproc: fail_closed on unavailable auth service', st == 502, (st, b))
+        srv2.stop()
+    else:
+        check('extproc: fail-closed server started', False)
+    srv.stop()
+
+
+def test_pkcs11():
+    softhsm = shutil.which('softhsm2-util')
+    tool = shutil.which('pkcs11-tool')
+    lib = '/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so'
+    if not (softhsm and tool and os.path.exists(lib)):
+        skip('pkcs11', 'SoftHSM2/pkcs11-tool not available')
+        return
+    hsm_dir = os.path.join(TMP, 'hsm')
+    tok_dir = os.path.join(hsm_dir, 'tokens')
+    os.makedirs(tok_dir, exist_ok=True)
+    conf_path = os.path.join(hsm_dir, 'softhsm2.conf')
+    open(conf_path, 'w').write('directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n' % tok_dir)
+    env = dict(os.environ)
+    env['SOFTHSM2_CONF'] = conf_path
+    r = subprocess.run([softhsm, '--init-token', '--slot', '0', '--label', 'minnow',
+                        '--pin', '1234', '--so-pin', '1234'], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        skip('pkcs11', 'token init failed: ' + r.stderr[:100])
+        return
+    r = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login',
+                        '--pin', '1234', '--keypairgen', '--key-type', 'rsa:2048',
+                        '--id', '01', '--label', 'web-key'], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        skip('pkcs11', 'keygen failed: ' + r.stderr[:100])
+        return
+    mod = '''module pkcs11 {
+    library %s
+    token minnow
+    pin 1234
+}
+''' % lib
+    p, conf = base_conf(extra_global=mod)
+    srv = Server(conf, env_extra={'SOFTHSM2_CONF': conf_path}, name='pkcs11')
+    if not wait_port(p):
+        check('pkcs11: server started', False, srv.output()[-300:])
+        return
+    out = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:object=web-key RS256 hello-minnow')
+    sig = out[3:].strip() if out.startswith('OK ') else ''
+    check('pkcs11: SoftHSM RSA signature via crypto provider', len(sig) == 512, out[:120])
+    if sig:
+        v = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:object=web-key RS256 hello-minnow ' + sig)
+        check('pkcs11: SoftHSM verify accepts signature', v.startswith('OK verified'), v[:120])
+        v = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:object=web-key RS256 hello-other ' + sig)
+        check('pkcs11: verify rejects tampered data', v.startswith('ERR'), v[:120])
+    lst = admin_cmd(srv.sock, 'module list')
+    check('pkcs11: module list shows crypto provider', 'pkcs11' in lst and 'crypto pkcs11' in lst, lst)
+    srv.stop()
+
+
+def test_otel():
+    out_path = os.path.join(TMP, 'otel.jsonl')
+    posts = []
+    lock = threading.Lock()
+
+    def collector(method, path, headers, body):
+        with lock:
+            posts.append(body.decode(errors='replace'))
+        return 200, {'Content-Type': 'application/json'}, b'{}'
+    cp = free_port()
+    start_http_backend(cp, collector)
+    mod = '''module otel {
+    endpoint http://127.0.0.1:%d/v1/metrics
+    service_name minnow-modprobe
+    interval_ms 150
+    timeout_ms 1000
+}
+''' % cp
+    p, conf = base_conf(extra_global=mod)
+    srv = Server(conf, name='otel')
+    if not wait_port(p):
+        check('otel: server started', False, srv.output()[-300:])
+        return
+    for _ in range(3):
+        request(p, '/')
+    time.sleep(0.7)
+    check('otel: collector received OTLP JSON export',
+          len(posts) > 0 and 'resourceMetrics' in posts[-1] and 'minnow-modprobe' in posts[-1] and 'minnow_requests_total' in posts[-1],
+          (len(posts), posts[-1][:120] if posts else ''))
+    srv.stop()
+
+
+def test_codecs():
+    mod = '''module codec_brotli {
+}
+module codec_zstd {
+}
+'''
+    p, conf = base_conf(extra_global=mod, server_extra='    gzip 1\n    gzip_min_size 64\n    precompressed 0\n')
+    srv = Server(conf, name='codecs')
+    if not wait_port(p):
+        check('codecs: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/index.html', headers={'Accept-Encoding': 'br'})
+    check('codecs: dynamic Brotli module', st == 200 and h.get('content-encoding') == 'br' and len(b) > 0, (st, h, len(b)))
+    st2, h2, b2 = request(p, '/index.html', headers={'Accept-Encoding': 'zstd'})
+    check('codecs: dynamic Zstd module', st2 == 200 and h2.get('content-encoding') == 'zstd' and len(b2) > 0, (st2, h2, len(b2)))
+    srv.stop()
+
+
+def test_security_manifest():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
+        check('security: module built', False)
+        return
+    d = os.path.join(TMP, 'unsigned')
+    os.makedirs(d, exist_ok=True)
+    src = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
+    dst = os.path.join(d, 'libminnow_mod_test_headers.so')
+    shutil.copyfile(src, dst)
+    conf = '''workers 1
+module_dir %s
+module test_headers {
+}
+server {
+    listen 127.0.0.1:%d
+    root %s/static
+}
+''' % (d, free_port(), ROOT)
+    cp = os.path.join(TMP, 'unsigned.conf')
+    open(cp, 'w').write(conf)
+    r = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('security: unsigned module without manifest rejected',
+          r.returncode != 0 and 'manifest' in (r.stderr + r.stdout), (r.returncode, r.stderr[:150]))
+    conf2 = 'allow_unsigned_modules 1\n' + conf
+    open(cp, 'w').write(conf2)
+    r2 = subprocess.run([WS, '-t', cp], capture_output=True, text=True)
+    check('security: allow_unsigned_modules override works', r2.returncode == 0,
+          (r2.returncode, r2.stderr[:150]))
+
+
+def test_acme():
+    pebble_dir = os.path.join(ROOT, 'third-party', 'pebble')
+    pebble = os.path.join(ROOT, 'local', 'pebble-classical')
+    if not (os.path.exists(pebble) and os.path.isdir(pebble_dir)):
+        skip('acme', 'Pebble test ACME server not available')
+        return
+    if not wait_port(14000, 0.1) and False:
+        pass
+    domain = 'acme.test'
+    try:
+        hosts = open('/etc/hosts').read()
+        if 'acme.test' not in hosts:
+            domain = '127.0.0.1'
+    except OSError:
+        domain = '127.0.0.1'
+    work = os.path.join(TMP, 'acme')
+    webroot = os.path.join(work, 'www')
+    os.makedirs(webroot, exist_ok=True)
+    cert = os.path.join(work, 'cert.pem')
+    key = os.path.join(work, 'key.pem')
+    acct = os.path.join(work, 'account.pem')
+    peb = subprocess.Popen([pebble, '-config', 'test/config/pebble-config.json'],
+                           cwd=pebble_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    PROCS.append(peb)
+    if not wait_port(14000, 10):
+        skip('acme', 'Pebble did not start')
+        return
+    mod = '''module acme {
+    directory https://127.0.0.1:14000/dir
+    domain %s
+    webroot %s
+    cert %s
+    key %s
+    account_key %s
+    insecure 1
+    delay_ms 400
+}
+''' % (domain, webroot, cert, key, acct)
+    p, conf = base_conf(extra_global=mod)
+    # Pebble validates HTTP-01 against port 5002
+    conf = conf.replace('listen 127.0.0.1:%d' % p, 'listen 127.0.0.1:5002')
+    srv = Server(conf, name='acme')
+    if not wait_port(5002, 5):
+        check('acme: server started on 5002', False, srv.output()[-300:])
+        return
+    ok = False
+    for _ in range(300):
+        if os.path.exists(cert) and os.path.getsize(cert) > 0 and os.path.exists(key) and os.path.getsize(key) > 0:
+            ok = True
+            break
+        time.sleep(0.1)
+    check('acme: module HTTP-01 background issuance wrote cert/key', ok,
+          srv.output()[-300:])
+    if ok:
+        pem = open(cert).read()
+        check('acme: issued chain contains certificate(s)', pem.count('BEGIN CERTIFICATE') >= 2)
+    srv.stop()
+
+
+
+class MockLdapServer:
+    """Minimal BER/LDAPv3 mock supporting simple bind and subtree search."""
+    def __init__(self, handler):
+        import socketserver
+        outer = self
+
+        class H(socketserver.BaseRequestHandler):
+            def handle(self):
+                conn = self.request
+                while True:
+                    msg = outer.read_msg(conn)
+                    if msg is None:
+                        return
+                    mid, tag, content = msg
+                    if tag == 0x60:
+                        body = outer.parse_bind(content)
+                        ok = handler('bind', body[0], body[1])
+                        resp = outer.tlv(0x61, bytes([0x0a, 1, 0 if ok else 49]) + b'\x04\x00\x04\x00')
+                        conn.sendall(outer.tlv(0x30, outer.integer(mid) + resp))
+                    elif tag == 0x63:
+                        user = 'alice' if b'alice' in content else ('bob' if b'bob' in content else '')
+                        entry_op = handler('search', user)
+                        if entry_op:
+                            conn.sendall(outer.tlv(0x30, outer.integer(mid) + entry_op))
+                        conn.sendall(outer.tlv(0x30, outer.integer(mid) + outer.tlv(0x65, bytes([0x0a, 1, 0]) + b'\x04\x00\x04\x00')))
+                    elif tag == 0x42:
+                        return
+        self.srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
+        self.srv.daemon_threads = True
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def blen(n):
+        if n < 128:
+            return bytes([n])
+        b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+        return bytes([0x80 | len(b)]) + b
+
+    @staticmethod
+    def tlv(tag, content):
+        return bytes([tag]) + MockLdapServer.blen(len(content)) + content
+
+    @staticmethod
+    def integer(n):
+        if n == 0:
+            return b'\x02\x01\x00'
+        b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+        return b'\x02' + MockLdapServer.blen(len(b)) + b
+
+    @staticmethod
+    def parse_tlv(buf, pos=0):
+        tag = buf[pos]; pos += 1
+        l = buf[pos]; pos += 1
+        if l & 0x80:
+            n = l & 0x7f
+            l = int.from_bytes(buf[pos:pos+n], 'big'); pos += n
+        return tag, buf[pos:pos+l], pos + l
+
+    @staticmethod
+    def recv_exact(conn, n):
+        out = b''
+        while len(out) < n:
+            b = conn.recv(n - len(out))
+            if not b:
+                return None
+            out += b
+        return out
+
+    def read_msg(self, conn):
+        h = self.recv_exact(conn, 2)
+        if not h:
+            return None
+        tag, l = h[0], h[1]
+        if l & 0x80:
+            n = l & 0x7f
+            lb = self.recv_exact(conn, n)
+            if lb is None:
+                return None
+            l = int.from_bytes(lb, 'big')
+        body = self.recv_exact(conn, l)
+        if body is None:
+            return None
+        t, c, _ = self.parse_tlv(body, 0)
+        mid = int.from_bytes(c, 'big')
+        otag, oc, _ = self.parse_tlv(body, 2 + len(c))
+        return mid, otag, oc
+
+    def parse_bind(self, content):
+        tag, v, p = self.parse_tlv(content, 0)
+        tag, name, p = self.parse_tlv(content, p)
+        atag, pw, p = self.parse_tlv(content, p)
+        return name.decode(errors='replace'), pw.decode(errors='replace')
+
+    def entry(self, dn, attrs):
+        parts = []
+        for k, vals in attrs.items():
+            vals_enc = b''.join(self.tlv(0x04, v.encode()) for v in vals)
+            parts.append(self.tlv(0x30, self.tlv(0x04, k.encode()) + self.tlv(0x31, vals_enc)))
+        return self.tlv(0x64, self.tlv(0x04, dn.encode()) + self.tlv(0x30, b''.join(parts)))
+
+
+def test_ldap():
+    def handler(kind, a, b=None):
+        if kind == 'bind':
+            return (a == 'cn=admin,dc=example,dc=test' and b == 'secret') or \
+                   (a == 'uid=alice,dc=example,dc=test' and b == 'alicepass') or \
+                   (a == 'uid=bob,dc=example,dc=test' and b == 'bobpass')
+        if kind == 'search':
+            if a == 'alice':
+                return ldap_srv.entry('uid=alice,dc=example,dc=test', {
+                    'uid': ['alice'], 'mail': ['alice@example.test'],
+                    'memberOf': ['cn=admins,dc=example,dc=test']})
+            if a == 'bob':
+                return ldap_srv.entry('uid=bob,dc=example,dc=test', {
+                    'uid': ['bob'], 'mail': ['bob@example.test'],
+                    'memberOf': ['cn=users,dc=example,dc=test']})
+            return b''
+        return False
+    ldap_srv = MockLdapServer(handler)
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = 'module auth_ldap {\n'
+    mod += '    uri ldap://127.0.0.1:%d\n' % ldap_srv.port
+    mod += '    base dc=example,dc=test\n'
+    mod += '    bind_dn cn=admin,dc=example,dc=test\n'
+    mod += '    bind_password secret\n'
+    mod += '    search_filter "(uid=%s)"\n'
+    mod += '    required_group cn=admins,dc=example,dc=test\n'
+    mod += '    header_map mail X-Auth-Email\n'
+    mod += '    allow_path /health\n'
+    mod += '}\n'
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='ldap')
+    if not wait_port(p):
+        check('ldap: server started', False, srv.output()[-300:])
+        return
+    tok = base64.b64encode(b'alice:alicepass').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('ldap: valid bind + search + group succeeds with mapped headers',
+          st == 200 and b'user=alice' in b and b'email=alice@example.test' in b, (st, b, srv.output()[-300:]))
+    tok = base64.b64encode(b'alice:wrong').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('ldap: wrong password 401', st == 401, (st, b))
+    tok = base64.b64encode(b'bob:bobpass').decode()
+    st, h, b = request(p, '/api/echo', headers={'Authorization': 'Basic ' + tok})
+    check('ldap: missing required group 401', st == 401, (st, b))
+    srv.stop()
+
+
+
+def test_regex():
+    def path_handler(method, path, headers, body):
+        out = ('path=' + path).encode()
+        return 200, {'Content-Type': 'text/plain'}, out
+    bp = free_port()
+    start_http_backend(bp, path_handler)
+    mod = 'module regex {\n'
+    mod += '    rewrite "^/old/(.*)$" "/api/new/$1"\n'
+    mod += '    deny "^/admin(.*)$"\n'
+    mod += '}\n'
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n    proxy /old 127.0.0.1:%d\n' % (bp, bp))
+    srv = Server(conf, name='regex')
+    if not wait_port(p):
+        check('regex: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/old/item?a=1&b=2')
+    check('regex: rewrite path with capture + preserved query',
+          st == 200 and b == b'path=/api/new/item?a=1&b=2', (st, b))
+    st, h, b = request(p, '/admin/x')
+    check('regex: deny rule blocks path', st == 403 and b == b'Forbidden\n', (st, b))
+    srv.stop()
+
+
+def h2_get(port, path, timeout=3.0):
+    import h2.config
+    import h2.connection
+    import h2.events
+    conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding='utf-8'))
+    s = socket.create_connection(('127.0.0.1', port), timeout=timeout)
+    conn.initiate_connection()
+    conn.send_headers(1, [(':method', 'GET'), (':scheme', 'http'),
+                          (':authority', '127.0.0.1'), (':path', path)], end_stream=True)
+    s.sendall(conn.data_to_send())
+    status = None
+    headers = {}
+    body = b''
+    done = False
+    end = time.time() + timeout
+    while not done and time.time() < end:
+        data = s.recv(65536)
+        if not data:
+            break
+        for ev in conn.receive_data(data):
+            if isinstance(ev, h2.events.ResponseReceived):
+                for k, v in ev.headers:
+                    headers[k] = v
+                    if k == ':status':
+                        status = int(v)
+            elif isinstance(ev, h2.events.DataReceived):
+                body += ev.data
+                conn.acknowledge_received_data(ev.flow_controlled_length, ev.stream_id)
+            elif isinstance(ev, h2.events.StreamEnded):
+                done = True
+        out = conn.data_to_send()
+        if out:
+            s.sendall(out)
+    s.close()
+    return status, headers, body
+
+
+def test_h2_modules():
+    try:
+        import h2  # noqa: F401
+    except Exception:
+        skip('h2 modules', 'python h2 not installed')
+        return
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = 'module waf {\n    mode block\n    preset off\n    replace_response "hello world" "hello H2-WAF"\n    add_response_header X-WAF-H2 yes\n}\n'
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    http2 1\n    http2_prior_knowledge 1\n    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='h2mod')
+    if not wait_port(p):
+        check('h2 modules: server started', False, srv.output()[-300:])
+        return
+    st, h, b = h2_get(p, '/api/plain')
+    check('h2 modules: WAF response hook works over HTTP/2',
+          st == 200 and h.get('x-waf-h2') == 'yes' and b == b'hello H2-WAF from backend',
+          (st, h, b))
+    srv.stop()
+
+
+def main():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
+        print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
+        return 2
+    tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
+             test_extproc, test_ldap, test_regex, test_h2_modules, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_acme]
+    try:
+        for t in tests:
+            try:
+                t()
+            except Exception as e:
+                check(t.__name__ + ' exception', False, repr(e))
+    finally:
+        for s in SERVERS:
+            try:
+                s.shutdown()
+                s.server_close()
+            except Exception:
+                pass
+        for p in PROCS:
+            try:
+                if isinstance(p, Server):
+                    p.stop()
+                elif p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=2)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+    shutil.rmtree(TMP, ignore_errors=True)
+    print('module probe: %d passed, %d failed, %d skipped' % (PASS, FAIL, SKIP))
+    return 1 if FAIL else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
