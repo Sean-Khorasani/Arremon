@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 0`.
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 1` (v1.1 appends async completion APIs).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -30,7 +30,8 @@ against no Minnow object files or internal headers.
   request.
 * `mf_status`: `MF_STATUS_OK`, `MF_STATUS_ERR`, `MF_STATUS_AGAIN` (reserved).
   `mf_flow`: `MF_FLOW_CONTINUE`, `MF_FLOW_MODIFIED`, `MF_FLOW_DENY` (request
-  answered via `req_respond`, or response replacement), `MF_FLOW_ERROR`.
+  answered via `req_respond`, or response replacement), `MF_FLOW_ERROR`,
+  `MF_FLOW_PAUSE` (async request hook suspended until `req_resume`).
 * Errors use `mf_error { code; char message[256]; }`. Modules must not log
   secrets. Host logs `module: <message>` at the requested level.
 
@@ -55,11 +56,20 @@ against no Minnow object files or internal headers.
   loader/background threads only (never call inside an event-loop hook);
 * external crypto provider dispatch (`crypto_sign`, `crypto_verify`);
 * WebTransport helpers (`wt_open_stream`, `wt_send_stream`,
-  `wt_send_datagram`) valid inside `mf_wt_ops` callbacks.
+  `wt_send_datagram`) valid inside `mf_wt_ops` callbacks;
+* async request hooks (`async_submit`, `req_resume`, `req_is_alive`):
+  a request hook returns `MF_FLOW_PAUSE`, submits work with `async_submit`
+  (run on the host worker thread pool; `done` executes on the event-loop
+  thread), then calls `req_resume(req, flow)` from any thread to continue
+  dispatch. `req_is_alive` checks whether the client is still connected.
+  Paused requests are bounded by `module_timeout` (504 on expiry) and cleaned
+  up if the client disconnects; paused requests work over HTTP/1.1 and
+  HTTP/2.
 
-Hooks are synchronous today. Modules that need concurrency (OTel export,
-ACME issuance, OpenSSL HTTP) use their own threads started in `init`/`configure`
-and stopped in `shutdown`.
+Other module concurrency (OTel export, ACME issuance, module-owned HTTP
+clients) uses module threads started in `init`/`configure` and stopped in
+`shutdown`. The host `http_request` helper may be called from a module thread
+or from an `async_submit` worker; never call it directly on the event loop.
 
 ## Interfaces
 
@@ -67,9 +77,9 @@ and stopped in `shutdown`.
   `RESPONSE`, `LOG`), priority, optional `compile(m, site, global_text,
   site_text, &cfg)` and `free_site_cfg`, callbacks `on_request`, `on_response`,
   `on_log`. Request phase runs after core API-gateway auth/transforms and
-  before routing/builtins. Response phase runs on buffered proxy/FastCGI
-  responses (HTTP/1 and HTTP/2; HTTP/3 path wired in `server.c`). `on_log` runs
-  at request completion.
+  before routing/builtins and may pause (`MF_FLOW_PAUSE`) for async completion.
+  Response phase runs on buffered proxy/FastCGI responses (HTTP/1 and HTTP/2;
+  HTTP/3 path wired in `server.c`). `on_log` runs at request completion.
 * **Codec** (`mf_codec_ops`): `name` (`br`, `zstd`) + `encode(in, len, level,
   &out, &out_len)`; registered codecs are used by the static cache dynamic
   compression path.
@@ -91,4 +101,18 @@ printf 'name=foo\nsha256=%s\n' "$(sha256sum libminnow_mod_foo.so | cut -d' ' -f1
 
 The module must export only `mf_module_entry_v1` (plus any symbols required by
 optional dependencies), must not call `exit()`, must catch C++ exceptions at
-the boundary, and must not retain request pointers after callbacks return.
+the boundary, and must not retain request pointers after callbacks return
+(except paused requests, which stay valid until `req_resume`).
+
+## Signed manifests
+
+A `.manifest` file may contain `name=`, `sha256=` and optional:
+`sig=ed25519:<base64>` plus `key_id=<id>`. The Ed25519 signature covers the
+canonical payload `name=<name>\nsha256=<sha256 hex>\n`. Trust keys are read from
+`module_trust_dir` directories, `$MF_MODULE_TRUST_DIR` (colon-separated), and
+`/etc/minnow/trusted-keys.d`; each regular file holds a raw 32-byte Ed25519
+public key, 64 hex chars, base64, or a PEM SubjectPublicKeyInfo. The manifest
+`key_id` matches the key filename (with `.pub`/`.key` stripped) or all keys are
+tried when omitted. Invalid signatures are always rejected; hash-only
+manifests are accepted for compatibility unless `require_signed_modules 1` is
+set. `scripts/sign_module_manifest.sh` signs manifests with OpenSSL 3+.
