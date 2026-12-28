@@ -461,6 +461,10 @@ static void finish(Proxy *p, int status) {
  * arrive. Returns 0 = all accepted, 1 = buffered (client queue full),
  * -1 = fatal (client gone); finish() has been called for -1. */
 static int stream_to_client(Proxy *p, const char *data, size_t len) {
+    if (!p->client) {
+        finish(p, 502);
+        return -1;
+    }
     if (p->pending.len) {
         if (buffer_append(&p->pending, data, len)) {
             finish(p, 502);
@@ -487,6 +491,32 @@ static int stream_to_client(Proxy *p, const char *data, size_t len) {
         return 1;
     }
     return 0;
+}
+
+/* STREAM phase body wrapper: transform a body chunk in place before handing
+ * it to the client sink. Length is preserved for HTTP framing. */
+static int stream_body_to_client(Proxy *p, const char *data, size_t len) {
+    if (!len) return 0;
+    if (!p->client || !p->client->stream_body)
+        return stream_to_client(p, data, len);
+    {
+        unsigned char stack[4096];
+        unsigned char *buf = len <= sizeof(stack) ? stack : malloc(len);
+        int r;
+        if (!buf) {
+            finish(p, 502);
+            return -1;
+        }
+        memcpy(buf, data, len);
+        if (p->client->stream_body(p->client->ctx, buf, len)) {
+            if (buf != stack) free(buf);
+            finish(p, 502);
+            return -1;
+        }
+        r = stream_to_client(p, (const char *)buf, len);
+        if (buf != stack) free(buf);
+        return r;
+    }
 }
 
 /* Copy the backend status line verbatim, then the non-hop headers. Framing
@@ -646,7 +676,7 @@ static int proxy_start_stream_late(Proxy *p) {
     }
     buffer_free(&p->response);
     if (p->body.len) {
-        if (stream_to_client(p, p->body.data, p->body.len) < 0) {
+        if (stream_body_to_client(p, p->body.data, p->body.len) < 0) {
             buffer_free(&p->body);
             return -1;
         }
@@ -730,7 +760,7 @@ static void pump_body(Proxy *p) {
         int extra = avail > take;
         if (take) {
             if (p->streaming) {
-                if (stream_to_client(p, p->recv.data + p->parsed, take) < 0)
+                if (stream_body_to_client(p, p->recv.data + p->parsed, take) < 0)
                     return;
             } else {
                 buffer_append(&p->body, p->recv.data + p->parsed, take);
@@ -765,8 +795,8 @@ static void pump_body(Proxy *p) {
                 if (take) {
                     int buffered = 0;
                     if (p->streaming) {
-                        int sr = stream_to_client(p, p->recv.data + p->parsed,
-                                                  take);
+                        int sr = stream_body_to_client(p, p->recv.data + p->parsed,
+                                                       take);
                         if (sr < 0)
                             return;
                         buffered = sr;
@@ -830,7 +860,7 @@ static void pump_body(Proxy *p) {
     } else { /* body_mode == 2: body runs until the backend closes */
         size_t avail = p->recv.len - p->parsed;
         if (p->streaming) {
-            if (stream_to_client(p, p->recv.data + p->parsed, avail) < 0)
+            if (stream_body_to_client(p, p->recv.data + p->parsed, avail) < 0)
                 return;
         } else {
             if (avail && buffer_append(&p->body, p->recv.data + p->parsed,
