@@ -89,7 +89,8 @@ Set `require_signed_modules 1` to require signatures; sign manifests with
 transaction across all workers as a unit; failed module compiles keep the
 previous config active everywhere. `minnow module list` shows loaded modules,
 their filters and phases. Module host APIs include async request hooks, a
-cross-worker shared KV store, external crypto providers and codecs. See
+cross-worker shared KV store, external crypto providers/codecs, STREAM phase
+SSE/WebSocket frame hooks and TLS_HELLO SNI/ALPN selection hooks. See
 `docs/MODULES.md` for the module catalog, configuration directives, security
 model and the public module ABI.
 
