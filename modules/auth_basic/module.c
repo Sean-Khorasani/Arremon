@@ -144,7 +144,8 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ctx->host = host;
     memset(&ops, 0, sizeof(ops));
     ops.size = sizeof(ops); ops.version = 1; ops.name = "basic";
-    ops.phases = MF_FILTER_PHASE_REQUEST; ops.priority = 30;
+    ops.phases = MF_FILTER_PHASE_AUTHN; ops.priority = 30;
+    ops.on_authn = on_request;
     ops.compile = compile_cfg; ops.free_site_cfg = free_cfg;
     ops.on_request = on_request;
     if (host->register_filter((mf_module *)ctx, &ops, err) != MF_STATUS_OK) { free(ctx); return MF_STATUS_ERR; }
