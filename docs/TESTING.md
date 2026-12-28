@@ -9,6 +9,7 @@ optional external tools used by the broader QA runner.
 |---|---|---|
 | `make test` | Full integration suite: HTTP/1.1, TLS, HTTP/2, HTTP/3, QUIC, gateway, logging, caching, ops, probes, module system probe, ML-KEM/ML-DSA KATs | `python3`, `node`, `openssl` CLI; ports `18080–18262` and `3000`/`9000` free |
 | `make modules` | Build first-party modules + `.manifest` files into `build/modules/`; set `MODULE_SIGNING_KEY` to Ed25519-sign manifests (run automatically by `make test`) | C compiler, optional libssl/libcrypto, libpcre2-8, libdl; OpenSSL >= 3 for optional signing |
+| `scripts/generate_sbom.sh out.json ./minnow build/modules` | Generate a CycloneDX-style SBOM covering the core binary, modules, signature metadata and linked shared libraries | `python3` |
 | `python3 test/module_probe.py ./minnow` | Module ABI/loader/signed-manifest checks, two-phase multi-worker reload, async pause/resume/timeout, WAF HTTP + TLS MITM, HTTP/2, Basic/OIDC/LDAP auth, non-blocking forward-auth, PKCS#11/SoftHSM (including external EC/RSA TLS keys on OpenSSL builds), OTel, Brotli/Zstd codecs, regex, ACME module issuance | `python3`, `cryptography`, `PyJWT`, `h2`; optional `softhsm2-util`, `pkcs11-tool`, `openssl` CLI, Go/Pebble |
 | `make test-codecs` | Standalone codec and data-structure unit tests (HPACK, HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory pools, gateway, resolver, QUIC recovery, QUIC) | C compiler |
 | `make test-pq`, `make test-dsa` | ML-KEM / ML-DSA known-answer tests against the NIST ACVP vector subset | C compiler |
@@ -45,7 +46,7 @@ of curl/Python/OpenSSL checks covering:
 - the probes below, plus the ML-KEM and ML-DSA known-answer tests.
 
 The final line is `passed: N failed: 0`; the suite exits nonzero on any
-failure. The 0.6 tree runs 781 checks on this host (736 core + 45 module
+failure. The 0.6 tree runs 800 checks on this host (736 core + 64 module
 checks).
 
 ## Codec and property tests
@@ -77,7 +78,8 @@ Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
 | Script | Scope |
 |---|---|
 | `test/endpoint_probe.py` | Built-in `health_path` and Prometheus `metrics_path` endpoints (including `minnow_build_info{version="..."}`) |
-| `test/module_probe.py` | Hot-pluggable module system: manifest/signature/unsigned checks and Ed25519 trust store, header/response hooks, two-phase multi-worker config/module reload plus abort-on-stage-failure, async request pause/resume over HTTP/1.1 and HTTP/2 with event-loop responsiveness, deny and module_timeout 504 paths, WAF request/response rewriting and TLS-terminating HTTPS-upstream (MITM) reverse-proxy inspection, HTTP/2 WAF hooks, Basic/OIDC/JWT/LDAP auth, non-blocking forward-auth sidecar, PKCS#11 SoftHSM sign/verify and external EC/RSA TLS-key handshakes (OpenSSL builds), OTel collector export, Brotli/Zstd codec modules, regex rewrite/deny, ACME module HTTP-01 issuance |
+| `python3 test/module_bench_gate.py ./minnow` | Module performance gate: static 1 KiB header-filter overhead ratio (median of alternating wrk runs) and 100 live config/module reload cycles with zero failed client requests against `test/module_bench_gates.json` | `wrk` (optional; hot-reload check runs without it) |
+| `test/module_probe.py` | Hot-pluggable module system: manifest/signature/unsigned checks and Ed25519 trust store, header/response hooks, AUTHN registration and UPSTREAM phase deny, cross-worker shared KV incr/set/get/delete/reload persistence, two-phase multi-worker config/module reload plus abort-on-stage-failure, async request pause/resume over HTTP/1.1 and HTTP/2 with event-loop responsiveness, deny and module_timeout 504 paths, WAF request/response rewriting and TLS-terminating HTTPS-upstream (MITM) reverse-proxy inspection, HTTP/2 WAF hooks, Basic/OIDC/JWT/LDAP auth, non-blocking forward-auth sidecar, PKCS#11 SoftHSM sign/verify and external EC/RSA TLS-key handshakes (OpenSSL builds), OTel collector export, Brotli/Zstd codec modules, regex rewrite/deny, ACME module HTTP-01 issuance |
 | `test/session_features_probe.py` | `deny_ip`/`deny_path`, `error_page`, `strict_host`, `max_requests_per_conn`, `route_rate_limit`, `route_mirror`, `admin_token`, `log_rotate_*`, `shutdown_grace`, config hardening (negative sizes, unset `${ENV}` secrets, oversized unix paths), backend `Content-Length` framing, HTTP/2 push |
 | `test/ops_probe.py` | `user`/`group`, `chroot`, `pid_file`, sd_notify readiness/reload/shutdown, fail-closed validation |
 | `test/ops_pause_probe.py` | Manual smoke test for runtime control pause/drain/resume/quit against a server on port 18091 |
