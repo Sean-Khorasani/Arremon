@@ -1152,6 +1152,255 @@ def h2_get(port, path, timeout=3.0):
     return status, headers, body
 
 
+def test_tls_hello_phase():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_tls_hello.so')):
+        check('tls_hello: fixture module built', False)
+        return
+    ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    if not ossl:
+        skip('tls_hello: TLS ClientHello phase', 'openssl CLI missing')
+        return
+    d = os.path.join(TMP, 'tlshello')
+    os.makedirs(d, exist_ok=True)
+
+    def cert_for(name):
+        key = os.path.join(d, name + '.key')
+        crt = os.path.join(d, name + '.crt')
+        r = subprocess.run([ossl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                            '-keyout', key, '-out', crt, '-days', '2',
+                            '-subj', '/CN=%s.test' % name,
+                            '-addext', 'subjectAltName=DNS:%s.test' % name],
+                           capture_output=True, text=True)
+        return crt, key, r.returncode
+
+    c1, k1, r1 = cert_for('alpha')
+    c2, k2, r2 = cert_for('beta')
+    if r1 or r2:
+        check('tls_hello: test certificates generated', False, 'openssl failed')
+        return
+    port = free_port()
+    conf = '''workers 1
+admin_listen @ADMIN@
+module_dir %s
+module test_tls_hello {
+    sni_map alias.test 1
+    alpn_select h2
+}
+server {
+    tls_listen 127.0.0.1:%d
+    server_name alpha.test
+    default_server
+    http2 1
+    tls_cert %s
+    tls_key %s
+    tls_alpn "http/1.1,h2"
+    root %s/static
+}
+server {
+    tls_listen 127.0.0.1:%d
+    server_name beta.test
+    http2 1
+    tls_cert %s
+    tls_key %s
+    tls_alpn "http/1.1,h2"
+    root %s/static
+}
+''' % (MOD_DIR, port, c1, k1, ROOT, port, c2, k2, ROOT)
+    srv = Server(conf, name='tlshello')
+    if not wait_port(port):
+        check('tls_hello: server started', False, srv.output()[-300:])
+        return
+    def tls_probe(sni):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_alpn_protocols(['http/1.1', 'h2'])
+        raw = socket.create_connection(('127.0.0.1', port), timeout=3)
+        ss = ctx.wrap_socket(raw, server_hostname=sni)
+        der = ss.getpeercert(binary_form=True)
+        alpn = ss.selected_alpn_protocol()
+        ss.close()
+        r = subprocess.run([ossl, 'x509', '-inform', 'DER', '-noout', '-subject'],
+                           input=der, capture_output=True)
+        return r.stdout.decode(), alpn
+
+    try:
+        subj_a, alpn_a = tls_probe('alpha.test')
+        subj_alias, alpn_alias = tls_probe('alias.test')
+        check('tls_hello: SNI map selects alternate site certificate',
+              'alpha.test' in subj_a and 'beta.test' in subj_alias,
+              (subj_a, subj_alias))
+        feats = subprocess.run([WS, '--tls-features'], capture_output=True,
+                               text=True).stdout
+        if 'backend=OpenSSL' in feats:
+            check('tls_hello: ALPN override selects h2 on OpenSSL backend',
+                  alpn_a == 'h2' and alpn_alias == 'h2', (alpn_a, alpn_alias))
+        else:
+            skip('tls_hello: ALPN override', 'requires an OpenSSL build of Minnow')
+    finally:
+        srv.stop()
+
+
+def test_stream_phase():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_stream.so')):
+        check('stream: fixture module built', False)
+        return
+    sse_port = free_port()
+    ws_port = free_port()
+    stop = threading.Event()
+    ws_seen = []
+    sse_ls = socket.socket()
+    sse_ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sse_ls.bind(('127.0.0.1', sse_port))
+    sse_ls.listen(8)
+    sse_ls.settimeout(0.2)
+
+    def sse_server():
+        while not stop.is_set():
+            try:
+                c, _ = sse_ls.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                c.settimeout(2)
+                data = b''
+                while b'\r\n\r\n' not in data:
+                    b = c.recv(4096)
+                    if not b:
+                        break
+                    data += b
+                c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+                          b'Transfer-Encoding: chunked\r\n\r\n')
+                for chunk in (b'data: hello stream\n\n', b'data: second stream\n\n'):
+                    c.sendall(('%x\r\n' % len(chunk)).encode() + chunk + b'\r\n')
+                    time.sleep(0.03)
+                c.sendall(b'0\r\n\r\n')
+                time.sleep(0.03)
+            except Exception:
+                pass
+            finally:
+                c.close()
+    threading.Thread(target=sse_server, daemon=True).start()
+
+    ws_ls = socket.socket()
+    ws_ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ws_ls.bind(('127.0.0.1', ws_port))
+    ws_ls.listen(8)
+    ws_ls.settimeout(0.2)
+
+    def ws_read_exact(c, n):
+        b = b''
+        while len(b) < n:
+            x = c.recv(n - len(b))
+            if not x:
+                raise EOFError
+            b += x
+        return b
+
+    def ws_server():
+        while not stop.is_set():
+            try:
+                c, _ = ws_ls.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                c.settimeout(2)
+                line = b''
+                while b'\n' not in line:
+                    x = c.recv(1)
+                    if not x:
+                        raise EOFError
+                    line += x
+                h = ws_read_exact(c, 2)
+                masked = (h[1] & 0x80) != 0
+                ln = h[1] & 0x7f
+                if ln == 126:
+                    ln = int.from_bytes(ws_read_exact(c, 2), 'big')
+                elif ln == 127:
+                    ln = int.from_bytes(ws_read_exact(c, 8), 'big')
+                key = ws_read_exact(c, 4) if masked else None
+                pay = bytearray(ws_read_exact(c, ln))
+                if masked:
+                    for i in range(len(pay)):
+                        pay[i] ^= key[i % 4]
+                ws_seen.append(bytes(pay))
+                reply = b'hello back'
+                c.sendall(bytes([0x81, len(reply)]) + reply)
+                time.sleep(0.15)
+            except Exception:
+                pass
+            finally:
+                c.close()
+    threading.Thread(target=ws_server, daemon=True).start()
+
+    mod = '''module test_stream {
+    body_replace stream STREAM
+    frame_replace hello hi
+}
+'''
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    http2 1\n    http2_prior_knowledge 1\n'
+                                     '    proxy /sse 127.0.0.1:%d\n'
+                                     '    ws /ws 127.0.0.1:%d\n' % (sse_port, ws_port))
+    srv = Server(conf, name='stream')
+    try:
+        if not wait_port(p):
+            check('stream: server started', False, srv.output()[-300:])
+            return
+        st, h, b = request(p, '/sse')
+        check('stream: HTTP/1 SSE body chunk rewritten',
+              st == 200 and h.get('content-type', '').startswith('text/event-stream') and
+              b.count(b'STREAM') == 2 and b'stream' not in b, (st, h, b))
+        st2, h2, b2 = h2_get(p, '/sse')
+        check('stream: HTTP/2 SSE body chunk rewritten',
+              st2 == 200 and b2.count(b'STREAM') == 2 and b'stream' not in b2,
+              (st2, h2, b2))
+        # WebSocket frame filtering both directions, with payload length change.
+        s = socket.create_connection(('127.0.0.1', p), 3)
+        key = base64.b64encode(os.urandom(16)).decode()
+        s.sendall(('GET /ws HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n'
+                   'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+                   'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n'
+                   % (p, key)).encode())
+        hdr = b''
+        while b'\r\n\r\n' not in hdr:
+            x = s.recv(4096)
+            if not x:
+                break
+            hdr += x
+        hs_ok = hdr.startswith(b'HTTP/1.1 101 ')
+        payload = b'hello client'
+        mask = b'\x01\x02\x03\x04'
+        masked = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+        s.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
+        rh = ws_read_exact(s, 2)
+        rl = rh[1] & 0x7f
+        if rl == 126:
+            rl = int.from_bytes(ws_read_exact(s, 2), 'big')
+        rp = ws_read_exact(s, rl)
+        time.sleep(0.2)
+        s.close()
+        check('stream: WebSocket frame rewritten both directions',
+              hs_ok and (rh[0] & 0x0f) == 1 and rp == b'hi back' and
+              ws_seen and ws_seen[0] == b'hi client',
+              (hs_ok, rh, rp, ws_seen))
+    finally:
+        stop.set()
+        try:
+            sse_ls.close()
+        except OSError:
+            pass
+        try:
+            ws_ls.close()
+        except OSError:
+            pass
+        srv.stop()
+
+
 def test_phases_and_kv():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_kv.so')):
         check('kv: fixture module built', False)
@@ -1318,7 +1567,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_h2_modules, test_async_modules, test_tls_hello_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
