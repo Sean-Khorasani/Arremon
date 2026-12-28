@@ -716,7 +716,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (781 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
+| `make test` | Full integration suite (800 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -910,11 +910,12 @@ See [`examples/README.md`](examples/README.md) for setup details.
 Minnow supports optional hot-pluggable modules loaded from `module_dir`:
 `modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
 `pkcs11`, `otel`, `regex`, `codec_brotli`, `codec_zstd`, `wt_echo` and test
-fixtures (`test_headers`, `test_async`). Build them with `make modules` and
+fixtures (`test_headers`, `test_async`, `test_kv`). Build them with `make modules` and
 enable them with `module <name> { ... }` blocks. Request hooks may pause for
 async completion on the host worker pool (used by `extproc` so slow auth
-sidecars do not block the event loop), and config reloads use an all-worker
-stage/commit/abort transaction. Manifests support Ed25519 signatures and a
+sidecars do not block the event loop), filter phases cover request/authn/authz/
+upstream/response/log, a small cross-worker shared KV store is available to
+modules, and config reloads use an all-worker stage/commit/abort transaction. Manifests support Ed25519 signatures and a
 trust-key directory (`module_trust_dir`, `require_signed_modules`); the
 PKCS#11 module is a generic crypto provider and can supply external EC/RSA TLS
 handshake keys on OpenSSL builds. See [`docs/MODULES.md`](docs/MODULES.md) for
