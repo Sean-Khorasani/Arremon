@@ -12,6 +12,7 @@ Modules are optional: a core-only build (`make`) has no module dependencies.
 ```sh
 make                      # core binary (mbedTLS by default)
 make modules              # build + manifest all first-party modules
+make module-wasm          # build only the optional sandboxed wasm host module
 make test                 # builds modules, runs core + module probes
 ```
 
@@ -44,6 +45,7 @@ libraries are dependencies of individual modules, never core:
 | `codec_brotli`, `codec_zstd` | `modules/codec_*` | `dlopen` `libbrotlienc` / `libzstd` |
 | `regex` | `modules/regex` | `libpcre2-8` |
 | `wt_echo` | `modules/wt_echo` | none |
+| `wasm` | `modules/wasm` | none (compact in-process WebAssembly MVP-subset interpreter; no wasmtime) |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
 | `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
 | `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
@@ -438,6 +440,61 @@ module is active, core keeps a small built-in echo fallback for compatibility;
 loading `wt_echo` exercises the public handler ABI (`register_wt`,
 `wt_open_stream`, `wt_send_stream`, `wt_send_datagram`).
 
+### `wasm` — sandboxed WebAssembly filter host
+
+```nginx
+module wasm {
+    wasm_path /etc/minnow/filters/headers.wasm
+    fuel 200000              # per-call instruction budget
+    memory_pages 16          # linear-memory cap in 64 KiB pages (1..64)
+    max_wasm_bytes 1048576   # max .wasm file size (64..4194304)
+    allow request_headers response_headers log time
+}
+```
+
+`wasm` is an optional native module hosting untrusted filter logic. It
+contains a dependency-free WebAssembly 1.0 MVP-subset interpreter (i32/i64,
+structured control flow, direct calls, locals/globals, integer arithmetic,
+bounded linear memory) so no wasmtime runtime is required; guest code has no
+filesystem, network or environment access. Unsupported features (floats,
+tables/`call_indirect`, bulk memory, SIMD, threads, start functions,
+non-function imports) are rejected when the config compiles. The guest ABI is
+documented in ADR 0006; a future wasmtime/WASI component backend can map onto
+the same capability model.
+
+Config directives may be global or in a site `module wasm` block; site blocks
+override `wasm_path`/numeric limits and add to the `allow` set. Capabilities
+are deny-by-default:
+
+| Capability | Allows guest hostcalls |
+|---|---|
+| `request_headers` | `req_header`, `req_header_set`, `req_header_remove`, `req_set_path`, `req_path/method/query/host/client_ip/protocol/sni`, `req_tls` |
+| `request_body` | `req_body` (buffered body read into guest memory, bounded 1 MiB) |
+| `respond` | `req_respond` (synthetic response and `MF_FLOW_DENY`) |
+| `response_headers` | `resp_status`, `resp_status_set`, `resp_header`, `resp_header_set/add/remove` |
+| `response_body` | `resp_body`, `resp_body_set` (bounded 1 MiB) |
+| `kv` | `kv_get`, `kv_set`, `kv_delete`, `kv_incr` (shared host KV store) |
+| `log` | `log` (bounded message copied to the host log) |
+| `time` | `mono_ms` (monotonic milliseconds as i64) |
+
+The guest module exports zero-argument functions returning an `i32`
+`mf_flow` value (`0` continue, `1` modified, `2` deny, `3` error):
+`on_request_headers` and/or `on_response_headers` (at least one required).
+Imports use the `minnow` module namespace, for example
+`(import "minnow" "req_header" (func (param i32 i32 i32 i32) (result i32)))`.
+Hostcalls return `-1` for denied capabilities, missing values or validation
+errors; traps, out-of-bounds memory access and fuel exhaustion become filter
+errors (HTTP 500) with a warning log and never crash the worker. The `.wasm`
+file is read and validated per worker during config compile; hot reload
+loads a new generation atomically and failed compiles keep the previous
+generation active. One interpreter instance per worker and site is used.
+
+See `docs/adr/0006-wasm-host.md` for the full instruction/hostcall subset and
+`test/wasm_asm.py` for small self-contained fixture builders used by
+`test/module_probe.py`. Not yet provided: wasmtime/WASI 0.3 Component Model
+hosting, `.cwasm` AOT cache, streaming guest body-chunk/async hooks, SDK
+templates and Proxy-Wasm compatibility.
+
 ## Security and trust model
 
 * Native modules run in-process with worker privileges. Treat them as trusted
@@ -452,8 +509,11 @@ loading `wt_echo` exercises the public handler ABI (`register_wt`,
 * Worker privilege drop (`user`/`group`/`chroot`) applies to module workers.
   Files a module needs (HSM library, cert/key paths, ACME webroot) must remain
   accessible after the drop/chroot.
-* Untrusted third-party logic belongs in a sidecar (`extproc`) or the planned
-  WASM tier, not in a native module.
+* Untrusted third-party logic belongs in the optional `wasm` filter host
+  (bounded interpreter with capability allowlists) or a sidecar (`extproc`),
+  not in an unsigned native module. The `wasm` host module itself is still a
+  native module and must be installed from a trusted, preferably signed
+  manifest like the other first-party modules.
 
 ## Testing
 
@@ -470,8 +530,11 @@ WAF request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 hooks and async
 resume, Basic/OIDC/JWT/LDAP auth, non-blocking forward-auth, PKCS#11 with
 SoftHSM2 (crypto sign/verify + external EC/RSA TLS keys on OpenSSL builds;
 mbedTLS skips those two checks with explicit skip lines), OpenTelemetry
-export, Brotli/Zstd modules, regex rewriting/deny, and ACME module issuance
-against Pebble when available. It is integrated into `make test`.
+export, Brotli/Zstd modules, regex rewriting/deny, sandboxed WASM filter
+hosting (header/body hostcalls, capability allowlist, fuel trap containment,
+compile-time validation, binary hot reload/failed reload rollback), and ACME
+module issuance against Pebble when available. It is integrated into
+`make test`.
 
 ## ABI for module developers
 
@@ -493,7 +556,10 @@ must release everything. See `docs/ABI.md` and the example modules under
 
 ## Deliberately not done yet
 
-* WASM/component plugin tier (`mod-wasm`) and Proxy-Wasm adapter.
+* wasmtime/WASI 0.3 Component Model backend, `.cwasm` AOT cache, streaming
+  guest body/async hooks and Proxy-Wasm adapter for `mod-wasm` (the optional
+  `wasm` module currently provides a dependency-free MVP-subset interpreter
+  host with capability limits; see ADR 0006).
 * Async handshake offload/kTLS for external TLS keys (EC/RSA external key
   handshakes work synchronously through the generic provider API).
 * Buffered request-body delivery optimization for H2/H3 proxy uploads (the
