@@ -388,6 +388,9 @@ static void dispatch_request(Conn *c);
 static void dispatch_request_tail(Conn *c, int r, int bep);
 static void send_interim_100(Conn *c);
 static void send_error(Conn *c, int status);
+static int server_stream_body(void *ctx, unsigned char *data, size_t len);
+static int server_ws_frame(void *ctx, int direction, int opcode, int fin,
+                           Buffer *payload);
 
 /* ---------- module kernel glue (core side) ---------- */
 static const char *status_text(int status);
@@ -3791,6 +3794,10 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
             conn_update(c);
             return;
         }
+        if (c->mod_req &&
+            (mf_modules_site_caps((unsigned)(c->site - cfg.sites)) &
+             MF_MODCAP_STREAM))
+            ws_set_frame_filter(c->ws, server_ws_frame, c);
         c->state = 3;
         c->ctl_status = 101; /* counted once, when the tunnel closes */
         c->ctl_bytes = 0;
@@ -3864,6 +3871,20 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
     backend_update(c);
     conn_update(c);
     }
+}
+
+/* ---------- module STREAM phase callbacks ---------- */
+static int server_stream_body(void *ctx, unsigned char *data, size_t len) {
+    Conn *c = (Conn *)ctx;
+    if (!c || !c->mod_req) return 0;
+    return mf_modules_stream_body(c->mod_req, data, len);
+}
+
+static int server_ws_frame(void *ctx, int direction, int opcode, int fin,
+                           Buffer *payload) {
+    Conn *c = (Conn *)ctx;
+    if (!c || !c->mod_req) return 0;
+    return mf_modules_stream_ws(c->mod_req, direction, opcode, fin, payload);
 }
 
 /* ---------- TLS client pumps ---------- */
@@ -5999,6 +6020,7 @@ static Conn *h2_new_rc(Conn *pc, H2Stream *st) {
     c->client_io.ctx = c;
     c->client_io.write = client_write_cb;
     c->client_io.read = client_read_cb;
+    c->client_io.stream_body = server_stream_body;
     st->rc = c;
     st->state = H2ST_ACTIVE;
     return c;
@@ -7793,6 +7815,19 @@ typedef struct QuicH3Req {
     MfModRequest *mod_req;
 } QuicH3Req;
 
+static int quic_h3_stream_body(void *ctx, unsigned char *data, size_t len) {
+    QuicH3Req *r = (QuicH3Req *)ctx;
+    if (!r || !r->mod_req) return 0;
+    return mf_modules_stream_body(r->mod_req, data, len);
+}
+
+static int quic_h3_ws_frame(void *ctx, int direction, int opcode, int fin,
+                            Buffer *payload) {
+    QuicH3Req *r = (QuicH3Req *)ctx;
+    if (!r || !r->mod_req) return 0;
+    return mf_modules_stream_ws(r->mod_req, direction, opcode, fin, payload);
+}
+
 #define MF_QUIC_MAX_ISSUED_CIDS 8
 typedef struct {
     int used;
@@ -9291,6 +9326,11 @@ static ssize_t quic_h3_sink_write(void *ctx, const void *data, size_t len) {
             r->streaming = 1;
             accepted = hlen > prev ? hlen - prev : 0;
             tail = r->head.len - hlen;
+            if (tail && r->io.stream_body &&
+                r->io.stream_body(r->io.ctx,
+                                  (unsigned char *)r->head.data + hlen,
+                                  tail))
+                return -1;
             room = quic_h3_out_room(r);
             take = tail < room ? tail : room;
             if (take && buffer_append(&r->outbuf,
@@ -9307,7 +9347,23 @@ static ssize_t quic_h3_sink_write(void *ctx, const void *data, size_t len) {
     {
         size_t room = quic_h3_out_room(r);
         size_t take = len < room ? len : room;
-        if (take && buffer_append(&r->outbuf, p, take)) return -1;
+        if (take && r->io.stream_body) {
+            unsigned char stack[4096];
+            unsigned char *tmp = take <= sizeof(stack) ? stack : malloc(take);
+            if (!tmp) return -1;
+            memcpy(tmp, p, take);
+            if (r->io.stream_body(r->io.ctx, tmp, take)) {
+                if (tmp != stack) free(tmp);
+                return -1;
+            }
+            if (buffer_append(&r->outbuf, tmp, take)) {
+                if (tmp != stack) free(tmp);
+                return -1;
+            }
+            if (tmp != stack) free(tmp);
+        } else if (take && buffer_append(&r->outbuf, p, take)) {
+            return -1;
+        }
         if (take) quic_h3_req_drain(r);
         accepted = take;
     }
@@ -10032,6 +10088,7 @@ hdr_fields:
                     qr->io.ctx = qr;
                     qr->io.write = quic_h3_sink_write;
                     qr->io.read = quic_h3_sink_read;
+                    qr->io.stream_body = quic_h3_stream_body;
                     ws = ws_create_h2(route,
                                       (Slice){ req->path, req->path_len },
                                       fc.client, &qr->io, &stt);
@@ -10040,6 +10097,12 @@ hdr_fields:
                         send_error(&fc, stt ? stt : 502);
                     } else {
                         qr->ws = ws;
+                        qr->mod_req = fc.mod_req;
+                        fc.mod_req = NULL;
+                        if (qr->mod_req &&
+                            (mf_modules_site_caps((unsigned)(site - cfg.sites)) &
+                             MF_MODCAP_STREAM))
+                            ws_set_frame_filter(ws, quic_h3_ws_frame, qr);
                         qr->fd = ws_fd(ws);
                         qr->next = ctx->hs->h3_reqs;
                         ctx->hs->h3_reqs = qr;
@@ -10102,6 +10165,7 @@ hdr_fields:
                     qr->io.ctx = qr;
                     qr->io.write = quic_h3_sink_write;
                     qr->io.read = quic_h3_sink_read;
+                    qr->io.stream_body = quic_h3_stream_body;
                     memset(&qr->rc, 0, sizeof(qr->rc));
                     qr->rc.site = site;
                     qr->rc.cache = &caches[site - cfg.sites];
@@ -12045,6 +12109,7 @@ static void accept_connections(int listener_index) {
         c->client_io.ctx = c;
         c->client_io.write = client_write_cb;
         c->client_io.read = client_read_cb;
+        c->client_io.stream_body = server_stream_body;
         (void)one;
         addr_to_str((struct sockaddr_storage *)&addr, c->client, sizeof(c->client));
         memcpy(c->local_addr, ln->local_addr, sizeof(c->local_addr));
