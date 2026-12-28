@@ -184,11 +184,14 @@ and the local Pebble-based ACME/PKI simulation.
   the headers arrive before the body (Content-Length and chunked framing are
   relayed as-is with end-to-end backpressure; the total is still capped by
   `max_body`).
-- `proxy <prefix> <address|https://address>` — repeat with the same prefix
-  to add more upstreams to a round-robin pool (up to 5 targets); unhealthy
-  targets are skipped using the global `health_check_*` settings. Prefix the
-  address with `https://` to use TLS (verified against the system trust store
-  or `proxy_tls_ca`, controllable with `proxy_tls_verify`)
+- `proxy <prefix> <address|https://address|h2c://address>` — repeat with the
+  same prefix to add more upstreams to a round-robin pool (up to 5 targets);
+  unhealthy targets are skipped using the global `health_check_*` settings.
+  Prefix the address with `https://` to use TLS (verified against the system
+  trust store or `proxy_tls_ca`, controllable with `proxy_tls_verify`), or
+  with `h2c://` to speak HTTP/2 with prior knowledge (gRPC backends; responses
+  are buffered)
+
 - `proxy_cache <seconds>` — cache successful buffered GET proxy responses
   for this many seconds (`0` disables; default `0`); `cache flush` (admin)
   purges both the static and proxy caches
