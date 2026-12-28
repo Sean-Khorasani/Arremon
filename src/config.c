@@ -150,7 +150,9 @@ void config_defaults(Config *cfg) {
     cfg->proxy_tls_verify = 1;
     cfg->proxy_tls_ca[0] = 0;
     cfg->module_dir_count = 0;
+    cfg->module_trust_dir_count = 0;
     cfg->allow_unsigned_modules = 0;
+    cfg->require_signed_modules = 0;
     cfg->module_timeout_ms = 5000;
     cfg->mod_block_count = 0;
     site_defaults(&cfg->sites[0]);
@@ -695,7 +697,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
-            "module_dir", "allow_unsigned_modules", "module_timeout",
+            "module_dir", "module_trust_dir", "allow_unsigned_modules",
+            "require_signed_modules", "module_timeout",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -752,6 +755,19 @@ static int apply_directive(Parser *ps, char **words, int n) {
                         sizeof(cfg->module_dirs[0]), words[1]))
             BAD_VALUE();
         cfg->module_dir_count++;
+    } else if (!strcmp(words[0], "module_trust_dir")) {
+        REQUIRE(2);
+        if (cfg->module_trust_dir_count >= MF_MAX_MODULE_DIRS ||
+            !words[1][0] ||
+            copy_string(cfg->module_trust_dirs[cfg->module_trust_dir_count],
+                        sizeof(cfg->module_trust_dirs[0]), words[1]))
+            BAD_VALUE();
+        cfg->module_trust_dir_count++;
+    } else if (!strcmp(words[0], "require_signed_modules")) {
+        unsigned v;
+        REQUIRE(2);
+        if (parse_uint(words[1], 1, &v)) BAD_VALUE();
+        cfg->require_signed_modules = (int)v;
     } else if (!strcmp(words[0], "allow_unsigned_modules")) {
         unsigned v;
         REQUIRE(2);
