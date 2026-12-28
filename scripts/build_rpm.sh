@@ -4,7 +4,7 @@
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TLS=${1:-mbedtls}
-VER=${2:-0.5}
+VER=${2:-0.6}
 if ! command -v rpmbuild >/dev/null 2>&1; then
     echo "rpmbuild not installed; skipping (.rpm build unavailable)" >&2
     exit 2
