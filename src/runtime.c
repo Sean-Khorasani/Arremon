@@ -16,6 +16,7 @@
 #include "runtime.h"
 #include "logging.h"
 #include "gateway.h"
+#include "module_sys.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -877,10 +878,71 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
         } else {
             buffer_puts(out, "ERR usage: acme [list|clear]");
         }
+    } else if (!strcmp(word, "module")) {
+        if (!arg || !strcmp(arg, "list") || !strcmp(arg, "info")) {
+            mf_modules_admin_list(out);
+        } else {
+            buffer_puts(out, "ERR usage: module list");
+        }
+    } else if (!strcmp(word, "crypto")) {
+        /* crypto sign <provider> <key-uri> <alg> <data>
+         * crypto verify <provider> <key-uri> <alg> <data> <hex-signature> */
+        char *args[6]; int na = 0; char *p = (char *)arg;
+        while (p && *p && na < 6) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            args[na++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = 0;
+        }
+        if (na >= 5 && (!strcmp(args[0], "sign") || !strcmp(args[0], "verify"))) {
+            const char *provider = args[1], *uri = args[2], *alg = args[3],
+                       *data = args[4];
+            char eb[256] = "";
+            if (!strcmp(args[0], "sign")) {
+                unsigned char sig[1024]; size_t slen = sizeof(sig);
+                if (na >= 6) {
+                    buffer_puts(out, "ERR usage: crypto sign <provider> <uri> <alg> <data>");
+                } else if (mf_modules_crypto_sign(provider, uri, alg,
+                                                  (const unsigned char *)data,
+                                                  strlen(data), sig, &slen,
+                                                  sizeof(sig), eb, sizeof(eb))) {
+                    buffer_printf(out, "ERR %s", eb[0] ? eb : "sign failed");
+                } else {
+                    buffer_puts(out, "OK ");
+                    { size_t k; for (k = 0; k < slen; k++) buffer_printf(out, "%02x", sig[k]); }
+                }
+            } else if (na >= 6) {
+                unsigned char sig[1024]; size_t slen = 0, k;
+                const char *hex = args[5];
+                size_t hl = strlen(hex);
+                if (hl % 2 || hl / 2 > sizeof(sig)) {
+                    buffer_puts(out, "ERR bad signature hex");
+                } else {
+                    for (k = 0; k < hl / 2; k++) {
+                        unsigned v = 0;
+                        if (sscanf(hex + k * 2, "%2x", &v) != 1) break;
+                        sig[slen++] = (unsigned char)v;
+                    }
+                    if (slen != hl / 2) buffer_puts(out, "ERR bad signature hex");
+                    else if (mf_modules_crypto_verify(provider, uri, alg,
+                                                      (const unsigned char *)data,
+                                                      strlen(data), sig, slen,
+                                                      eb, sizeof(eb)))
+                        buffer_printf(out, "ERR %s", eb[0] ? eb : "verify failed");
+                    else buffer_puts(out, "OK verified");
+                }
+            } else {
+                buffer_puts(out, "ERR usage: crypto verify <provider> <uri> <alg> <data> <hexsig>");
+            }
+        } else {
+            buffer_puts(out, "ERR usage: crypto sign|verify <provider> <uri> <alg> <data> [hexsig]");
+        }
     } else if (!strcmp(word, "help")) {
         buffer_puts(out, "commands: ping list status <site> stats conns "
                         "pause <site> resume <site> enable <site> "
                         "drain <site> undrain <site> cache flush [site] acme [list|clear] quit "
+                        "module list crypto sign|verify ... "
                         "log_level [silent|error|warn|info|debug] "
                         "log_format [common|json] reload [path]");
     } else {
@@ -933,7 +995,7 @@ static void admin_event(AdminConn *a) {
     }
     for (;;) {
         char *nl = NULL;
-        char line[512];
+        char line[8192];
         size_t len, rem;
         if (a->in.data && a->in.len)
             nl = memchr(a->in.data, '\n', a->in.len);
