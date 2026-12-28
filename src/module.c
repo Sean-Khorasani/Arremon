@@ -8,9 +8,11 @@
 #include "module_sys.h"
 #include "logging.h"
 #include "sha256.h"
+#include "ed25519.h"
 #include "tls_api.h"
 #include <minnow/module.h>
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +25,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/random.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -106,6 +110,9 @@ struct mf_request {
     char *modified_headers;
     size_t modified_headers_len;
     int responded;
+    int paused;
+    int dead;
+    size_t resume_idx;
     int resp_status;
     char *resp_ctype;
     char *resp_headers;
@@ -139,6 +146,139 @@ static Module *g_current_mod;
 static MfWtAdapter g_wt_adapter;
 static int g_wt_adapter_set;
 static const mf_host_api g_host_api;
+
+/* ---------------- module async worker pool + loop wakeup ---------------- */
+extern int ep_fd; /* worker epoll fd (server.c) */
+
+typedef struct ModAsyncJob {
+    struct ModAsyncJob *next;
+    void (*work)(void *);
+    void (*done)(void *);
+    void *arg;
+} ModAsyncJob;
+
+typedef struct ModAsyncDone {
+    struct ModAsyncDone *next;
+    void (*fn)(void *);
+    void *arg;
+} ModAsyncDone;
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int init;
+    int wake_fd;
+    ModAsyncJob *jobs_head, *jobs_tail;
+    ModAsyncDone *done_head, *done_tail;
+    pthread_t threads[2];
+    int nthreads;
+} g_async = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .cond = PTHREAD_COND_INITIALIZER,
+    .wake_fd = -1
+};
+
+static void async_wake(void) {
+    uint64_t one = 1;
+    if (g_async.wake_fd >= 0) (void)!write(g_async.wake_fd, &one, sizeof(one));
+}
+
+static void *async_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        ModAsyncJob *job;
+        pthread_mutex_lock(&g_async.lock);
+        while (!g_async.jobs_head) pthread_cond_wait(&g_async.cond, &g_async.lock);
+        job = g_async.jobs_head;
+        g_async.jobs_head = job->next;
+        if (!g_async.jobs_head) g_async.jobs_tail = NULL;
+        pthread_mutex_unlock(&g_async.lock);
+        if (job->work) job->work(job->arg);
+        if (job->done) {
+            ModAsyncDone *dn = malloc(sizeof(*dn));
+            if (dn) {
+                dn->fn = job->done; dn->arg = job->arg; dn->next = NULL;
+                pthread_mutex_lock(&g_async.lock);
+                if (g_async.done_tail) g_async.done_tail->next = dn;
+                else g_async.done_head = dn;
+                g_async.done_tail = dn;
+                pthread_mutex_unlock(&g_async.lock);
+                async_wake();
+            }
+        }
+        free(job);
+    }
+    return NULL;
+}
+
+/* Called with g_async.lock held. */
+static int async_ensure_locked(void) {
+    int i;
+    if (g_async.init) return 0;
+    g_async.wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (g_async.wake_fd < 0) return -1;
+    if (ep_fd >= 0) {
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.ptr = (void *)(uintptr_t)7u; /* tag 7: module async wake */
+        if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, g_async.wake_fd, &ev) != 0) {
+            close(g_async.wake_fd);
+            g_async.wake_fd = -1;
+            return -1;
+        }
+    }
+    g_async.init = 1;
+    for (i = 0; i < 2; i++) {
+        if (pthread_create(&g_async.threads[i], NULL, async_worker, NULL) == 0) {
+            pthread_detach(g_async.threads[i]);
+            g_async.nthreads++;
+        }
+    }
+    return g_async.nthreads ? 0 : -1;
+}
+
+/* Public-ish internal: called from server event loop on wake event. */
+void mf_modules_async_drain(void) {
+    uint64_t v;
+    if (!g_async.init || g_async.wake_fd < 0) return;
+    while (read(g_async.wake_fd, &v, sizeof(v)) > 0) {}
+    for (;;) {
+        ModAsyncDone *dn;
+        pthread_mutex_lock(&g_async.lock);
+        dn = g_async.done_head;
+        if (dn) {
+            g_async.done_head = dn->next;
+            if (!g_async.done_head) g_async.done_tail = NULL;
+        }
+        pthread_mutex_unlock(&g_async.lock);
+        if (!dn) break;
+        if (dn->fn) dn->fn(dn->arg);
+        free(dn);
+    }
+}
+
+static int host_async_submit(mf_module *m, void (*work)(void *),
+                             void (*done)(void *), void *arg) {
+    ModAsyncJob *job;
+    (void)m;
+    if (!work) return -1;
+    job = malloc(sizeof(*job));
+    if (!job) return -1;
+    job->next = NULL; job->work = work; job->done = done; job->arg = arg;
+    pthread_mutex_lock(&g_async.lock);
+    if (async_ensure_locked()) {
+        pthread_mutex_unlock(&g_async.lock);
+        free(job);
+        return -1;
+    }
+    if (g_async.jobs_tail) g_async.jobs_tail->next = job;
+    else g_async.jobs_head = job;
+    g_async.jobs_tail = job;
+    pthread_cond_signal(&g_async.cond);
+    pthread_mutex_unlock(&g_async.lock);
+    return 0;
+}
 
 static char *dup_str(const char *s) {
     size_t n;
@@ -662,6 +802,55 @@ static int req_respond(mf_request *r, int status, const char *ctype,
     r->responded = 1;
     return 0;
 }
+static void free_request(MfModRequest *req);
+static void module_resume_request(MfModRequest *req, mf_flow flow);
+
+typedef struct ModAsyncResume {
+    MfModRequest *req;
+    mf_flow flow;
+} ModAsyncResume;
+
+static void async_resume_done(void *arg) {
+    ModAsyncResume *ri = (ModAsyncResume *)arg;
+    MfModRequest *req = ri->req;
+    mf_flow flow = ri->flow;
+    free(ri);
+    module_resume_request(req, flow);
+}
+
+static int host_req_resume(mf_request *r, mf_flow flow) {
+    ModAsyncResume *ri;
+    if (!r) return -1;
+    ri = malloc(sizeof(*ri));
+    if (!ri) return -1;
+    ri->req = r; ri->flow = flow;
+    pthread_mutex_lock(&g_async.lock);
+    if (async_ensure_locked()) {
+        pthread_mutex_unlock(&g_async.lock);
+        free(ri);
+        return -1;
+    }
+    {
+        ModAsyncDone *dn = malloc(sizeof(*dn));
+        if (!dn) {
+            pthread_mutex_unlock(&g_async.lock);
+            free(ri);
+            return -1;
+        }
+        dn->fn = async_resume_done; dn->arg = ri; dn->next = NULL;
+        if (g_async.done_tail) g_async.done_tail->next = dn;
+        else g_async.done_head = dn;
+        g_async.done_tail = dn;
+    }
+    pthread_mutex_unlock(&g_async.lock);
+    async_wake();
+    return 0;
+}
+
+static int host_req_is_alive(mf_request *r) {
+    return r && !__atomic_load_n(&r->dead, __ATOMIC_ACQUIRE);
+}
+
 static int req_response_header(mf_request *r, const char *name,
                                const char *value) {
     size_t nl, vl, need;
@@ -1187,7 +1376,10 @@ static const mf_host_api g_host_api = {
     .crypto_verify = host_crypto_verify,
     .wt_open_stream = host_wt_open,
     .wt_send_stream = host_wt_send,
-    .wt_send_datagram = host_wt_dgram
+    .wt_send_datagram = host_wt_dgram,
+    .async_submit = host_async_submit,
+    .req_resume = host_req_resume,
+    .req_is_alive = host_req_is_alive
 };
 
 /* ---------------- module loading ---------------- */
@@ -1285,19 +1477,207 @@ static int sha256_file_hex(const char *path, char hex[65]) {
     return 0;
 }
 
-/* Verify optional manifest (<path>.manifest) hash. Unsigned modules are
- * rejected unless allow_unsigned_modules is enabled. */
-static int verify_module_manifest(const char *path, const char *name,
-                                  const char *sha_hex, int allow_unsigned,
+/* ---------------- manifest signature verification ---------------- */
+
+static int b64std_decode(const char *s, size_t n, unsigned char *out, size_t cap,
+                         size_t *out_len) {
+    static const signed char tbl[256] = {
+        ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+        ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,['P']=15,
+        ['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,['W']=22,['X']=23,
+        ['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,['d']=29,['e']=30,['f']=31,
+        ['g']=32,['h']=33,['i']=34,['j']=35,['k']=36,['l']=37,['m']=38,['n']=39,
+        ['o']=40,['p']=41,['q']=42,['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,
+        ['w']=48,['x']=49,['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,
+        ['4']=56,['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63,
+        ['-']=62,['_']=63
+    };
+    size_t i, o = 0;
+    int val = 0, bits = 0, pad = 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') { pad++; continue; }
+        if (pad) return -1;
+        if (tbl[c] < 0) return -1;
+        val = (val << 6) | tbl[c];
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (o >= cap) return -1;
+            out[o++] = (unsigned char)(val >> bits);
+        }
+    }
+    if (out_len) *out_len = o;
+    return 0;
+}
+
+static int trust_key_extract(const unsigned char *buf, size_t len,
+                             unsigned char pub[32]) {
+    char *text;
+    size_t i, n;
+    /* PEM SubjectPublicKeyInfo for Ed25519: 12-byte prefix + 32-byte key. */
+    if (len > 40 && memmem(buf, len, "BEGIN PUBLIC KEY", 16)) {
+        const char *b = memmem(buf, len, "-----BEGIN PUBLIC KEY-----", 26);
+        const char *e = b ? memmem(b, (size_t)(buf + len - (const unsigned char *)b),
+                                   "-----END PUBLIC KEY-----", 24) : NULL;
+        unsigned char der[128];
+        size_t dl = 0;
+        if (!b || !e) return -1;
+        b += 26;
+        if (b64std_decode(b, (size_t)(e - b), der, sizeof(der), &dl)) return -1;
+        if (dl == 44 && !memcmp(der, "\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00", 12)) {
+            memcpy(pub, der + 12, 32);
+            return 0;
+        }
+        return -1;
+    }
+    while (len && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                   buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+        len--;
+    while (len && (*buf == '\n' || *buf == '\r' || *buf == ' ' || *buf == '\t')) {
+        buf++;
+        len--;
+    }
+    if (len == 32) { memcpy(pub, buf, 32); return 0; }
+    if (len == 64) {
+        for (i = 0; i < 64; i++) {
+            int c = buf[i], v;
+            if (c >= '0' && c <= '9') v = c - '0';
+            else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+            else return -1;
+            if ((i & 1) == 0) pub[i / 2] = (unsigned char)(v << 4);
+            else pub[i / 2] |= (unsigned char)v;
+        }
+        return 0;
+    }
+    /* Single-line base64 raw 32-byte key. */
+    text = malloc(len + 1);
+    if (!text) return -1;
+    memcpy(text, buf, len);
+    text[len] = 0;
+    {
+        size_t nl = 0;
+        char *p = text;
+        n = strlen(p);
+        (void)n;
+        if (b64std_decode(p, strlen(p), pub, 32, &nl) == 0 && nl == 32) {
+            free(text);
+            return 0;
+        }
+    }
+    free(text);
+    return -1;
+}
+
+static int strip_key_id(const char *fname, char *out, size_t cap) {
+    size_t n;
+    snprintf(out, cap, "%s", fname);
+    n = strlen(out);
+    if (n > 4 && !strcmp(out + n - 4, ".pub")) out[n - 4] = 0;
+    else if (n > 4 && !strcmp(out + n - 4, ".key")) out[n - 4] = 0;
+    return 0;
+}
+
+static int verify_with_trust_dir(const char *dir, const char *key_id,
+                                 const unsigned char sig[64],
+                                 const unsigned char *payload, size_t plen) {
+    DIR *d;
+    struct dirent *de;
+    int ok = 0;
+    if (!dir || !dir[0]) return 0;
+    d = opendir(dir);
+    if (!d) return 0;
+    while (!ok && (de = readdir(d)) != NULL) {
+        char path[MF_PATH_LEN * 2], kid[256];
+        unsigned char raw[4096];
+        unsigned char pub[32];
+        FILE *f;
+        size_t n;
+        if (de->d_name[0] == '.') continue;
+        if (key_id && key_id[0]) {
+            strip_key_id(de->d_name, kid, sizeof(kid));
+            if (strcmp(de->d_name, key_id) != 0 && strcmp(kid, key_id) != 0)
+                continue;
+        }
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        f = fopen(path, "rb");
+        if (!f) continue;
+        n = fread(raw, 1, sizeof(raw), f);
+        fclose(f);
+        if (trust_key_extract(raw, n, pub) != 0) continue;
+        if (mf_ed25519_verify(sig, payload, plen, pub)) ok = 1;
+    }
+    closedir(d);
+    return ok;
+}
+
+static int verify_manifest_signature(const Config *cfg, const char *key_id,
+                                     const unsigned char sig[64],
+                                     const unsigned char *payload, size_t plen,
+                                     char *err, size_t errlen) {
+    unsigned i;
+    int tried = 0;
+    if (cfg && cfg->module_trust_dir_count) {
+        for (i = 0; i < cfg->module_trust_dir_count; i++) {
+            tried = 1;
+            if (verify_with_trust_dir(cfg->module_trust_dirs[i], key_id, sig,
+                                      payload, plen))
+                return 0;
+        }
+    }
+    {
+        const char *env = getenv("MF_MODULE_TRUST_DIR");
+        if (env && env[0]) {
+            const char *p = env;
+            while (*p) {
+                const char *c = strchr(p, ':');
+                size_t l = c ? (size_t)(c - p) : strlen(p);
+                if (l) {
+                    char dir[MF_PATH_LEN];
+                    if (l >= sizeof(dir)) l = sizeof(dir) - 1;
+                    memcpy(dir, p, l);
+                    dir[l] = 0;
+                    tried = 1;
+                    if (verify_with_trust_dir(dir, key_id, sig, payload, plen))
+                        return 0;
+                }
+                if (!c) break;
+                p = c + 1;
+            }
+        }
+    }
+    tried = 1;
+    if (verify_with_trust_dir("/etc/minnow/trusted-keys.d", key_id, sig,
+                              payload, plen))
+        return 0;
+    snprintf(err, errlen,
+             "module manifest signature verification failed%s%s%s (trusted keys searched=%d)",
+             key_id && key_id[0] ? " for key_id " : "",
+             key_id && key_id[0] ? key_id : "",
+             key_id && key_id[0] ? "" : "",
+             tried ? 1 : 0);
+    return -1;
+}
+
+/* Verify optional manifest (<path>.manifest) hash and Ed25519 signature.
+ * Missing manifests are rejected unless allow_unsigned_modules is enabled;
+ * signed manifests are always verified against the trust store (an invalid
+ * signature is rejected regardless of allow_unsigned_modules). */
+static int verify_module_manifest(const Config *cfg, const char *path,
+                                  const char *name, const char *sha_hex,
                                   char *err, size_t errlen) {
     char mpath[1100];
     FILE *f;
-    char line[512];
+    char line[1024];
     int have_sha = 0, have_name = 0, match_sha = 0;
+    char sig_b64[1024] = "", key_id[1024] = "";
+    int have_sig = 0;
     snprintf(mpath, sizeof(mpath), "%s.manifest", path);
     f = fopen(mpath, "r");
     if (!f) {
-        if (!allow_unsigned) {
+        if (!cfg->allow_unsigned_modules) {
             snprintf(err, errlen, "missing manifest %s for module '%s' "
                      "(set allow_unsigned_modules 1 or install a signed build)",
                      mpath, name);
@@ -1318,13 +1698,48 @@ static int verify_module_manifest(const char *path, const char *name,
                 snprintf(err, errlen, "manifest name mismatch for module '%s'", name);
                 return -1;
             }
+        } else if (!strncmp(line, "sig=", 4)) {
+            const char *v = line + 4;
+            if (!strncmp(v, "ed25519:", 8)) v += 8;
+            snprintf(sig_b64, sizeof(sig_b64), "%s", v);
+            have_sig = 1;
+        } else if (!strncmp(line, "key_id=", 7)) {
+            snprintf(key_id, sizeof(key_id), "%s", line + 7);
         }
     }
     fclose(f);
-    if (have_name && have_sha && match_sha) return 0;
-    snprintf(err, errlen, "manifest %s is invalid (sha256 %s)", mpath,
-             have_sha ? (match_sha ? "ok" : "mismatch") : "missing");
-    return -1;
+    if (!(have_name && have_sha && match_sha)) {
+        snprintf(err, errlen, "manifest %s is invalid (sha256 %s)", mpath,
+                 have_sha ? (match_sha ? "ok" : "mismatch") : "missing");
+        return -1;
+    }
+    if (have_sig) {
+        unsigned char sig[64];
+        size_t sl = 0;
+        unsigned char payload[256];
+        int plen;
+        if (b64std_decode(sig_b64, strlen(sig_b64), sig, sizeof(sig), &sl) != 0 ||
+            sl != 64) {
+            snprintf(err, errlen, "manifest %s has malformed signature", mpath);
+            return -1;
+        }
+        plen = snprintf((char *)payload, sizeof(payload),
+                        "name=%s\nsha256=%s\n", name, sha_hex);
+        if (plen <= 0 || (size_t)plen >= sizeof(payload))
+            return -1;
+        if (verify_manifest_signature(cfg, key_id, sig, payload,
+                                      (size_t)plen, err, errlen) != 0)
+            return -1;
+        return 0;
+    }
+    if (cfg->require_signed_modules && !cfg->allow_unsigned_modules) {
+        snprintf(err, errlen,
+                 "manifest %s for module '%s' is unsigned "
+                 "(set require_signed_modules 0 or install a signed build)",
+                 mpath, name);
+        return -1;
+    }
+    return 0;
 }
 
 static int copy_module_binary(const char *src, const char *sha_hex,
@@ -1377,8 +1792,7 @@ static int load_one_module(const Config *cfg, const char *name, Module *mod,
         snprintf(err, errlen, "module '%s': cannot read %s", name, path);
         return -1;
     }
-    if (verify_module_manifest(path, name, sha, cfg->allow_unsigned_modules,
-                               err, errlen))
+    if (verify_module_manifest(cfg, path, name, sha, err, errlen))
         return -1;
     if (copy_module_binary(path, sha, runtime_path, sizeof(runtime_path)))
         snprintf(runtime_path, sizeof(runtime_path), "%s", path);
@@ -1744,11 +2158,11 @@ static void deliver_module_response(MfModRequest *req) {
         buffer_append(&hb, req->resp_headers, req->resp_headers_len);
     if (req->resp_ctype && req->resp_ctype[0])
         buffer_printf(&hb, "Content-Type: %s\r\n", req->resp_ctype);
+    req->denied = 1;
     if (req->respond_cb)
         req->respond_cb(req->conn, status, hb.data ? hb.data : "", hb.len,
                         (const char *)req->resp_body, req->resp_body_len);
     buffer_free(&hb);
-    req->denied = 1;
 }
 
 int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
@@ -1813,13 +2227,20 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
             free_request(req);
             return -1;
         }
+        if (fl == MF_FLOW_PAUSE) {
+            req->paused = 1;
+            req->resume_idx = i + 1;
+            if (out) *out = req;
+            return 2;
+        }
         if (fl == MF_FLOW_DENY) {
             if (!req->responded) {
                 req_respond(req, 403, "text/plain; charset=utf-8",
                             "Forbidden\n", 10);
             }
+            if (out) *out = req;
             deliver_module_response(req);
-            break;
+            return 1;
         }
     }
     if (!req->denied && req->headers_modified) {
@@ -1904,8 +2325,65 @@ void mf_modules_log_hook(MfModRequest *req, int status, size_t bytes,
     }
 }
 
+static void module_resume_request(MfModRequest *req, mf_flow flow) {
+    size_t i;
+    int result = 0;
+    if (!req) return;
+    if (__atomic_load_n(&req->dead, __ATOMIC_ACQUIRE)) {
+        free_request(req);
+        return;
+    }
+    req->paused = 0;
+    if (flow == MF_FLOW_DENY) {
+        if (!req->responded) {
+            req_respond(req, 403, "text/plain; charset=utf-8",
+                        "Forbidden\n", 10);
+        }
+        deliver_module_response(req);
+        return;
+    }
+    if (flow == MF_FLOW_ERROR) { result = -1; goto done; }
+    for (i = req->resume_idx; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        mf_flow fl;
+        if (!(f->ops.phases & MF_FILTER_PHASE_REQUEST) || !f->ops.on_request)
+            continue;
+        g_current_mod = f->mod;
+        fl = f->ops.on_request(f->mod->ctx,
+                               f->site_cfg[req->site_index], req);
+        g_current_mod = NULL;
+        if (fl == MF_FLOW_ERROR) { result = -1; goto done; }
+        if (fl == MF_FLOW_PAUSE) {
+            req->paused = 1;
+            req->resume_idx = i + 1;
+            return;
+        }
+        if (fl == MF_FLOW_DENY) {
+            if (!req->responded) {
+                req_respond(req, 403, "text/plain; charset=utf-8",
+                            "Forbidden\n", 10);
+            }
+            deliver_module_response(req);
+            return;
+        }
+    }
+    if (!req->denied && req->headers_modified) {
+        if (build_modified_headers(req)) { result = -1; goto done; }
+    }
+done:
+    if (__atomic_load_n(&req->dead, __ATOMIC_ACQUIRE)) {
+        free_request(req);
+        return;
+    }
+    mf_server_module_resume_request(req->conn, result);
+}
+
 void mf_modules_request_end(MfModRequest *req) {
     if (!req) return;
+    if (req->paused) {
+        __atomic_store_n(&req->dead, 1, __ATOMIC_RELEASE);
+        return;
+    }
     free_request(req);
 }
 
