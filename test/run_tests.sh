@@ -2204,6 +2204,11 @@ GZCONF=$TMP/gzserver.conf
 cat > "$GZCONF" <<EOF
 workers 1
 admin_listen none
+module_dir $DIR/build/modules
+module codec_brotli {
+}
+module codec_zstd {
+}
 server {
     listen 127.0.0.1:18130
     root $GZROOT
@@ -2891,6 +2896,34 @@ if make -s test-dsa; then
     ok "ML-DSA KAT (keygen/sign/verify/format checks, all 3 parameter sets)"
 else
     bad "ML-DSA KAT"
+fi
+
+# --- Hot-pluggable module system -------------------------------------------
+echo
+echo "--- Module system ---"
+if [ -x "$DIR/build/modules/libminnow_mod_waf.so" ] || [ -f "$DIR/build/modules/libminnow_mod_waf.so" ]; then
+    MOD_RC=0
+    MOD_OUT=$(python3 test/module_probe.py "$WS" 2>$TMP/mod.err) || MOD_RC=$?
+    while IFS= read -r qline; do
+        case "$qline" in
+            MOD-PASS\ *)
+                ok "modules: ${qline#MOD-PASS }"
+                ;;
+            MOD-FAIL\ *)
+                bad "modules: ${qline#MOD-FAIL }"
+                ;;
+            MOD-SKIP\ *)
+                echo "skip - modules: ${qline#MOD-SKIP }"
+                ;;
+        esac
+    done <<EOF
+$MOD_OUT
+EOF
+    if [ "$MOD_RC" -ne 0 ]; then
+        bad "module_probe exited rc=$MOD_RC ($(head -2 $TMP/mod.err))"
+    fi
+else
+    bad "module system: module build artifacts missing (run make modules)"
 fi
 
 echo
