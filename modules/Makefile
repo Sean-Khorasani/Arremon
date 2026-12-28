@@ -1,0 +1,54 @@
+# Minnow first-party / fixture modules.
+# Usage: make -C modules [TOP=../..] [BUILD=../build/modules]
+TOP ?= ..
+BUILD ?= $(TOP)/build/modules
+CC ?= gcc
+CFLAGS ?= -O2 -Wall -Wextra -g0
+MOD_CFLAGS = $(CFLAGS) -fPIC -fvisibility=hidden -Wno-deprecated-declarations -DMF_ACME_OPENSSL -I$(TOP)/include
+
+# module-name:source-directory (no spaces)
+MODULES := \
+  test_headers:test_headers \
+  waf:waf \
+  pkcs11:pkcs11 \
+  auth_basic:auth_basic \
+  oidc:auth_oidc \
+  otel:otel \
+  acme:acme \
+  extproc:extproc \
+  codec_brotli:codec_brotli \
+  codec_zstd:codec_zstd \
+  wt_echo:wt_echo \
+  auth_ldap:auth_ldap \
+  regex:regex
+
+# Per-module extra link flags (spaces allowed here).
+LIBS_test_headers :=
+LIBS_waf :=
+LIBS_pkcs11 := -ldl
+LIBS_auth_basic :=
+LIBS_oidc := -lcrypto
+LIBS_otel :=
+LIBS_acme := -lssl -lcrypto
+LIBS_extproc :=
+LIBS_codec_brotli := -ldl
+LIBS_codec_zstd := -ldl
+LIBS_wt_echo :=
+LIBS_auth_ldap := -ldl -lpthread
+LIBS_regex := -lpcre2-8
+
+MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
+all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))
+
+define MOD_RULE
+$(BUILD)/libminnow_mod_$(1).so: $(TOP)/modules/$(2)/*.c $(TOP)/modules/common/*.h $(TOP)/include/minnow/*.h
+	@mkdir -p $(BUILD)
+	$(CC) $(MOD_CFLAGS) -shared -Wl,-z,now -Wl,-z,relro -o $$@ $$(wildcard $(TOP)/modules/$(2)/*.c) $$(LIBS_$(1))
+	@printf 'name=$(1)\nsha256=' > $$@.manifest; sha256sum $$@ | cut -d' ' -f1 >> $$@.manifest
+endef
+
+$(foreach m,$(MODULES),$(eval $(call MOD_RULE,$(word 1,$(subst :, ,$(m))),$(word 2,$(subst :, ,$(m))))))
+
+clean:
+	rm -rf $(BUILD)
+.PHONY: all clean
