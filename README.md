@@ -389,8 +389,19 @@ non-ECH clients continue normally. Inspect the linked build with
 
 ### ACME HTTP-01 and certificate reload
 
-Minnow is not an ACME client (use certbot, lego, acme.sh or similar), but it
-answers HTTP-01 challenges and rotates certificates without a restart:
+Minnow answers ACME HTTP-01 challenges, rotates certificates without a
+restart, and (OpenSSL builds) includes a built-in ACME client:
+
+```sh
+# Issue a certificate via HTTP-01; the token is written into <webroot>
+# (served by acme_challenge_dir) and the account key is reused on later runs.
+./minnow --acme-issue https://acme-v02.api.letsencrypt.org/directory \
+    example.com /var/www/acme /etc/minnow/cert.pem /etc/minnow/key.pem \
+    /etc/minnow/account.pem
+# Set MF_ACME_INSECURE=1 and/or MF_ACME_CA=<bundle.pem> for local test CAs.
+```
+
+External clients (certbot, lego, acme.sh) work equally well:
 
 ```nginx
 acme_renew_hook "systemctl reload minnow"   # global, optional
