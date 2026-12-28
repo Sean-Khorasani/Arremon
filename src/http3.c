@@ -315,6 +315,7 @@ typedef struct {
     size_t req_trailer_count;
     Buffer capsule_buf;
     int req_deferred;         /* serve() returned H3_SERVE_DEFERRED */
+    int req_paused;           /* serve() returned H3_SERVE_PAUSED */
     int req_streamed;         /* serve_stream() took ownership of request */
     uint64_t req_body_total;  /* DATA payload octets seen (streamed path) */
     int req_denied;           /* request-body filter rejected the request */
@@ -1109,6 +1110,12 @@ static int h3_invoke_serve(H3Conn *h3, H3Stream *st, H3Response *resp) {
         st->req_deferred = 1;
         return 1;
     }
+    if (r == H3_SERVE_PAUSED) {
+        memset(resp, 0, sizeof(*resp));
+        resp->body_fd = -1;
+        st->req_paused = 1;
+        return 2;
+    }
     if (r != 0 || resp->status < 100 || resp->status > 999) {
         h3_free_response(resp);
         resp->status = 500;
@@ -1137,12 +1144,21 @@ static uint64_t h3_start_connect(H3Conn *h3, H3Stream *st) {
         if (h3->peer.h3_datagram != 1)
             return H3_ERR_MESSAGE_ERROR;
     }
-    if (h3_invoke_serve(h3, st, &resp)) {
-        /* Deferred (asynchronous) response: the callback now owns the
-         * request data copy; release the cached request state. */
-        h3_stream_release_request(h3, st);
-        st->req_served = 1;
-        return 0;
+    {
+        int sr = h3_invoke_serve(h3, st, &resp);
+        if (sr == 2) {
+            /* Paused by an async module hook: keep request state until the
+             * server resumes/responds or the stream is reset. */
+            st->req_served = 1;
+            return 0;
+        }
+        if (sr) {
+            /* Deferred (asynchronous) response: the callback owns any data
+             * copies; release the cached request state. */
+            h3_stream_release_request(h3, st);
+            st->req_served = 1;
+            return 0;
+        }
     }
     keep_open = st->is_connect && resp.status >= 200 && resp.status < 300;
     if (keep_open && st->is_wt_connect) {
@@ -1206,10 +1222,17 @@ static uint64_t h3_finalize_request(H3Conn *h3, H3Stream *st) {
     }
     if (st->has_content_length && st->content_length != st->req_body.len)
         return H3_ERR_MESSAGE_ERROR;
-    if (h3_invoke_serve(h3, st, &resp)) {
-        h3_stream_release_request(h3, st);
-        st->req_served = 1;
-        return 0;
+    {
+        int sr = h3_invoke_serve(h3, st, &resp);
+        if (sr == 2) {
+            st->req_served = 1;
+            return 0; /* keep request state alive while module hook is paused */
+        }
+        if (sr) {
+            h3_stream_release_request(h3, st);
+            st->req_served = 1;
+            return 0;
+        }
     }
     rc = (uint64_t)h3_build_response(h3, st, &resp, 0);
     h3_free_response(&resp);
@@ -1920,7 +1943,8 @@ uint64_t h3_conn_on_stream(H3Conn *h3, uint64_t stream_id, uint64_t offset,
             return h3_fail(h3, H3_ERR_FRAME_ERROR);
         rc = h3_finalize_request(h3, st);
         if (rc) return h3_fail(h3, rc);
-        if (st->resp_body_fd < 0 && !st->req_deferred && !st->req_streamed)
+        if (st->resp_body_fd < 0 && !st->req_deferred &&
+            !st->req_streamed && !st->req_paused)
             st->finished = 1;
     }
     return 0;
@@ -2256,6 +2280,10 @@ uint64_t h3_conn_respond_headers(H3Conn *h3, uint64_t stream_id, int status,
     if (rc) return rc;
     st->resp_started = 1;
     st->req_deferred = 0;
+    if (st->req_paused) {
+        h3_stream_release_request(h3, st);
+        st->req_paused = 0;
+    }
     return 0;
 }
 
@@ -2274,6 +2302,10 @@ uint64_t h3_conn_respond(H3Conn *h3, uint64_t stream_id, int status,
     if (rc) return rc;
     st->resp_started = 1;
     st->req_deferred = 0;
+    if (st->req_paused) {
+        h3_stream_release_request(h3, st);
+        st->req_paused = 0;
+    }
     if (fin)
         rc = h3_conn_send_data(h3, stream_id, body, body_len, 1);
     else if (body_len)
