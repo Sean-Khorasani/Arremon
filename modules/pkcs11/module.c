@@ -254,12 +254,14 @@ static int alg_to_mech(P11 *p, const char *alg, int verify_op,
         pss->hashAlg = CKM_SHA256; pss->mgf = CKG_MGF1_SHA256; pss->sLen = 32;
         mech->mechanism = CKM_SHA256_RSA_PKCS_PSS;
         mech->pParameter = pss; mech->ulParameterLen = sizeof(*pss);
+    } else if (!strcasecmp(alg, "ECDSA-RAW")) {
+        mech->mechanism = CKM_ECDSA;
     } else if (!strcasecmp(alg, "ES256")) {
         if (p->host->sha256(in, inlen, digest)) { set_err(err, "pkcs11: hash failed"); return -1; }
         mech->mechanism = CKM_ECDSA;
         *data = digest; *dlen = 32;
     } else {
-        set_err(err, "pkcs11: unsupported algorithm (use RS256/RS384/RS512/PS256/ES256)");
+        set_err(err, "pkcs11: unsupported algorithm (use RS256/RS384/RS512/PS256/ES256/ECDSA-RAW)");
         return -1;
     }
     (void)verify_op;
