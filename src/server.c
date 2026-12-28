@@ -17,6 +17,7 @@
 #include "http2.h"
 #include "http3.h"
 #include "logging.h"
+#include "module_sys.h"
 #include "pool.h"
 #include "quic.h"
 #include "quic_recovery.h"
@@ -210,6 +211,7 @@ struct Conn {
     int rewrite_used;       /* rewrite rule already applied */
     unsigned retry_after;   /* seconds; Retry-After for a 429 response */
     int proxy_cache_candidate; /* response may be stored in the proxy cache */
+    MfModRequest *mod_req;   /* module kernel per-request handle */
     /* Streaming request upload (HTTP/1 proxy/FastCGI) */
     int stream_upload;
     int upload_chunked;
@@ -368,6 +370,144 @@ static void handle_write(Conn *c);
 static void dispatch_request(Conn *c);
 static void send_interim_100(Conn *c);
 static void send_error(Conn *c, int status);
+
+/* ---------- module kernel glue (core side) ---------- */
+static const char *status_text(int status);
+static void conn_out_reset(Conn *c);
+static void conn_update(Conn *c);
+static void gateway_filter_response(Conn *c);
+static void server_module_respond(void *conn, int status, const char *headers,
+                                  size_t headers_len, const char *body,
+                                  size_t body_len) {
+    Conn *c = (Conn *)conn;
+    int is_head;
+    const char *text;
+    const char *reqid;
+    char alt[64] = "";
+    Buffer *out;
+    if (!c) return;
+    is_head = slice_ieq(c->req.method, "HEAD");
+    text = status_text(status);
+    reqid = c->req_id[0] ? c->req_id : "-";
+    out = &c->out;
+    conn_out_reset(c);
+    if (c->site && c->site->quic_listen_count)
+        snprintf(alt, sizeof(alt), "Alt-Svc: h3=\":%u\"; ma=86400\r\n",
+                 (unsigned)c->site->quic_listen[0].port);
+    buffer_printf(out, "HTTP/1.1 %d %s\r\nDate: %s\r\n", status, text,
+                  http_date_now());
+    if (headers && headers_len) buffer_append(out, headers, headers_len);
+    if (!headers || !headers_len)
+        buffer_puts(out, "Content-Type: text/plain; charset=utf-8\r\n");
+    buffer_printf(out, "Content-Length: %zu\r\n%sX-Request-Id: %s\r\n"
+                       "Connection: %s\r\n\r\n",
+                  body_len, alt, reqid,
+                  c->req.keep_alive ? "keep-alive" : "close");
+    if (!is_head && body && body_len) buffer_append(out, body, body_len);
+    c->state = 2;
+    c->ctl_status = status;
+    c->ctl_bytes = is_head ? 0 : body_len;
+    dl_clear(c);
+    gateway_filter_response(c);
+    conn_update(c);
+}
+
+static int module_request_hook_raw(Conn *c, const char *raw, size_t raw_len,
+                                   int is_tls) {
+    MfModReqCtx ctx;
+    char qbuf[2048], method_buf[32], target_buf[MF_PATH_LEN + 2048], host_buf[512];
+    int r;
+    if (!c || !c->site) return 0;
+    {
+        unsigned si = (unsigned)(c->site - cfg.sites);
+        if (!mf_modules_site_caps(si)) return 0;
+    }
+    memset(&ctx, 0, sizeof(ctx));
+    method_buf[0] = target_buf[0] = host_buf[0] = 0;
+    if (c->req.method.p && c->req.method.n) {
+        size_t n = c->req.method.n < sizeof(method_buf) - 1 ? c->req.method.n : sizeof(method_buf) - 1;
+        memcpy(method_buf, c->req.method.p, n); method_buf[n] = 0;
+    }
+    if (c->req.target.p && c->req.target.n) {
+        size_t n = c->req.target.n < sizeof(target_buf) - 1 ? c->req.target.n : sizeof(target_buf) - 1;
+        memcpy(target_buf, c->req.target.p, n); target_buf[n] = 0;
+    }
+    if (c->req.host.p && c->req.host.n) {
+        size_t n = c->req.host.n < sizeof(host_buf) - 1 ? c->req.host.n : sizeof(host_buf) - 1;
+        memcpy(host_buf, c->req.host.p, n); host_buf[n] = 0;
+    }
+    ctx.method = method_buf;
+    ctx.target = target_buf;
+    ctx.path = c->path;
+    qbuf[0] = 0;
+    if (c->req.target.p && c->req.target.n) {
+        const char *qm = memchr(c->req.target.p, '?', c->req.target.n);
+        if (qm) {
+            size_t ql = (size_t)(c->req.target.p + c->req.target.n - qm - 1);
+            if (ql >= sizeof(qbuf)) ql = sizeof(qbuf) - 1;
+            memcpy(qbuf, qm + 1, ql);
+            qbuf[ql] = 0;
+        }
+    }
+    ctx.query = qbuf;
+    ctx.host = host_buf;
+    ctx.client_ip = c->client;
+    ctx.local_addr = c->local_addr;
+    ctx.protocol = c->is_h2 ? "HTTP/2" : (c->fake ? "HTTP/3" : "HTTP/1.1");
+    ctx.sni = "";
+    ctx.server_name = (c->site->name_count && c->site->names[0].name[0])
+                          ? c->site->names[0].name : "default";
+    ctx.is_tls = is_tls;
+    ctx.site_index = (unsigned)(c->site - cfg.sites);
+    ctx.raw_headers = raw;
+    ctx.raw_headers_len = raw_len;
+    ctx.body = c->req.body;
+    ctx.body_len = c->req.body_len;
+    ctx.keep_alive = c->req.keep_alive;
+    ctx.is_head = slice_ieq(c->req.method, "HEAD");
+    ctx.conn = c;
+    ctx.respond = server_module_respond;
+    r = mf_modules_request_hook(&ctx, &c->mod_req);
+    if (r < 0) {
+        send_error(c, 500);
+        conn_update(c);
+        return -1;
+    }
+    if (r == 0 && c->mod_req) {
+        const char *mp = mf_modules_request_path(c->mod_req);
+        if (mp && strcmp(mp, c->path) != 0 && strlen(mp) < sizeof(c->path))
+            strcpy(c->path, mp);
+    }
+    return r;
+}
+
+static int module_request_hook(Conn *c) {
+    const char *raw;
+    size_t raw_len;
+    if (!c || !c->site) return 0;
+    if (!mf_modules_site_caps((unsigned)(c->site - cfg.sites))) return 0;
+    if (c->gw_req_headers_active) {
+        raw = c->gw_req_headers.data ? c->gw_req_headers.data : "";
+        raw_len = c->gw_req_headers.len;
+    } else {
+        raw = c->in.data ? c->in.data : "";
+        raw_len = c->req.header_len;
+    }
+    return module_request_hook_raw(c, raw, raw_len, c->tls != NULL);
+}
+
+static const char *dispatch_raw_headers(Conn *c, size_t *len_out) {
+    const char *raw = c->gw_req_headers_active
+                          ? (c->gw_req_headers.data ? c->gw_req_headers.data : "")
+                          : (c->in.data ? c->in.data : "");
+    size_t len = c->gw_req_headers_active ? c->gw_req_headers.len
+                                          : c->req.header_len;
+    size_t mlen = 0;
+    const char *mod = mf_modules_request_headers(c->mod_req, &mlen);
+    if (mod) { raw = mod; len = mlen; }
+    if (len_out) *len_out = len;
+    return raw;
+}
 static void conn_update(Conn *c);
 static void arm_request_deadline(Conn *c);
 static void addr_to_str(const struct sockaddr_storage *addr, char *out,
@@ -454,6 +594,11 @@ static void conn_close(Conn *c) {
                                    : (unsigned)MF_LOG_FORMAT_COMMON,
                            lat_us);
         }
+        if (c->mod_req) {
+            mf_modules_log_hook(c->mod_req, log_status, log_bytes, lat_us);
+            mf_modules_request_end(c->mod_req);
+            c->mod_req = NULL;
+        }
         }
     }
     if (c->entry) { cache_release(c->cache, c->entry); c->entry = NULL; }
@@ -519,6 +664,17 @@ static void dl_sweep(void) {
 
 static const char *status_text(int status) {
     switch (status) {
+    case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
+    case 206: return "Partial Content";
+    case 301: return "Moved Permanently";
+    case 302: return "Found";
+    case 303: return "See Other";
+    case 304: return "Not Modified";
+    case 307: return "Temporary Redirect";
+    case 308: return "Permanent Redirect";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
@@ -3309,6 +3465,7 @@ static int try_stream_upload(Conn *c) {
     char path[MF_PATH_LEN];
     Slice q;
     Route *route;
+    if (!c || !c->site) return 0;
     if (c->is_h2 || c->fake || c->stream_upload) return 0;
     if (slice_ieq(c->req.method, "GET") || slice_ieq(c->req.method, "HEAD") ||
         slice_ieq(c->req.method, "OPTIONS"))
@@ -3336,6 +3493,7 @@ static int try_stream_upload(Conn *c) {
 static void dispatch_request(Conn *c) {
     /* Assign a unique request ID for tracing (honors a client-supplied
      * X-Request-Id). */
+    if (!c || !c->site) return;
     c->req_start_us = now_us();
     gateway_reset_request(c);
     if (mf_ctl) {
@@ -3414,6 +3572,16 @@ static void dispatch_request(Conn *c) {
             c->site->req_header_remove_count) {
             if (gateway_apply_request(c, c->in.data, c->req.header_len)) return;
         }
+        if (mf_modules_site_caps((unsigned)(c->site - cfg.sites))) {
+            if (module_request_hook(c)) return;
+            if (c->mod_req) {
+                const char *mp = mf_modules_request_path(c->mod_req);
+                if (mp && strcmp(mp, c->path) != 0 &&
+                    strlen(mp) < sizeof(c->path)) {
+                    strcpy(c->path, mp);
+                }
+            }
+        }
         if (r) {
             send_error(c, r);
             conn_update(c);
@@ -3425,6 +3593,7 @@ static void dispatch_request(Conn *c) {
         }
     }
     /* h2c Upgrade (RFC 9113 §3.2): only when h2 is enabled for this site. */
+    if (!c->site) return;
     if (c->site->http2 && !c->is_h2 && check_upgrade_h2(c)) {
         send_upgrade_h2(c);
         return;
@@ -3495,11 +3664,17 @@ static void dispatch_request(Conn *c) {
         return;
     }
     {
-        const char *raw_headers = c->gw_req_headers_active
-                                      ? c->gw_req_headers.data : c->in.data;
+        size_t raw_headers_len = 0;
+        const char *raw_headers = dispatch_raw_headers(c, &raw_headers_len);
         HttpRequest req2 = c->req;
-        if (c->gw_req_headers_active)
-            req2.header_len = c->gw_req_headers.len;
+        if (c->mod_req) {
+            const char *mt = mf_modules_request_target(c->mod_req);
+            if (mt) { req2.target.p = mt; req2.target.n = strlen(mt); }
+        }
+        if (c->gw_req_headers_active || c->mod_req) {
+            req2.header_len = raw_headers_len;
+            req2.wire_len = raw_headers_len + req2.body_len;
+        }
     if (route->type == ROUTE_PROXY && c->site->proxy_cache_ttl > 0 &&
         !c->is_h2 && !c->fake && c->req.method.n == 3 &&
         !memcmp(c->req.method.p, "GET", 3) && !c->req.cache_no_cache) {
@@ -3779,7 +3954,9 @@ static int parse_and_dispatch(Conn *c) {
                        c->site->max_body);
     if (r == 1) { /* need more data: emit 100 Continue if headers complete */
         if (c->req.header_len > 0 && !c->is_h2 && !c->fake &&
-            (c->req.chunked || c->req.wire_len > c->req.header_len)) {
+            (c->req.chunked || c->req.wire_len > c->req.header_len) &&
+            !(c->site && (mf_modules_site_caps((unsigned)(c->site - cfg.sites)) &
+                          MF_MODCAP_REQUEST))) {
             if (try_stream_upload(c)) return 0;
         }
         if (c->req.header_len > 0 && !c->body_deadline_armed && !c->is_h2) {
@@ -4130,6 +4307,14 @@ static void h2_send_rst_raw(H2Session *s, uint32_t stream_id, uint32_t code) {
 static void h2_reset_conn_request(Conn *c, int log_and_stat) {
     Backend *backend = c->backend;
     CacheEntry *entry = c->entry;
+    uint64_t mod_lat_us = c->req_start_us ? now_us() - c->req_start_us : 0;
+    if (c->mod_req) {
+        if (log_and_stat)
+            mf_modules_log_hook(c->mod_req, c->ctl_status, c->ctl_bytes,
+                                mod_lat_us);
+        mf_modules_request_end(c->mod_req);
+        c->mod_req = NULL;
+    }
     if (log_and_stat && c->req_id[0]) {
         uint64_t lat_us = c->req_start_us ? now_us() - c->req_start_us : 0;
         mf_log_request(c->req_id, c->client, c->req.method, c->req.target,
@@ -6659,8 +6844,17 @@ static void finish_request(Conn *c) {
                                        : (unsigned)MF_LOG_FORMAT_COMMON,
                            lat_us);
         }
+        if (c->mod_req) {
+            mf_modules_log_hook(c->mod_req, c->ctl_status, c->ctl_bytes,
+                                finish_lat_us);
+            mf_modules_request_end(c->mod_req);
+            c->mod_req = NULL;
+        }
         c->req_id[0] = 0; /* request is complete; a new one gets a new ID */
         c->req_start_us = 0;
+    } else if (c->mod_req) {
+        mf_modules_request_end(c->mod_req);
+        c->mod_req = NULL;
     }
     c->sent_100_continue = 0;
     c->body_deadline_armed = 0;
@@ -6935,16 +7129,6 @@ static void handle_backend_done(Conn *c) {
     if (response) {
         uint64_t body_bytes = 0;
         int resp_status = response_status_body(response, &body_bytes);
-        if (c->proxy_cache_candidate && resp_status == 200 &&
-            c->site->proxy_cache_ttl > 0 && response->data &&
-            response->len > 0 &&
-            response->len <= c->site->proxy_cache_max) {
-            char target[MF_PATH_LEN + 512];
-            if (request_target_string(c, target, sizeof(target)) == 0)
-                proxy_cache_store((unsigned)(c->site - cfg.sites), target,
-                                  response->data, response->len,
-                                  c->site->proxy_cache_ttl, now_ms());
-        }
         backend_ep_detach(c);
         c->fast_valid = 0;
         c->fast_sending = 0;
@@ -6955,6 +7139,29 @@ static void handle_backend_done(Conn *c) {
         response_insert_reqid(&c->out, c->req_id);
         c->ctl_status = resp_status;
         c->ctl_bytes = body_bytes;
+        if (c->mod_req) {
+            int mr = mf_modules_response_hook(c->mod_req, &c->out);
+            if (mr < 0) {
+                send_error(c, 500);
+                c->state = 2;
+                conn_update(c);
+                return;
+            }
+            if (mr > 0) {
+                resp_status = response_status_body(&c->out, &body_bytes);
+                c->ctl_status = resp_status;
+                c->ctl_bytes = body_bytes;
+            }
+        }
+        if (c->proxy_cache_candidate && resp_status == 200 &&
+            c->site->proxy_cache_ttl > 0 && c->out.data &&
+            c->out.len > 0 && c->out.len <= c->site->proxy_cache_max) {
+            char target[MF_PATH_LEN + 512];
+            if (request_target_string(c, target, sizeof(target)) == 0)
+                proxy_cache_store((unsigned)(c->site - cfg.sites), target,
+                                  c->out.data, c->out.len,
+                                  c->site->proxy_cache_ttl, now_ms());
+        }
         maybe_gzip_upstream_response(c);
         gateway_filter_response(c);
     } else {
@@ -7473,6 +7680,7 @@ typedef struct QuicH3Req {
     int ws_done;
     char *req_arena;         /* stable copies of rc.req slices */
     uint64_t deadline;
+    MfModRequest *mod_req;
 } QuicH3Req;
 
 #define MF_QUIC_MAX_ISSUED_CIDS 8
@@ -8515,6 +8723,22 @@ static int quic_h3_send_datagram_cb(void *arg, const uint8_t *data,
     return 0;
 }
 
+static QuicH3Ctx *g_wt_ctx;
+static uint64_t wt_adapter_open(uint64_t session_id, int is_uni) {
+    H3Conn *h3 = (g_wt_ctx && g_wt_ctx->hs) ? g_wt_ctx->hs->h3 : NULL;
+    return h3 ? h3_conn_wt_open_stream(h3, session_id, is_uni) : 0;
+}
+static int wt_adapter_send(uint64_t session_id, uint64_t stream_id,
+                           const void *data, size_t len, int fin) {
+    H3Conn *h3 = (g_wt_ctx && g_wt_ctx->hs) ? g_wt_ctx->hs->h3 : NULL;
+    return h3 ? h3_conn_wt_send_stream(h3, stream_id, data, len, fin) : -1;
+    (void)session_id;
+}
+static int wt_adapter_dgram(uint64_t session_id, const void *data, size_t len) {
+    H3Conn *h3 = (g_wt_ctx && g_wt_ctx->hs) ? g_wt_ctx->hs->h3 : NULL;
+    return h3 ? h3_conn_wt_send_datagram(h3, session_id, data, len) : -1;
+}
+
 static void quic_h3_wt_stream_cb(void *arg, uint64_t session_id,
                                  uint64_t stream_id, int is_uni,
                                  const uint8_t *data, size_t len, int fin) {
@@ -8522,6 +8746,12 @@ static void quic_h3_wt_stream_cb(void *arg, uint64_t session_id,
     QuicHs *hs = ctx ? ctx->hs : NULL;
     H3Conn *h3 = hs ? hs->h3 : NULL;
     if (!h3 || hs->failed || hs->h3_error) return;
+    if (mf_modules_wt_active()) {
+        g_wt_ctx = ctx;
+        mf_modules_wt_on_stream(session_id, stream_id, is_uni, data, len, fin);
+        g_wt_ctx = NULL;
+        return;
+    }
     if (data && len && !is_uni) {
         /* Built-in WebTransport demo hooks for exercising server-initiated
          * streams over the wire (hello payload after the marker). */
@@ -8551,6 +8781,12 @@ static void quic_h3_wt_datagram_cb(void *arg, uint64_t session_id,
                                    const uint8_t *data, size_t len) {
     QuicH3Ctx *ctx = (QuicH3Ctx *)arg;
     QuicHs *hs = ctx ? ctx->hs : NULL;
+    if (mf_modules_wt_active()) {
+        g_wt_ctx = ctx;
+        mf_modules_wt_on_datagram(session_id, data, len);
+        g_wt_ctx = NULL;
+        return;
+    }
     if (hs && hs->h3)
         h3_conn_wt_send_datagram(hs->h3, session_id, data, len);
 }
@@ -8676,6 +8912,7 @@ static QuicH3Req *quic_h3_req_find(QuicHs *hs, uint64_t stream_id) {
 
 static void quic_h3_req_destroy(QuicH3Req *r) {
     if (!r) return;
+    if (r->mod_req) { mf_modules_request_end(r->mod_req); r->mod_req = NULL; }
     if (r->ep_done && r->fd >= 0) epoll_ctl(ep_fd, EPOLL_CTL_DEL, r->fd, NULL);
     r->ep_done = 0;
     if (r->backend) {
@@ -9185,6 +9422,10 @@ static void quic_h3_req_finish_buffered(QuicH3Req *r) {
     }
     r->rc.site = r->site;
     r->rc.gw_resp_filtered = 0;
+    if (r->mod_req) {
+        int mr = mf_modules_response_hook(r->mod_req, &r->rc.out);
+        if (mr < 0) { quic_h3_req_send_error(r, 500); return; }
+    }
     maybe_gzip_upstream_response(&r->rc);
     gateway_filter_response(&r->rc);
     if (quic_h3_parse_head(r->rc.out.data ? r->rc.out.data : "",
@@ -9193,6 +9434,11 @@ static void quic_h3_req_finish_buffered(QuicH3Req *r) {
         return;
     }
     blen = r->rc.out.len - hlen;
+    if (r->mod_req) {
+        mf_modules_log_hook(r->mod_req, st, blen, 0);
+        mf_modules_request_end(r->mod_req);
+        r->mod_req = NULL;
+    }
     {
         const Buffer *tr = backend_resp_trailers(r->backend);
         HHeader *th = NULL;
@@ -9644,6 +9890,10 @@ hdr_fields:
         gateway_reset_request(&fc);
         if (gateway_apply_request(&fc, gwh.data ? gwh.data : "", gwh.len)) {
             async_rc = 0;
+        } else if (mf_modules_site_caps((unsigned)(site - cfg.sites)) &&
+                   module_request_hook_raw(&fc, gwh.data ? gwh.data : "",
+                                           gwh.len, 1) != 0) {
+            async_rc = 0;
         } else if (r) {
             send_error(&fc, r);
         } else if (builtin_endpoint_path(site, fc.path)) {
@@ -9703,18 +9953,27 @@ hdr_fields:
             } else if (route->type == ROUTE_PROXY ||
                        route->type == ROUTE_FASTCGI) {
                 QuicH3Req *qr = calloc(1, sizeof(*qr));
+                size_t h3_rhl = 0, h3_mlen = 0;
                 const char *raw_headers = fc.gw_req_headers_active
-                                              ? fc.gw_req_headers.data
+                                              ? (fc.gw_req_headers.data ? fc.gw_req_headers.data : "")
                                               : (gwh.data ? gwh.data : "");
+                h3_rhl = fc.gw_req_headers_active ? fc.gw_req_headers.len : gwh.len;
+                {
+                    const char *mh = mf_modules_request_headers(fc.mod_req, &h3_mlen);
+                    if (mh) { raw_headers = mh; h3_rhl = h3_mlen; }
+                }
                 if (!qr) {
                     send_error(&fc, 500);
                 } else {
                     Backend *b;
                     HttpRequest req2 = fc.req;
-                    if (fc.gw_req_headers_active) {
-                        req2.header_len = fc.gw_req_headers.len;
-                        req2.wire_len = fc.gw_req_headers.len +
-                                        fc.req.body_len;
+                    if (fc.mod_req) {
+                        const char *mt = mf_modules_request_target(fc.mod_req);
+                        if (mt) { req2.target.p = mt; req2.target.n = strlen(mt); }
+                    }
+                    if (fc.gw_req_headers_active || fc.mod_req) {
+                        req2.header_len = h3_rhl;
+                        req2.wire_len = h3_rhl + fc.req.body_len;
                     }
                     qr->hs = ctx->hs;
                     qr->li = ctx->li;
@@ -9748,6 +10007,8 @@ hdr_fields:
                         qr->fd = backend_fd(b);
                         quic_h3_req_freeze(qr, &req2, fc.path, fc.api_key_id,
                                            fc.client, fc.req_id);
+                        qr->mod_req = fc.mod_req;
+                        fc.mod_req = NULL;
                         qr->next = ctx->hs->h3_reqs;
                         ctx->hs->h3_reqs = qr;
                         quic_h3_req_ep_update(qr);
@@ -9767,7 +10028,15 @@ hdr_fields:
         buffer_free(&tr);
         buffer_free(&gwh);
         if (async_rc == 1) return H3_SERVE_DEFERRED;
-        if (async_rc == 2) return 0;
+        if (async_rc == 2) {
+            if (fc.mod_req) { mf_modules_request_end(fc.mod_req); fc.mod_req = NULL; }
+            return 0;
+        }
+        if (fc.mod_req) {
+            if (fc.out.len) (void)mf_modules_response_hook(fc.mod_req, &fc.out);
+            mf_modules_request_end(fc.mod_req);
+            fc.mod_req = NULL;
+        }
     }
 
     raw = fc.out.data;
@@ -12292,6 +12561,13 @@ static void worker_loop(void) {
      * startup/error messages. */
     mf_log_enable_async();
     mf_log_reopen_requested = 0;
+    {
+        char merr[512] = "";
+        if (mf_modules_startup(&cfg, merr, sizeof(merr))) {
+            fprintf(stderr, "minnow: module startup failed: %s\n", merr);
+            _exit(1);
+        }
+    }
     drop_worker_privileges();
     /* Each forked worker gets its own request-ID sequence. */
     mf_log_reseed();
@@ -12834,6 +13110,7 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
     MfTlsContext *new_tls = NULL;
     const MfTlsCapability *new_cap = NULL;
     MfTlsContext *old_tls = NULL;
+    MfModSet *new_mods = NULL;
 
     nc = cfg_load_alloc(path, e, sizeof(e));
     if (!nc) {
@@ -12846,6 +13123,15 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
         cfg_free_alloc(nc);
         return -1;
     }
+    {
+        char merr[512] = "";
+        if (mf_modules_prepare_reload(nc, &new_mods, merr, sizeof(merr))) {
+            mf_cfg_unlock();
+            cfg_free_alloc(nc);
+            snprintf(err, err_len, "module reload failed: %s", merr);
+            return -1;
+        }
+    }
     old_base = cfg.sites;
     old_count = cfg.site_count;
     /* Build the replacement TLS context from the new config before touching
@@ -12853,6 +13139,7 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
      * connections keep the old (refcounted) context until they close. */
     old_tls = tls_ctx;
     if (old_tls && setup_tls_for(nc, &new_tls, &new_cap, 0)) {
+        mf_modules_discard_reload(new_mods);
         mf_cfg_unlock();
         cfg_free_alloc(nc);
         snprintf(err, err_len, "TLS configuration reload failed");
@@ -12899,6 +13186,7 @@ int mf_cfg_reload(const char *path, char *err, size_t err_len) {
         tls_cap = new_cap;
         mf_tls_context_retire(old_tls);
     }
+    mf_modules_commit_reload(new_mods);
     mf_cfg_unlock();
     cfg_free_alloc(nc);
     return 0;
@@ -12951,7 +13239,7 @@ static int is_admin_verb(const char *s) {
     static const char *verbs[] = {
         "ping", "list", "status", "stats", "conns",
         "pause", "resume", "enable", "drain", "undrain", "quit", "help",
-        "log_level", "log_format", "reload", "cache", "acme", "token",
+        "log_level", "log_format", "reload", "cache", "acme", "module", "crypto", "token",
         NULL
     };
     int i;
@@ -12963,7 +13251,7 @@ static int is_admin_verb(const char *s) {
 /* Client mode: join the command words into one command line, send it to the
  * admin socket and print the reply. Returns the process exit code. */
 static int admin_client_mode(const char *prog, int argc, char **argv) {
-    char line[512];
+    char line[8192];
     Buffer reply = {0};
     const char *path = mf_admin_socket_path();
     size_t n = 0;
@@ -12988,7 +13276,7 @@ static int admin_client_mode(const char *prog, int argc, char **argv) {
          * in argv process listings or shell history. */
         const char *env_tok = getenv("MF_ADMIN_TOKEN");
         if (env_tok && env_tok[0] && strncmp(line, "token ", 6) != 0) {
-            char prefixed[512];
+            char prefixed[8192];
             int pn = snprintf(prefixed, sizeof(prefixed), "token %s %s",
                               env_tok, line);
             if (pn > 0 && (size_t)pn < sizeof(prefixed)) {
@@ -13874,6 +14162,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (test_config || dump_config_out) {
+        if (mf_modules_validate_only(&cfg, err, sizeof(err))) {
+            fprintf(stderr, "module error: %s\n", err);
+            return 1;
+        }
+    }
+    if (test_config || dump_config_out) {
         MfTlsContext *tctx = NULL;
         const MfTlsCapability *tcap = NULL;
         if (setup_tls_for(&cfg, &tctx, &tcap, 0)) {
@@ -13895,6 +14189,11 @@ int main(int argc, char **argv) {
     }
     if (!cfg.max_connections) cfg.max_connections = 10000;
     if (!cfg.shutdown_grace) cfg.shutdown_grace = 10;
+    if (cfg.mod_block_count &&
+        mf_modules_validate_fork(&cfg, err, sizeof(err))) {
+        fprintf(stderr, "module error: %s\n", err);
+        return 1;
+    }
 
     /* Initialize logging from config defaults (site 0 = implicit/global). */
     {
@@ -13961,6 +14260,12 @@ int main(int argc, char **argv) {
     }
 
     install_signals();
+    {
+        static const MfWtAdapter wt_adapter = {
+            wt_adapter_open, wt_adapter_send, wt_adapter_dgram
+        };
+        mf_modules_set_wt_adapter(&wt_adapter);
+    }
     /* Runtime control plane: SHM block + admin socket, created once and
      * inherited by every worker. Failure is non-fatal: the server runs
      * without runtime control. */
