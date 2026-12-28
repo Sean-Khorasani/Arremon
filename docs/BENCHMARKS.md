@@ -276,4 +276,6 @@ are intended as a regression smoke signal, not a server-capacity comparison.
 - Dynamic gzip is built in; dynamic Brotli/Zstandard now requires the
   `codec_brotli`/`codec_zstd` modules (sidecars and RFC 9842 dictionary
   transport remain core). Capability comparisons for TLS/HTTP3 depend on the
-  selected TLS backend.
+  selected TLS backend. Module kernel/loader benchmarks and gate runs against
+  `test/module_bench_gates.json` remain a release-gate task; async module hooks
+  use the host worker pool and keep the event loop free for other requests.
