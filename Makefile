@@ -71,7 +71,7 @@ LINK_OBJS := $(filter-out src/crypto/%,$(OBJS)) $(CRYPTO_LINK_OBJS)
 TARGET  := minnow
 CONF    := minnow.conf
 
-.PHONY: all clean test modules test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
+.PHONY: all clean test modules module-wasm test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
         fuzz-afl analyze coverage test-qa bench perf stability bench-matrix compare \
         examples release run install check FORCE
 
@@ -79,6 +79,9 @@ all: $(TARGET)
 
 modules:
 	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules
+
+module-wasm:
+	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules $(CURDIR)/build/modules/libminnow_mod_wasm.so
 
 # Track the selected backend (and OpenSSL prefix) so switching TLS_BACKEND
 # always relinks the binary and rebuilds the TLS object if the headers change.
