@@ -820,11 +820,10 @@ static int ext_ec_sign(int type, const unsigned char *dgst, int dlen,
     return 1;
 }
 
-static int ext_rsa_ex_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
-                              int idx, long argl, void *argp) {
+static void ext_rsa_ex_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+                               int idx, long argl, void *argp) {
     (void)parent; (void)ad; (void)idx; (void)argl; (void)argp;
     free(ptr);
-    return 0;
 }
 
 static int ext_rsa_priv_enc(int flen, const unsigned char *from,
