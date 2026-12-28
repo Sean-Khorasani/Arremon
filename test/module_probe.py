@@ -169,7 +169,10 @@ def start_http_backend(port, handler_fn, tls_cert=None, tls_key=None):
                 self.send_header('Content-Length', str(len(out)))
             self.end_headers()
             if self.command != 'HEAD':
-                self.wfile.write(out)
+                try:
+                    self.wfile.write(out)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
         def do_GET(self):
             self._handle()
