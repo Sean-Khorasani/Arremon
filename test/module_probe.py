@@ -142,8 +142,25 @@ def start_http_backend(port, handler_fn, tls_cert=None, tls_key=None):
         protocol_version = 'HTTP/1.1'
 
         def _handle(self):
-            n = int(self.headers.get('Content-Length', '0') or '0')
-            body = self.rfile.read(n) if n else b''
+            te = self.headers.get('Transfer-Encoding', '')
+            if 'chunked' in te.lower():
+                body = b''
+                while True:
+                    line = self.rfile.readline()
+                    if not line:
+                        break
+                    sz = int(line.split(b';')[0].strip() or b'0', 16)
+                    if sz == 0:
+                        while True:
+                            l = self.rfile.readline()
+                            if l in (b'\r\n', b'\n', b''):
+                                break
+                        break
+                    body += self.rfile.read(sz)
+                    self.rfile.read(2)
+            else:
+                n = int(self.headers.get('Content-Length', '0') or '0')
+                body = self.rfile.read(n) if n else b''
             status, headers, out = handler_fn(self.command, self.path, dict(self.headers), body)
             self.send_response(status)
             for k, v in headers.items():
@@ -1874,6 +1891,258 @@ def test_wasm_module():
               (srvx.p.returncode, out[-200:]))
 
 
+def test_request_body_streaming():
+    """H2 streamed request-body relay to proxy/FastCGI without core buffering."""
+    try:
+        import h2.config
+        import h2.connection
+        import h2.events
+    except ImportError:
+        skip('request_body_streaming: HTTP/2', 'python h2 not installed')
+        return
+    bp = free_port()
+    fp = free_port()
+    proxy_marker = os.path.join(TMP, 'h2-proxy-part1')
+    fcgi_marker = os.path.join(TMP, 'h2-fcgi-part1')
+    for mf in (proxy_marker, fcgi_marker):
+        try:
+            os.unlink(mf)
+        except OSError:
+            pass
+    part1_event = threading.Event()
+
+    class StreamHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_POST(self):
+            te = self.headers.get('Transfer-Encoding', '')
+            cl = self.headers.get('Content-Length')
+            data = b''
+            trailers = {}
+            r = self.rfile
+            if 'chunked' in te.lower() or cl is None:
+                while True:
+                    line = r.readline()
+                    if not line:
+                        break
+                    sz = int(line.split(b';')[0].strip() or b'0', 16)
+                    if sz == 0:
+                        while True:
+                            l = r.readline()
+                            if l in (b'\r\n', b'\n', b''):
+                                break
+                            if b':' in l:
+                                k, v = l.decode().split(':', 1)
+                                trailers[k.strip().lower()] = v.strip()
+                        break
+                    part = r.read(sz)
+                    r.read(2)
+                    data += part
+                    if b'PART1' in data:
+                        part1_event.set()
+            else:
+                n = int(cl or '0')
+                data = r.read(n) if n else b''
+            out = json.dumps({
+                'body': data.decode('latin1') if len(data) <= 4096 else '',
+                'len': len(data),
+                'sha': hashlib.sha256(data).hexdigest(),
+                'trailers': trailers,
+                'te': te,
+            }, separators=(',', ':')).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    be = http.server.ThreadingHTTPServer(('127.0.0.1', bp), StreamHandler)
+    threading.Thread(target=be.serve_forever, daemon=True).start()
+    SERVERS.append(be)
+    env = dict(os.environ)
+    env['MF_FCGI_STREAM_MARKER'] = fcgi_marker
+    fcgi = subprocess.Popen(['python3', os.path.join(ROOT, 'test', 'fcgi_responder.py'),
+                             '127.0.0.1:%d' % fp],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=env)
+    PROCS.append(fcgi)
+    if not wait_port(fp):
+        check('request_body_streaming: FastCGI fixture started', False)
+        return
+    p, conf = base_conf(
+        server_extra='    http2 1\n    http2_prior_knowledge 1\n'
+                     '    proxy /api 127.0.0.1:%d\n'
+                     '    fastcgi /php 127.0.0.1:%d /index.php\n' % (bp, fp))
+    srv = Server(conf, name='h2stream')
+    if not wait_port(p):
+        check('request_body_streaming: server started', False, srv.output()[-300:])
+        return
+
+    def h2_post(path, steps, content_length=None, trailers=None, timeout=5.0):
+        c = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=True,
+                                             header_encoding='utf-8'))
+        s = socket.create_connection(('127.0.0.1', p), timeout)
+        s.settimeout(timeout)
+        c.initiate_connection()
+        s.sendall(c.data_to_send())
+        time.sleep(0.02)
+        try:
+            c.receive_data(s.recv(4096))
+        except Exception:
+            pass
+        hdrs = [(':method', 'POST'), (':scheme', 'http'),
+                (':authority', '127.0.0.1'), (':path', path),
+                ('content-type', 'application/octet-stream')]
+        if content_length is not None:
+            hdrs.append(('content-length', str(content_length)))
+        c.send_headers(1, hdrs, end_stream=False)
+        s.sendall(c.data_to_send())
+        state = {'status': None, 'data': b'', 'done': False}
+
+        def drain(wait):
+            s.settimeout(wait)
+            try:
+                d = s.recv(65536)
+            except (socket.timeout, TimeoutError, OSError):
+                return False
+            finally:
+                s.settimeout(timeout)
+            if not d:
+                return False
+            for ev in c.receive_data(d):
+                if isinstance(ev, h2.events.ResponseReceived):
+                    for k, v in ev.headers:
+                        if k == ':status':
+                            state['status'] = int(v)
+                elif isinstance(ev, h2.events.DataReceived):
+                    state['data'] += ev.data
+                    c.acknowledge_received_data(ev.flow_controlled_length,
+                                                ev.stream_id)
+                elif isinstance(ev, h2.events.StreamEnded):
+                    state['done'] = True
+            out = c.data_to_send()
+            if out:
+                s.sendall(out)
+            return True
+
+        def send_part(part):
+            off = 0
+            while off < len(part):
+                n = min(len(part) - off, 8192)
+                while True:
+                    try:
+                        c.send_data(1, part[off:off + n], end_stream=False)
+                        break
+                    except h2.exceptions.FlowControlError:
+                        if not drain(0.5):
+                            raise
+                s.sendall(c.data_to_send())
+                off += n
+                if (off // 8192) % 4 == 0:
+                    drain(0.001)
+
+        for step in steps:
+            part = step() if callable(step) else step
+            if part:
+                send_part(part)
+        if trailers:
+            c.send_headers(1, trailers, end_stream=True)
+        else:
+            c.send_data(1, b'', end_stream=True)
+        s.sendall(c.data_to_send())
+        end = time.time() + timeout
+        while time.time() < end and not state['done']:
+            drain(min(0.2, max(0.005, end - time.time())))
+        s.close()
+        return state['status'], state['data']
+
+    try:
+        # 1. Proxy without Content-Length + trailers: backend must observe
+        # PART1 before the client sends PART2.
+        part1_event.clear()
+        seen = [False]
+
+        def wait_proxy_part1():
+            seen[0] = part1_event.wait(2.0)
+            return b'PART2'
+
+        st, body = h2_post('/api/sink?x=1', [b'PART1-', wait_proxy_part1],
+                           trailers=[('x-h2-trailer', 'tval')])
+        try:
+            j = json.loads(body.decode('latin1'))
+        except Exception:
+            j = {}
+        check('request_body_streaming: H2 proxy relays chunked body before END_STREAM',
+              seen[0] and st == 200 and j.get('body') == 'PART1-PART2' and
+              j.get('te', '').lower() == 'chunked', (seen[0], st, j, body[:120]))
+        check('request_body_streaming: H2 proxy forwards request trailers on streamed upload',
+              j.get('trailers', {}).get('x-h2-trailer') == 'tval', (st, j, body[:200]))
+
+        # 2. Proxy with Content-Length still streams incrementally.
+        part1_event.clear()
+        seen[0] = False
+        st, body = h2_post('/api/sink', [b'PART1-', wait_proxy_part1],
+                           content_length=11)
+        try:
+            j = json.loads(body.decode('latin1'))
+        except Exception:
+            j = {}
+        check('request_body_streaming: H2 proxy streams declared-length body early',
+              seen[0] and st == 200 and j.get('len') == 11 and
+              j.get('body') == 'PART1-PART2', (seen[0], st, j, body[:120]))
+
+        # 3. Large upload crosses the H2 per-stream flow-control window many
+        # times; deferred WINDOW_UPDATEs must keep data intact.
+        big = bytes((i * 13 + 7) & 0xff for i in range(512 * 1024))
+        st, body = h2_post('/api/sink',
+                           [big[i:i + 16384] for i in range(0, len(big), 16384)],
+                           content_length=len(big))
+        try:
+            j = json.loads(body.decode('latin1'))
+        except Exception:
+            j = {}
+        check('request_body_streaming: H2 512 KiB upload survives flow control',
+              st == 200 and j.get('len') == len(big) and
+              j.get('sha') == hashlib.sha256(big).hexdigest(), (st, j, body[:120]))
+
+        # 4. FastCGI with Content-Length streams STDIN incrementally.
+        try:
+            os.unlink(fcgi_marker)
+        except OSError:
+            pass
+        seen[0] = False
+
+        def wait_fcgi_part1():
+            end = time.time() + 2.0
+            while time.time() < end and not os.path.exists(fcgi_marker):
+                time.sleep(0.01)
+            seen[0] = os.path.exists(fcgi_marker)
+            return b'PART2'
+
+        st, body = h2_post('/php/upload', [b'PART1-', wait_fcgi_part1],
+                           content_length=11)
+        check('request_body_streaming: H2 FastCGI relays STDIN before END_STREAM',
+              seen[0] and st == 200 and b'body_len=11' in body and
+              b'body=PART1-PART2' in body, (seen[0], st, body[:200]))
+
+        # 5. FastCGI without Content-Length falls back to buffering cleanly.
+        st, body = h2_post('/php/upload', [b'PART1-PART2'])
+        check('request_body_streaming: H2 FastCGI without Content-Length falls back',
+              st == 200 and b'body_len=11' in body and b'body=PART1-PART2' in body,
+              (st, body[:200]))
+    finally:
+        srv.stop()
+        try:
+            fcgi.terminate()
+            fcgi.wait(timeout=2)
+        except Exception:
+            pass
+
+
 def test_h2_modules():
     try:
         import h2  # noqa: F401
@@ -1901,7 +2170,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_wasm_module, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
