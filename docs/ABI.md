@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 1` (v1.1 appends async completion APIs).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 2` (v1.1 appended async completion APIs; v1.2 appends authn/authz/upstream phase callbacks and shared KV host APIs).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -57,6 +57,10 @@ against no Minnow object files or internal headers.
 * external crypto provider dispatch (`crypto_sign`, `crypto_verify`);
 * WebTransport helpers (`wt_open_stream`, `wt_send_stream`,
   `wt_send_datagram`) valid inside `mf_wt_ops` callbacks;
+* shared cross-worker KV (`kv_get`, `kv_set`, `kv_delete`, `kv_incr`): small
+  namespace/key store in shared memory (256-byte max value, optional TTL ms,
+  atomic signed-64 increment), visible across workers and preserved across
+  config reloads;
 * async request hooks (`async_submit`, `req_resume`, `req_is_alive`):
   a request hook returns `MF_FLOW_PAUSE`, submits work with `async_submit`
   (run on the host worker thread pool; `done` executes on the event-loop
@@ -74,12 +78,18 @@ or from an `async_submit` worker; never call it directly on the event loop.
 ## Interfaces
 
 * **Filter** (`mf_filter_ops`): `phases` bitmask (`MF_FILTER_PHASE_REQUEST`,
-  `RESPONSE`, `LOG`), priority, optional `compile(m, site, global_text,
-  site_text, &cfg)` and `free_site_cfg`, callbacks `on_request`, `on_response`,
+  `AUTHN`, `AUTHZ`, `UPSTREAM`, `RESPONSE`, `LOG`), priority, optional
+  `compile(m, site, global_text, site_text, &cfg)` and `free_site_cfg`,
+  callbacks `on_request`, `on_authn`, `on_authz`, `on_upstream`, `on_response`,
   `on_log`. Request phase runs after core API-gateway auth/transforms and
-  before routing/builtins and may pause (`MF_FLOW_PAUSE`) for async completion.
-  Response phase runs on buffered proxy/FastCGI responses (HTTP/1 and HTTP/2;
-  HTTP/3 path wired in `server.c`). `on_log` runs at request completion.
+  before routing/builtins; `AUTHN` then `AUTHZ` run after the request phase in
+  filter priority order (existing auth modules register on `AUTHN`); `UPSTREAM`
+  runs after routing is resolved and before a proxy/FastCGI/WebSocket backend
+  request is built. Request/authn/authz callbacks may pause (`MF_FLOW_PAUSE`)
+  for async completion; upstream callbacks are synchronous and may deny or
+  mutate request headers/path before backend dispatch. Response phase runs on
+  buffered proxy/FastCGI responses (HTTP/1 and HTTP/2; HTTP/3 path wired in
+  `server.c`). `on_log` runs at request completion.
 * **Codec** (`mf_codec_ops`): `name` (`br`, `zstd`) + `encode(in, len, level,
   &out, &out_len)`; registered codecs are used by the static cache dynamic
   compression path.
