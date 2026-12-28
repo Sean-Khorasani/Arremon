@@ -46,6 +46,7 @@ else
 $(error unknown TLS_BACKEND '$(TLS_BACKEND)' (use mbedtls or openssl))
 endif
 
+CFLAGS  += -Iinclude
 SRCS    := $(wildcard src/*.c) $(wildcard src/crypto/*.c) $(TLS_SRC)
 # The SSE2 header scanner is x86_64 assembly; other architectures use the
 # scalar fallback paths in src/simd.c.
@@ -70,11 +71,14 @@ LINK_OBJS := $(filter-out src/crypto/%,$(OBJS)) $(CRYPTO_LINK_OBJS)
 TARGET  := minnow
 CONF    := minnow.conf
 
-.PHONY: all clean test test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
+.PHONY: all clean test modules test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
         fuzz-afl analyze coverage test-qa bench perf stability bench-matrix compare \
         examples release run install check FORCE
 
 all: $(TARGET)
+
+modules:
+	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules
 
 # Track the selected backend (and OpenSSL prefix) so switching TLS_BACKEND
 # always relinks the binary and rebuilds the TLS object if the headers change.
@@ -102,7 +106,7 @@ src/header_end_x86_64.o: src/header_end_x86_64.S
 run: $(TARGET)
 	./$(TARGET) $(CONF)
 
-test: $(TARGET)
+test: $(TARGET) modules
 	@sh test/run_tests.sh ./$(TARGET) ./$(CONF)
 
 # Fuzz-lite harness (random + seed-mutated parser stress, ASan/UBSan if available).
@@ -242,15 +246,23 @@ test/pq/test_dsa: test/pq/test_dsa.c test/pq/vectors_mldsa.h \
 	$(CC) $(CFLAGS) -Isrc/crypto -Itest/pq -o $@ \
 		test/pq/test_dsa.c src/crypto/dsa_ml.c src/crypto/keccak.c
 
-install: $(TARGET)
+install: $(TARGET) modules
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
 	install -d $(DESTDIR)$(PREFIX)/etc/$(TARGET)
 	install -m 644 $(CONF) $(DESTDIR)$(PREFIX)/etc/$(TARGET)/$(CONF)
+	install -d $(DESTDIR)$(PREFIX)/lib/minnow/modules
+	install -m 755 build/modules/*.so $(DESTDIR)$(PREFIX)/lib/minnow/modules/
+	install -m 644 build/modules/*.manifest $(DESTDIR)$(PREFIX)/lib/minnow/modules/
+	install -d $(DESTDIR)$(PREFIX)/include/minnow
+	install -m 644 include/minnow/*.h $(DESTDIR)$(PREFIX)/include/minnow/
+	install -d $(DESTDIR)$(PREFIX)/share/doc/minnow
+	install -m 644 docs/MODULES.md docs/ABI.md $(DESTDIR)$(PREFIX)/share/doc/minnow/
 
 clean:
 	rm -f $(OBJS) src/tls/tls_mbedtls.o src/tls/tls_openssl.o src/header_end_x86_64.o test/pq/test_pq test/pq/test_dsa test/test_hpack_h2 test/test_qpack test/test_http3 test/test_deflate test/test_quic_recovery test/test_quic test/test_quic_crypto test/fuzz_lite test/fuzz_target test/fuzz_target_afl test/test_memory test/test_simd test/test_gateway $(TARGET) $(TLS_STAMP)
 	$(MAKE) -C $(MBEDTLS_DIR) clean
+	rm -rf build/modules
 examples:
 	@bash examples/run_all.sh
 
