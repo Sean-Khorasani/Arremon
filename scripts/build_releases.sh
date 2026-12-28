@@ -1116,7 +1116,8 @@ if [ "$SKIP_PACKAGES" != "1" ]; then
     mkdir -p "$OUT/.build-logs"
     if command -v dpkg-deb >/dev/null 2>&1; then
         say "Building Debian package"
-        if ! bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION" \
+        if ! RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
+                bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION" \
                 >"$OUT/.build-logs/packages-deb.log" 2>&1; then
             tail -20 "$OUT/.build-logs/packages-deb.log"
             die "Debian package build failed"
@@ -1126,7 +1127,8 @@ if [ "$SKIP_PACKAGES" != "1" ]; then
     fi
     if command -v rpmbuild >/dev/null 2>&1; then
         say "Building RPM package"
-        if ! bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION" \
+        if ! RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
+                bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION" \
                 >"$OUT/.build-logs/packages-rpm.log" 2>&1; then
             tail -20 "$OUT/.build-logs/packages-rpm.log"
             die "RPM package build failed"
