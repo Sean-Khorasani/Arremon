@@ -1847,25 +1847,63 @@ static int serve_static(Conn *c) {
                         }
                     }
                 }
-            } else if (cand == CAND_ZSTD && site->precompressed) {
-                CacheEntry *se = lookup_sidecar(c, fs, ".zst");
-                if (se) {
-                    sidecar = se;
-                    content_encoding = "zstd";
-                    etag_suffix = "-zstd";
-                    rep_data = se->data;
-                    rep_size = (size_t)se->stat.size;
-                    chosen = cand;
+            } else if (cand == CAND_ZSTD) {
+                int ok = 0;
+                if (site->precompressed) {
+                    CacheEntry *se = lookup_sidecar(c, fs, ".zst");
+                    if (se) {
+                        sidecar = se;
+                        content_encoding = "zstd";
+                        etag_suffix = "-zstd";
+                        rep_data = se->data;
+                        rep_size = (size_t)se->stat.size;
+                        chosen = cand;
+                        ok = 1;
+                    }
                 }
-            } else if (cand == CAND_BR && site->precompressed) {
-                CacheEntry *se = lookup_sidecar(c, fs, ".br");
-                if (se) {
-                    sidecar = se;
-                    content_encoding = "br";
-                    etag_suffix = "-br";
-                    rep_data = se->data;
-                    rep_size = (size_t)se->stat.size;
-                    chosen = cand;
+                if (!ok && site->gzip && entry->data &&
+                    config_gzip_mime(site, http_mime(fs)) &&
+                    entry->stat.size >= site->gzip_min_size &&
+                    entry->stat.size <= site->gzip_max_size) {
+                    const unsigned char *zd = NULL;
+                    size_t zl = 0;
+                    if (cache_dyncomp_variant(c->cache, entry, site, 1,
+                                              &zd, &zl) == 0 && zd && zl) {
+                        rep_data = zd;
+                        rep_size = zl;
+                        content_encoding = "zstd";
+                        etag_suffix = "-zstd";
+                        chosen = cand;
+                    }
+                }
+            } else if (cand == CAND_BR) {
+                int ok = 0;
+                if (site->precompressed) {
+                    CacheEntry *se = lookup_sidecar(c, fs, ".br");
+                    if (se) {
+                        sidecar = se;
+                        content_encoding = "br";
+                        etag_suffix = "-br";
+                        rep_data = se->data;
+                        rep_size = (size_t)se->stat.size;
+                        chosen = cand;
+                        ok = 1;
+                    }
+                }
+                if (!ok && site->gzip && entry->data &&
+                    config_gzip_mime(site, http_mime(fs)) &&
+                    entry->stat.size >= site->gzip_min_size &&
+                    entry->stat.size <= site->gzip_max_size) {
+                    const unsigned char *bd = NULL;
+                    size_t bl = 0;
+                    if (cache_dyncomp_variant(c->cache, entry, site, 0,
+                                              &bd, &bl) == 0 && bd && bl) {
+                        rep_data = bd;
+                        rep_size = bl;
+                        content_encoding = "br";
+                        etag_suffix = "-br";
+                        chosen = cand;
+                    }
                 }
             } else if (cand == CAND_GZIP) {
                 int want_gz = 0, want_dyn = 0, ok = 0;
