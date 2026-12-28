@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 2u
+#define MF_ABI_MINOR 4u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -99,9 +99,50 @@ typedef struct mf_module_desc {
 #define MF_FILTER_PHASE_AUTHN      (1u << 3)
 #define MF_FILTER_PHASE_AUTHZ      (1u << 4)
 #define MF_FILTER_PHASE_UPSTREAM   (1u << 5)
+#define MF_FILTER_PHASE_STREAM     (1u << 6)
+#define MF_FILTER_PHASE_TLS_HELLO  (1u << 7)
 #define MF_FILTER_FLAG_BODY        (1u << 3) /* require buffered request body */
 #define MF_FILTER_FLAG_RESP_MODIFY (1u << 4) /* may modify buffered response */
 #define MF_FILTER_FLAG_RESP_ANY    (1u << 5) /* apply to non-bufferable/stream responses too */
+
+/* Streaming/WebSocket frame filter chunk (v1.3 addition). For HTTP streaming
+ * bodies (SSE, gRPC, large streamed responses) flags has no FRAME bit and the
+ * callback must keep chunk.len unchanged while rewriting data in place.
+ * For WebSocket frames flags has MF_STREAM_FLAG_FRAME; opcode/fin carry the
+ * RFC 6455 header; chunk.cap gives writable headroom and chunk.len may be
+ * updated (up to cap) or chunk.data replaced for a re-encoded payload. */
+#define MF_STREAM_DIR_REQUEST   0
+#define MF_STREAM_DIR_RESPONSE  1
+#define MF_STREAM_FLAG_FRAME    (1u << 0)
+#define MF_STREAM_FLAG_FIN      (1u << 1)
+
+typedef struct mf_stream_chunk {
+    uint32_t size;
+    uint32_t version;
+    int direction;          /* MF_STREAM_DIR_* */
+    int opcode;             /* RFC 6455 opcode for frames, 0 for HTTP body */
+    int fin;                /* RFC 6455 FIN for frames */
+    uint32_t flags;
+    unsigned char *data;
+    size_t len;
+    size_t cap;
+} mf_stream_chunk;
+
+/* TLS ClientHello selection hook (v1.4 addition). Called during the TLS
+ * handshake after SNI/ALPN parsing and before certificate/ALPN selection.
+ * sni is lowercased (may be ""); alpn_offered is a comma-separated list of
+ * protocol names offered by the client. site_index starts at the default/SNI
+ * selected site and may be changed to another loaded site on the listener;
+ * selected_alpn (if non-empty) must be one of alpn_offered. ALPN override is
+ * honored by the OpenSSL backend; the mbedTLS backend uses site selection. */
+typedef struct mf_tls_hello {
+    uint32_t size;
+    uint32_t version;
+    const char *sni;
+    const char *alpn_offered;
+    int site_index;
+    char selected_alpn[64];
+} mf_tls_hello;
 
 typedef struct mf_filter_ops {
     uint32_t size;
@@ -129,6 +170,10 @@ typedef struct mf_filter_ops {
     mf_flow (*on_authn)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
     mf_flow (*on_authz)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
     mf_flow (*on_upstream)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
+    mf_flow (*on_stream)(mf_module *m, mf_site_cfg *cfg, mf_request *req,
+                         mf_stream_chunk *chunk);
+    mf_flow (*on_tls_hello)(mf_module *m, mf_site_cfg *cfg,
+                            mf_tls_hello *hello);
 } mf_filter_ops;
 
 /* Content codec interface (dynamic Brotli/Zstd etc.). Output buffer is
