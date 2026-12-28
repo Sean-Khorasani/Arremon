@@ -52,6 +52,13 @@ int mf_modules_prepare_reload(const Config *cfg, MfModSet **out,
 void mf_modules_commit_reload(MfModSet *newset);
 void mf_modules_discard_reload(MfModSet *set);
 void mf_modules_shutdown(void);
+/* Event-loop hook: destroys retired module generations once all request and
+ * async provider references drain. */
+void mf_modules_reap_retired(void);
+/* Hold a module-set reference across async offloaded handshake steps (the
+ * worker invokes TLS_HELLO/crypto-provider callbacks on the active set). */
+void *mf_modules_acquire_active(void);
+void mf_modules_release_set(void *set);
 
 /* Site capability queries (O(1)). */
 #define MF_MODCAP_REQUEST  (1u << 0)
