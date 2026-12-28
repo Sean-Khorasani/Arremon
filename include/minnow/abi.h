@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 1u
+#define MF_ABI_MINOR 2u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -96,6 +96,9 @@ typedef struct mf_module_desc {
 #define MF_FILTER_PHASE_REQUEST    (1u << 0)
 #define MF_FILTER_PHASE_RESPONSE   (1u << 1)
 #define MF_FILTER_PHASE_LOG        (1u << 2)
+#define MF_FILTER_PHASE_AUTHN      (1u << 3)
+#define MF_FILTER_PHASE_AUTHZ      (1u << 4)
+#define MF_FILTER_PHASE_UPSTREAM   (1u << 5)
 #define MF_FILTER_FLAG_BODY        (1u << 3) /* require buffered request body */
 #define MF_FILTER_FLAG_RESP_MODIFY (1u << 4) /* may modify buffered response */
 #define MF_FILTER_FLAG_RESP_ANY    (1u << 5) /* apply to non-bufferable/stream responses too */
@@ -119,6 +122,13 @@ typedef struct mf_filter_ops {
                            mf_response *resp);
     void (*on_log)(mf_module *m, mf_site_cfg *cfg, mf_request *req,
                    int status, size_t bytes, uint64_t latency_us);
+    /* Phase callbacks (v1.2 additions; append-only). AUTHN/AUTHZ run after the
+     * request phase in filter priority order; UPSTREAM runs after routing is
+     * selected and before a proxy/FastCGI/WebSocket backend request is built.
+     * AUTHN/AUTHZ support MF_FLOW_PAUSE; UPSTREAM is synchronous. */
+    mf_flow (*on_authn)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
+    mf_flow (*on_authz)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
+    mf_flow (*on_upstream)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
 } mf_filter_ops;
 
 /* Content codec interface (dynamic Brotli/Zstd etc.). Output buffer is
@@ -311,6 +321,18 @@ struct mf_host_api {
                         void (*done)(void *arg), void *arg);
     int (*req_resume)(mf_request *req, mf_flow flow);
     int (*req_is_alive)(mf_request *req);
+
+    /* ---- cross-worker shared KV store (v1.2 addition) ----
+     * Small namespace/key store in shared memory (256-byte max value),
+     * visible across workers and preserved across config reloads. ttl_ms=0
+     * means no expiry. kv_incr atomically updates a signed 64-bit integer. */
+    mf_status (*kv_get)(mf_module *m, const char *ns, const char *key,
+                        void *out, size_t cap, size_t *len);
+    mf_status (*kv_set)(mf_module *m, const char *ns, const char *key,
+                        const void *data, size_t len, uint32_t ttl_ms);
+    mf_status (*kv_delete)(mf_module *m, const char *ns, const char *key);
+    mf_status (*kv_incr)(mf_module *m, const char *ns, const char *key,
+                         int64_t delta, int64_t *value);
 };
 
 #ifdef __cplusplus
