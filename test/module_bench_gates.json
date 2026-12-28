@@ -1,0 +1,18 @@
+{
+  "baseline": "0.6-core",
+  "no_module_max_regression_pct": 1.0,
+  "header_filter_min_throughput_ratio": 0.95,
+  "scenarios": {
+    "static_1k_keepalive_c20": { "max_regression_pct": 1.0 },
+    "static_1k_c1": { "max_regression_pct": 1.0 },
+    "static_1k_c100": { "max_regression_pct": 1.0 },
+    "static_1k_c200": { "max_regression_pct": 1.0 },
+    "static_64k_cached": { "max_regression_pct": 1.0 },
+    "stream_1m_c8": { "max_regression_pct": 1.0 },
+    "http2_tls_c20": { "max_regression_pct": 1.0 },
+    "http3_quic": { "max_regression_pct": 1.0 },
+    "header_only_module_c20": { "min_ratio": 0.95 }
+  },
+  "hot_reload_cycles": 100,
+  "hot_reload_max_failed_requests": 0
+}
