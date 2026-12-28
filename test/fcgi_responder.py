@@ -15,6 +15,7 @@ special query modes used by the integration tests:
 
 Usage: python3 test/fcgi_responder.py [host:port]
 """
+import os
 import socket
 import sys
 import threading
@@ -115,6 +116,13 @@ def handle_request(sock, req_id, conn_id, req_seq, keep):
                 content_length = int(cl) if cl else 0
         elif rtype == T_STDIN:
             body += content
+            marker = os.environ.get("MF_FCGI_STREAM_MARKER")
+            if marker and content and b"PART1" in body:
+                try:
+                    with open(marker, "w") as mf:
+                        mf.write("1")
+                except OSError:
+                    pass
             # Body ends at CONTENT_LENGTH bytes, or at the empty-record
             # marker the client sends after the last body record.
             if clen == 0 or len(body) >= content_length:
