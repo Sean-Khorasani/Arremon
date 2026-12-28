@@ -7,7 +7,8 @@ TLS=${1:-mbedtls}
 VER=${2:-0.6}
 ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-OUT="$ROOT/release/$PLATFORM/packages"
+OUT="${RELEASE_DIR:-$ROOT/release}/$PLATFORM/packages"
+MOD_DIR="${MINNOW_MODULES_DIR:-$ROOT/build/modules}"
 PKG=minnow_${VER}_${ARCH}
 STAGE=/tmp/${PKG}
 rm -rf "$STAGE"
@@ -17,6 +18,11 @@ make TLS_BACKEND="$TLS" -j"$(nproc)"
 install -m 755 minnow "$STAGE/usr/bin/minnow"
 install -m 644 minnow.conf "$STAGE/etc/minnow/minnow.conf"
 if [ -f man/minnow.8 ]; then install -m 644 man/minnow.8 "$STAGE/usr/share/man/man8/minnow.8"; fi
+if [ -d "$MOD_DIR" ] && ls "$MOD_DIR"/*.so >/dev/null 2>&1; then
+    mkdir -p "$STAGE/usr/lib/minnow/modules" "$STAGE/usr/include/minnow"
+    cp "$MOD_DIR"/*.so "$MOD_DIR"/*.manifest "$STAGE/usr/lib/minnow/modules/"
+    cp include/minnow/*.h "$STAGE/usr/include/minnow/"
+fi
 echo "/etc/minnow/minnow.conf" > "$STAGE/DEBIAN/conffiles"
 cat > "$STAGE/DEBIAN/control" <<CTRL
 Package: minnow
