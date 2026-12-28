@@ -532,6 +532,151 @@ static int run_goaway_mode(SSL *conn) {
     return failures ? 1 : 0;
 }
 
+
+static int upload_wait_file(const char *path, int ms) {
+    for (int i = 0; i < ms; i++) {
+        if (access(path, F_OK) == 0) return 1;
+        usleep(1000);
+    }
+    return access(path, F_OK) == 0;
+}
+
+static int upload_send_headers(SSL *req, QpackEncoder *qe,
+                               const char *method, const char *path,
+                               int include_cl, size_t clen) {
+    HpackField f[8];
+    size_t nf = 0;
+    char clbuf[32];
+    Buffer sec = {0}, out = {0};
+    int bad;
+    f[nf++] = (HpackField){ ":method", 7, method, strlen(method), 0 };
+    f[nf++] = (HpackField){ ":scheme", 7, "https", 5, 0 };
+    f[nf++] = (HpackField){ ":authority", 10, "alpha.local", 11, 0 };
+    f[nf++] = (HpackField){ ":path", 5, path, strlen(path), 0 };
+    if (include_cl) {
+        snprintf(clbuf, sizeof(clbuf), "%zu", clen);
+        f[nf++] = (HpackField){ "content-length", 14, clbuf, strlen(clbuf), 0 };
+    }
+    bad = qpack_encode_section(qe, &sec, f, nf, 1) != 0 ||
+          h3_frame_encode(&out, H3_FRAME_HEADERS,
+                          (const unsigned char *)sec.data, sec.len) != 0 ||
+          write_all(req, (const unsigned char *)out.data, out.len) != 0;
+    buffer_free(&sec);
+    buffer_free(&out);
+    return bad ? -1 : 0;
+}
+
+static int upload_send_data(SSL *req, const void *data, size_t len) {
+    Buffer out = {0};
+    int bad = h3_frame_encode(&out, H3_FRAME_DATA,
+                              (const unsigned char *)data, len) != 0 ||
+              write_all(req, (const unsigned char *)out.data, out.len) != 0;
+    buffer_free(&out);
+    return bad ? -1 : 0;
+}
+
+static int upload_send_trailers(SSL *req, QpackEncoder *qe,
+                                const char *name, const char *value) {
+    HpackField f[1];
+    Buffer sec = {0}, out = {0};
+    int bad;
+    f[0] = (HpackField){ name, strlen(name), value, strlen(value), 0 };
+    bad = qpack_encode_section(qe, &sec, f, 1, 1) != 0 ||
+          h3_frame_encode(&out, H3_FRAME_HEADERS,
+                          (const unsigned char *)sec.data, sec.len) != 0 ||
+          write_all(req, (const unsigned char *)out.data, out.len) != 0;
+    buffer_free(&sec);
+    buffer_free(&out);
+    return bad ? -1 : 0;
+}
+
+static int run_upload_mode(SSL *conn, const char *proxy_marker,
+                           const char *fcgi_marker) {
+    Resp r;
+    SSL *req;
+    QpackEncoder qe;
+    int ok;
+
+    unlink(proxy_marker);
+    unlink(fcgi_marker);
+
+    /* Proxy route without Content-Length + trailers: proves PART1 reaches
+     * the upstream before PART2 is sent (no core buffering). */
+    memset(&r, 0, sizeof(r));
+    req = SSL_new_stream(conn, 0);
+    qpack_encoder_init(&qe);
+    ok = req && upload_send_headers(req, &qe, "POST", "/sink", 0, 0) == 0 &&
+         upload_send_data(req, "PART1-", 6) == 0;
+    ok = ok && upload_wait_file(proxy_marker, 2500);
+    check(ok, "h3-upload-proxy-part1-before-part2");
+    ok = ok && upload_send_data(req, "PART2", 5) == 0 &&
+         upload_send_trailers(req, &qe, "x-h3-trailer", "tval") == 0 &&
+         SSL_stream_conclude(req, 0);
+    ok = ok && request_finish(conn, req, &r) == 0 && r.status == 200 &&
+         resp_body_has(&r, "\"body\": \"PART1-PART2\"") &&
+         resp_body_has(&r, "\"x-h3-trailer\": \"tval\"");
+    check(ok, "h3-upload-proxy-chunked-trailers");
+    resp_free(&r);
+    if (req) SSL_free(req);
+    qpack_encoder_destroy(&qe);
+
+    /* Large Content-Length upload exercises deferred QUIC MAX_STREAM_DATA
+     * credit as the proxy backend drains the request body. */
+    {
+        const size_t blen = 512u * 1024u;
+        unsigned char *big = malloc(blen);
+        unsigned long sum = 0;
+        char want_sum[48], want_len[48];
+        ok = big != NULL;
+        if (big) {
+            for (size_t i = 0; i < blen; i++) {
+                big[i] = (unsigned char)((i * 13u + 7u) & 0xffu);
+                sum += big[i];
+            }
+            sum %= 1000003u;
+        }
+        snprintf(want_sum, sizeof(want_sum), "\"sum\": %lu", sum);
+        snprintf(want_len, sizeof(want_len), "\"len\": %zu", blen);
+        memset(&r, 0, sizeof(r));
+        req = ok ? SSL_new_stream(conn, 0) : NULL;
+        qpack_encoder_init(&qe);
+        ok = ok && req &&
+             upload_send_headers(req, &qe, "POST", "/sink", 1, blen) == 0;
+        for (size_t off = 0; ok && off < blen; off += 16384) {
+            size_t n = blen - off < 16384 ? blen - off : 16384;
+            ok = upload_send_data(req, big + off, n) == 0;
+        }
+        ok = ok && SSL_stream_conclude(req, 0) &&
+             request_finish(conn, req, &r) == 0 &&
+             r.status == 200 && resp_body_has(&r, want_len) &&
+             resp_body_has(&r, want_sum);
+        qpack_encoder_destroy(&qe);
+        check(ok, "h3-upload-proxy-512k-flow-control");
+        resp_free(&r);
+        if (req) SSL_free(req);
+        free(big);
+    }
+
+    /* FastCGI route with Content-Length: same incremental delivery proof. */
+    memset(&r, 0, sizeof(r));
+    req = SSL_new_stream(conn, 0);
+    qpack_encoder_init(&qe);
+    ok = req && upload_send_headers(req, &qe, "POST", "/php/upload", 1, 11) == 0 &&
+         upload_send_data(req, "PART1-", 6) == 0;
+    ok = ok && upload_wait_file(fcgi_marker, 2500);
+    check(ok, "h3-upload-fastcgi-part1-before-part2");
+    ok = ok && upload_send_data(req, "PART2", 5) == 0 &&
+         SSL_stream_conclude(req, 0);
+    ok = ok && request_finish(conn, req, &r) == 0 && r.status == 200 &&
+         resp_body_has(&r, "body_len=11") &&
+         resp_body_has(&r, "body=PART1-PART2");
+    check(ok, "h3-upload-fastcgi-body");
+    resp_free(&r);
+    if (req) SSL_free(req);
+    qpack_encoder_destroy(&qe);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     int port = argc > 1 ? atoi(argv[1]) : 18171;
     int fd = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0);
@@ -607,6 +752,20 @@ int main(int argc, char **argv) {
         SSL_CTX_free(ctx);
         BIO_ADDR_free(sa);
         return lrc;
+    }
+
+    if (argc > 4 && !strcmp(argv[2], "upload")) {
+        int urc = run_upload_mode(conn, argv[3], argv[4]);
+        for (int i = 0; i < nins; i++) {
+            SSL_free(ins[i].ssl);
+            buffer_free(&ins[i].data);
+        }
+        qpack_decoder_destroy(&g_qdec);
+        g_qdec_ready = 0;
+        SSL_free(conn);
+        SSL_CTX_free(ctx);
+        BIO_ADDR_free(sa);
+        return urc;
     }
 
     if (argc > 2 && !strcmp(argv[2], "goaway")) {
