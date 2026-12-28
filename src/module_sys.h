@@ -63,7 +63,15 @@ int mf_modules_any(void);
 /* Request hooks. On return 1 the module answered the request via
  * ctx->respond (handle may be non-NULL and must still be ended). On return
  * -1 a hook failed. Returns 0 to continue normally. */
+/* Returns 0 continue, 1 denied, 2 paused (MF_FLOW_PAUSE), -1 error. */
 int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out);
+/* Drain asynchronous completion callbacks on the worker event-loop thread
+ * (called from server.c when the module wake eventfd is readable). */
+void mf_modules_async_drain(void);
+/* Implemented in server.c: resume the paused request dispatch after async
+ * module hooks complete. result: 0 = continue, 1 = denied (response queued),
+ * -1 = error (server sends 500). */
+void mf_server_module_resume_request(void *conn, int result);
 /* Modified upstream header block, or NULL if unmodified. */
 const char *mf_modules_request_headers(MfModRequest *req, size_t *len);
 const char *mf_modules_request_path(MfModRequest *req);
