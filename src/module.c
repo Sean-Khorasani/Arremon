@@ -2522,6 +2522,10 @@ int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
     return req->denied ? 1 : 0;
 }
 
+void mf_modules_request_set_conn(MfModRequest *req, void *conn) {
+    if (req) req->conn = conn;
+}
+
 int mf_modules_stream_ws_open(const MfModReqCtx *ctx, MfModRequest **out) {
     MfModSet *set = g_active;
     MfModRequest *req;
@@ -2809,6 +2813,7 @@ static void module_resume_request(MfModRequest *req, mf_flow flow) {
                         "Forbidden\n", 10);
         }
         deliver_module_response(req);
+        if (req->conn) mf_server_module_resume_request(req->conn, 1);
         return;
     }
     if (flow == MF_FLOW_ERROR) { result = -1; goto done; }
@@ -2822,6 +2827,7 @@ static void module_resume_request(MfModRequest *req, mf_flow flow) {
                             "Forbidden\n", 10);
             }
             deliver_module_response(req);
+            if (req->conn) mf_server_module_resume_request(req->conn, 1);
             return;
         }
         if (flow == MF_FLOW_ERROR) { result = -1; goto done; }
