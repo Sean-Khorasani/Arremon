@@ -230,6 +230,10 @@ finalize_variant() {
     strip --strip-all "$dir/minnow" || die "strip failed for $name"
     cp "$ROOT/minnow.conf" "$dir/minnow.conf"
     cp "$ROOT/LICENSE" "$dir/LICENSE"
+    if [ -d "$ROOT/build/modules" ] && ls "$ROOT"/build/modules/*.so >/dev/null 2>&1; then
+        mkdir -p "$dir/modules"
+        cp "$ROOT"/build/modules/*.so "$ROOT"/build/modules/*.manifest "$dir/modules/"
+    fi
     size=$(wc -c < "$dir/minnow" | tr -d ' ')
     ldd_out=$(ldd "$dir/minnow" 2>&1 || true)
     cat > "$dir/README.md" <<EOF
@@ -267,7 +271,7 @@ Shared library resolution on the build host:
 ${ldd_out}
 \`\`\`
 EOF
-    (cd "$dir" && sha256sum minnow minnow.conf README.md LICENSE > SHA256SUMS)
+    (cd "$dir" && { sha256sum minnow minnow.conf README.md LICENSE; [ -d modules ] && sha256sum modules/* || true; } > SHA256SUMS)
     VARIANT_NAMES+=("$name")
     if [ "$backend" = "mbedtls" ] && [ -z "$MBEDTLS_BIN" ]; then
         MBEDTLS_BIN="$dir/minnow"
@@ -290,6 +294,12 @@ build_and_package() {
         printf 'ERROR: build failed for %s (see %s)\n' "$key" "$log" >&2
         tail -40 "$log" >&2 || true
         exit 1
+    fi
+    # First-party optional modules (shipped next to the binary). Optional
+    # libraries (libpcre2, OpenSSL headers) are only needed for their module;
+    # a module build failure does not invalidate the core server package.
+    if ! make -j"$JOBS" modules >"$log.modules" 2>&1; then
+        note "module build issue for ${key} (see ${log}.modules)"
     fi
     if grep -E "(^| )(error|warning):" "$log" >/dev/null 2>&1; then
         note "compiler diagnostics in $log (review if unexpected)"
