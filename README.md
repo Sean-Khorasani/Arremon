@@ -17,7 +17,7 @@ the C library and the selected TLS implementation.
 |---|---|
 | **Modern protocols** | HTTP/1.1, HTTP/2 (h2/h2c with RFC 9218 priorities and `PRIORITY_UPDATE`), HTTP/3 over QUIC v1 (graceful GOAWAY, response trailers, QUIC CID management, 0-RTT anti-replay), TLS 1.2/1.3, WebSocket (HTTP/1.1 and RFC 8441), SSE streaming, WebTransport flow control and server-initiated streams |
 | **Fast static delivery** | Bounded in-memory cache, direct `sendfile()` streaming, keep-alive response templates, byte ranges, conditional requests, 100-continue and bounded chunked uploads |
-| **Compression** | Built-in gzip/DEFLATE with `Accept-Encoding` negotiation; Brotli/Zstandard and `.gz` are served from precompressed sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
+| **Compression** | Built-in gzip/DEFLATE and optional dynamic Brotli/Zstd (loaded via dlopen when the system libraries exist), precompressed `.br`/`.zst`/`.gz` sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
 | **Application offload** | HTTP reverse proxy, FastCGI (PHP-FPM, CGI wrappers), cached hostname DNS resolution, WebSocket frame tunnels and live SSE passthrough |
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
 | **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression and ACME HTTP-01 challenge serving |
@@ -252,10 +252,12 @@ gateway auth/rate limits.
 | `prefer_precompressed <0\|1>` | Prefer a `.gz` sidecar over dynamic gzip (default `1`) |
 | `use_as_dictionary <url> <glob> [id]` | RFC 9842 dictionary rule (up to 4 per site) |
 
-- Minnow includes its own DEFLATE/zlib/gzip implementation; no external
-  compression library is linked. Dynamic Brotli/Zstandard compression is not
-  built in: `.br` and `.zst` responses come from precomputed sidecars, which
-  avoids extra runtime dependencies and per-request compression CPU. Benchmarks
+- Minnow includes its own DEFLATE/zlib/gzip implementation and links no
+  external compression library. Dynamic Brotli and Zstd are available when
+  `libbrotlienc.so.1` / `libzstd.so.1` exist on the host: they are resolved
+  lazily with `dlopen()` (no link-time dependency or footprint cost when
+  absent) and cached per file in the static cache. Precomputed `.br`/`.zst`
+  sidecars still take precedence when `precompressed` is enabled. Benchmarks
   show sidecars serving the same payload about 1.5x faster than dynamic gzip,
   while allowing stronger offline compression settings.
 - `Accept-Encoding` is negotiated with `q` weights, wildcard/`identity`
@@ -922,10 +924,12 @@ See [`examples/README.md`](examples/README.md) for setup details.
   `priority` header and `PRIORITY_UPDATE` frames (idle-stream updates are
   retained); the incremental flag is parsed and tracked, while scheduling
   orders ready streams by urgency and stream ID.
-- Dynamic compression is gzip only; Brotli/Zstandard/dictionary responses are
-  served from precomputed `.br`/`.zst`/`.dcb`/`.dcz` sidecars without linking
-  `libbrotli` or `libzstd`. Dictionary transport validates the embedded
-  dictionary hash and optional ID before serving a delta.
+- Dynamic compression: built-in gzip always; dynamic Brotli/Zstd only when
+  the system `libbrotlienc`/`libzstd` shared libraries are loadable at runtime
+  (loaded via `dlopen`, never linked). `.br`/`.zst` sidecars are preferred
+  when `precompressed` is on. Dictionary transport (`.dcb`/`.dcz`) is served
+  from precomputed sidecars and validates the embedded dictionary hash and
+  optional ID before serving a delta.
 - API gateway rate limits use a bounded 1024-entry table (shared across
   workers when workers share the SHM control block) and persist across config
   reloads. Request signing uses a bounded 1024-entry FIFO replay cache shared
