@@ -303,6 +303,18 @@ typedef struct {
     unsigned resp_body_replace_count;
 } Site;
 
+#define MF_MAX_MODULE_BLOCKS 32
+#define MF_MODULE_RAW_MAX 8192
+#define MF_MAX_MODULE_DIRS 8
+
+typedef struct {
+    char name[64];            /* module short name from "module <name> {" */
+    int scope;                /* -1 = global, >= 0 = site index */
+    int line;
+    size_t len;
+    char text[MF_MODULE_RAW_MAX];
+} MfModuleBlock;
+
 /* Global config: workers/max_connections are global-only; everything
  * else is a default inherited by every site block. */
 typedef struct {
@@ -328,6 +340,12 @@ typedef struct {
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */
     char pid_file[MF_PATH_LEN];   /* optional master pid file */
     int run_user_line, run_group_line, chroot_line, pid_file_line;
+    char module_dirs[MF_MAX_MODULE_DIRS][MF_PATH_LEN];
+    unsigned module_dir_count;
+    int allow_unsigned_modules;   /* 0 = require manifest/signature when available */
+    unsigned module_timeout_ms;
+    MfModuleBlock mod_blocks[MF_MAX_MODULE_BLOCKS];
+    unsigned mod_block_count;
     Site sites[MF_MAX_SITES];
     unsigned site_count;
     unsigned site_implicit;      /* flat file: sites[] is one implicit site */
