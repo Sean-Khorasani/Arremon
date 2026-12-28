@@ -347,6 +347,9 @@ typedef struct {
     int allow_unsigned_modules;   /* 0 = require manifest/signature when available */
     int require_signed_modules;   /* 1 = reject unsigned manifests unless allow_unsigned */
     unsigned module_timeout_ms;
+    int tls_handshake_offload;    /* 0 off, 1 on, 2 auto (external keys) */
+    int tls_ktls;                 /* request kernel TLS when available */
+    unsigned offload_threads;     /* shared worker pool threads (0 = auto) */
     MfModuleBlock mod_blocks[MF_MAX_MODULE_BLOCKS];
     unsigned mod_block_count;
     Site sites[MF_MAX_SITES];
