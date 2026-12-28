@@ -545,6 +545,56 @@ def test_pkcs11():
     lst = admin_cmd(srv.sock, 'module list')
     check('pkcs11: module list shows crypto provider', 'pkcs11' in lst and 'crypto pkcs11' in lst, lst)
     srv.stop()
+    # TLS external key (PKCS#11 EC private key) on OpenSSL builds.
+    feats = subprocess.run([WS, '--tls-features'], capture_output=True, text=True).stdout
+    if 'backend=OpenSSL' not in feats:
+        skip('pkcs11: TLS external EC key handshake', 'requires an OpenSSL build of Minnow')
+        return
+    tlsdir = os.path.join(TMP, 'hsm-tls')
+    os.makedirs(tlsdir, exist_ok=True)
+    ec_key = os.path.join(tlsdir, 'ec.key')
+    ec_crt = os.path.join(tlsdir, 'ec.crt')
+    ec_der = os.path.join(tlsdir, 'ec.der')
+    ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    r1 = subprocess.run([ossl, 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', ec_key],
+                        capture_output=True, text=True)
+    r2 = subprocess.run([ossl, 'req', '-x509', '-new', '-key', ec_key, '-out', ec_crt, '-days', '2',
+                         '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
+                        capture_output=True, text=True)
+    r3 = subprocess.run([ossl, 'pkcs8', '-topk8', '-nocrypt', '-in', ec_key, '-outform', 'DER', '-out', ec_der],
+                        capture_output=True, text=True)
+    r4 = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login', '--pin', '1234',
+                         '--write-object', ec_der, '--type', 'privkey', '--id', '02', '--label', 'ec-tls'],
+                        env=env, capture_output=True, text=True)
+    if r1.returncode or r2.returncode or r3.returncode or r4.returncode:
+        check('pkcs11: import EC key for TLS offload', False,
+              (r1.stderr + r2.stderr + r3.stderr + r4.stderr)[:200])
+        return
+    tp = free_port()
+    tconf = 'workers 1\n'
+    tconf += 'admin_listen @ADMIN@\n'
+    tconf += 'module_dir %s\n' % MOD_DIR
+    tconf += 'module pkcs11 {\n    library %s\n    token minnow\n    pin 1234\n}\n' % lib
+    tconf += 'server {\n'
+    tconf += '    tls_listen 127.0.0.1:%d\n' % tp
+    tconf += '    server_name localhost\n'
+    tconf += '    tls_cert %s\n' % ec_crt
+    tconf += '    tls_key pkcs11:object=ec-tls\n'
+    tconf += '    root %s/static\n' % ROOT
+    tconf += '}\n'
+    tsrv = Server(tconf, env_extra={'SOFTHSM2_CONF': conf_path}, name='pkcs11tls')
+    ok = False
+    for _ in range(40):
+        try:
+            st, h, b = request(tp, '/', tls=True, timeout=1)
+            ok = (st == 200 and (b'Minnow' in b or b'<!DOCTYPE html>' in b))
+            if ok:
+                break
+        except Exception:
+            time.sleep(0.05)
+    check('pkcs11: TLS handshake signs with EC key held in SoftHSM (no key file)',
+          ok, tsrv.output()[-300:])
+    tsrv.stop()
 
 
 def test_otel():
