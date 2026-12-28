@@ -271,7 +271,10 @@ Shared library resolution on the build host:
 ${ldd_out}
 \`\`\`
 EOF
-    (cd "$dir" && { sha256sum minnow minnow.conf README.md LICENSE; [ -d modules ] && sha256sum modules/* || true; } > SHA256SUMS)
+    if [ -x "$ROOT/scripts/generate_sbom.sh" ] || [ -f "$ROOT/scripts/generate_sbom.sh" ]; then
+        sh "$ROOT/scripts/generate_sbom.sh" "$dir/SBOM.json" "$dir/minnow" "$dir/modules" || true
+    fi
+    (cd "$dir" && { sha256sum minnow minnow.conf README.md LICENSE; [ -f SBOM.json ] && sha256sum SBOM.json; [ -d modules ] && sha256sum modules/* || true; } > SHA256SUMS)
     VARIANT_NAMES+=("$name")
     if [ "$backend" = "mbedtls" ] && [ -z "$MBEDTLS_BIN" ]; then
         MBEDTLS_BIN="$dir/minnow"
