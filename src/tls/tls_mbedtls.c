@@ -356,6 +356,8 @@ const MfTlsCapability *mf_tls_context_create(MfTlsContext **ctx_out,
     cap.early_data = 0;
     cap.ech = 0;
     cap.cert_compression = 0;
+    cap.ktls = 0;
+    cap.handshake_offload = 0;
     *ctx_out = ctx;
     if (capability_out) *capability_out = &cap;
     return &cap;
@@ -667,6 +669,17 @@ int mf_tls_context_set_tickets(MfTlsContext *ctx, int enabled) {
         ctx->tickets_enabled = 0;
     }
     return 0;
+}
+
+int mf_tls_context_set_handshake_offload(MfTlsContext *ctx, int mode) {
+    (void)ctx;
+    return mode >= 0 && mode <= 2 ? 0 : -1;
+}
+
+int mf_tls_context_set_ktls(MfTlsContext *ctx, int enabled) {
+    (void)ctx;
+    (void)enabled;
+    return 0; /* accepted; mbedTLS uses userspace TLS */
 }
 
 int mf_tls_context_finalize(MfTlsContext *ctx, char *error, size_t error_len) {
@@ -1012,6 +1025,27 @@ int mf_tls_want_read(MfTlsConn *conn) {
 
 int mf_tls_want_write(MfTlsConn *conn) {
     return (conn && conn->want_write) ? 1 : 0;
+}
+
+void mf_tls_conn_set_async_notify(MfTlsConn *conn, MfTlsAsyncNotify cb,
+                                  void *arg) {
+    (void)conn; (void)cb; (void)arg;
+}
+
+int mf_tls_direct_io(const MfTlsConn *conn) {
+    (void)conn;
+    return 0;
+}
+
+int mf_tls_ktls_active(const MfTlsConn *conn) {
+    (void)conn;
+    return 0;
+}
+
+long mf_tls_sendfile(MfTlsConn *conn, int file_fd, uint64_t offset,
+                     size_t len) {
+    (void)conn; (void)file_fd; (void)offset; (void)len;
+    return -2;
 }
 
 void mf_tls_close_notify(MfTlsConn *conn) {
