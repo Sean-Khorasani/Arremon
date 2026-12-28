@@ -7,6 +7,7 @@
  * when the last reference is released.
  */
 #include "cache.h"
+#include "dyncomp.h"
 #include "deflate.h"
 #include "http.h"
 
@@ -105,7 +106,12 @@ static void entry_push_free(Cache *cache, CacheEntry *entry) {
 }
 
 static size_t entry_mem_bytes(const CacheEntry *entry) {
-    return (entry->data ? entry->stat.size : 0) + (entry->gz_data ? entry->gz_len : 0);
+    size_t n = (entry->data ? entry->stat.size : 0) +
+               (entry->gz_data ? entry->gz_len : 0);
+    int i;
+    for (i = 0; i < 2; i++)
+        if (entry->dyn_data[i]) n += entry->dyn_len[i];
+    return n;
 }
 
 /* Release owned resources without touching pool/byte counters. */
@@ -115,6 +121,15 @@ static void entry_free_fields(CacheEntry *entry) {
     free(entry->path);
     free(entry->data);
     free(entry->gz_data);
+    {
+        int di;
+        for (di = 0; di < 2; di++) {
+            free(entry->dyn_data[di]);
+            entry->dyn_data[di] = NULL;
+            entry->dyn_len[di] = 0;
+            entry->dyn_valid[di] = 0;
+        }
+    }
     free(entry->header);
     entry->path = NULL;
     entry->data = NULL;
@@ -243,6 +258,18 @@ static int entry_refresh(Cache *cache, CacheEntry *entry) {
     entry->gz_data = NULL;
     entry->gz_len = 0;
     entry->gz_valid = 0;
+    {
+        int di;
+        for (di = 0; di < 2; di++) {
+            if (entry->dyn_data[di]) {
+                if (!entry->orphan) cache->bytes -= entry->dyn_len[di];
+                free(entry->dyn_data[di]);
+            }
+            entry->dyn_data[di] = NULL;
+            entry->dyn_len[di] = 0;
+            entry->dyn_valid[di] = 0;
+        }
+    }
     file = mf_open_read(entry->path);
     if (file == MF_FILE_INVALID) return 0;
     if (!entry->orphan) {
@@ -432,6 +459,15 @@ void cache_flush(Cache *cache) {
         free(e->path); e->path = NULL;
         free(e->data); e->data = NULL;
         free(e->gz_data); e->gz_data = NULL;
+        {
+            int di;
+            for (di = 0; di < 2; di++) {
+                free(e->dyn_data[di]);
+                e->dyn_data[di] = NULL;
+                e->dyn_len[di] = 0;
+                e->dyn_valid[di] = 0;
+            }
+        }
         free(e->header); e->header = NULL;
         e->header_len = 0;
         e->gz_len = 0;
@@ -456,6 +492,8 @@ void cache_destroy(Cache *cache) {
         free(entry->path);
         free(entry->data);
         free(entry->gz_data);
+        free(entry->dyn_data[0]);
+        free(entry->dyn_data[1]);
         free(entry->header);
     }
     free(cache->entries);
@@ -679,5 +717,77 @@ int cache_gzip_variant(Cache *cache, CacheEntry *entry, const Site *site,
     }
     *out_data = entry->gz_data;
     *out_len = entry->gz_len;
+    return 0;
+}
+
+int cache_dyncomp_variant(Cache *cache, CacheEntry *entry, const Site *site,
+                          int kind, const unsigned char **out_data,
+                          size_t *out_len) {
+    Buffer comp = {0};
+    unsigned char *tmp = NULL;
+    const unsigned char *src;
+    unsigned level;
+    int rc;
+    if (!cache || !entry || !site || !out_data || !out_len ||
+        kind < 0 || kind > 1)
+        return -1;
+    if (entry->orphan) return 1; /* never compress uncached files per hit */
+    level = site->gzip_level;
+    if (entry->dyn_valid[kind] && entry->dyn_level[kind] == level) {
+        if (!entry->dyn_data[kind]) return 1;
+        *out_data = entry->dyn_data[kind];
+        *out_len = entry->dyn_len[kind];
+        return 0;
+    }
+    if (!entry->stat.size || entry->stat.size < site->gzip_min_size ||
+        entry->stat.size > site->gzip_max_size)
+        return -1;
+    src = entry->data;
+    if (!src) {
+        size_t done = 0;
+        if (entry->file == MF_FILE_INVALID) return -1;
+        tmp = (unsigned char *)malloc((size_t)entry->stat.size);
+        if (!tmp) return -1;
+        while (done < entry->stat.size) {
+            ssize_t n = pread((int)entry->file, tmp + done,
+                              (size_t)(entry->stat.size - done), (off_t)done);
+            if (n > 0) done += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else { free(tmp); return -1; }
+        }
+        src = tmp;
+    }
+    if (kind == 0) {
+        /* Map gzip levels 1..9 onto Brotli quality 0..9. */
+        rc = mf_dyncomp_brotli(src, (size_t)entry->stat.size,
+                               (int)level > 9 ? 9 : (int)level, &comp);
+    } else {
+        rc = mf_dyncomp_zstd(src, (size_t)entry->stat.size, (int)level, &comp);
+    }
+    free(tmp);
+    if (rc != 0) return -1;
+    entry->dyn_valid[kind] = 1;
+    entry->dyn_level[kind] = level;
+    if (!comp.len || comp.len >= entry->stat.size) {
+        /* Not beneficial: remember the decision without holding RAM. */
+        free(comp.data);
+        if (!entry->orphan && entry->dyn_data[kind])
+            cache->bytes -= entry->dyn_len[kind];
+        entry->dyn_data[kind] = NULL;
+        entry->dyn_len[kind] = 0;
+        return 1;
+    }
+    if (entry->dyn_data[kind] && !entry->orphan)
+        cache->bytes -= entry->dyn_len[kind];
+    free(entry->dyn_data[kind]);
+    entry->dyn_data[kind] = (unsigned char *)comp.data;
+    entry->dyn_len[kind] = comp.len;
+    if (!entry->orphan) {
+        cache->bytes += comp.len;
+        if (cache->max_bytes && cache->bytes > cache->max_bytes)
+            evict_lru(cache, 0);
+    }
+    *out_data = entry->dyn_data[kind];
+    *out_len = entry->dyn_len[kind];
     return 0;
 }
