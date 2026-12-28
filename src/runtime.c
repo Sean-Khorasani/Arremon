@@ -432,6 +432,7 @@ void mf_admin_set_path(const char *path) {
 
 void mf_ctl_set_config(const char *path) {
     MfCtl *ctl = mf_ctl;
+    uint32_t i;
     if (!ctl || !path || !path[0]) return;
     ctl_spin_lock(&ctl->config_lock);
     {
@@ -441,10 +442,151 @@ void mf_ctl_set_config(const char *path) {
         ctl->config_path[n] = 0;
     }
     {
-        uint64_t g = __atomic_load_n(&ctl->config_gen, __ATOMIC_RELAXED);
-        __atomic_store_n(&ctl->config_gen, g + 1, __ATOMIC_RELEASE);
+        uint64_t g = __atomic_load_n(&ctl->config_gen, __ATOMIC_RELAXED) + 1;
+        __atomic_store_n(&ctl->config_gen, g, __ATOMIC_RELEASE);
+        __atomic_store_n(&ctl->reload_txgen, g, __ATOMIC_RELEASE);
+        for (i = 0; i < MF_CTL_MAX_WORKERS; i++) {
+            __atomic_store_n(&ctl->reload_ack[i], 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&ctl->reload_done[i], 0u, __ATOMIC_RELEASE);
+        }
+        ctl->reload_error[0] = 0;
+        __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_STAGE,
+                         __ATOMIC_RELEASE);
     }
     ctl_spin_unlock(&ctl->config_lock);
+}
+
+static int ctl_my_worker_slot(MfCtl *ctl) {
+    pid_t me = getpid();
+    uint32_t i;
+    if (!ctl) return -1;
+    for (i = 0; i < MF_CTL_MAX_WORKERS; i++)
+        if (__atomic_load_n(&ctl->workers[i], __ATOMIC_ACQUIRE) == me)
+            return (int)i;
+    return -1;
+}
+
+int mf_ctl_reload_view(MfCtlReloadView *out) {
+    MfCtl *ctl = mf_ctl;
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->slot = -1;
+    if (!ctl) return 0;
+    ctl_spin_lock(&ctl->config_lock);
+    {
+        size_t n = strlen(ctl->config_path);
+        if (n >= sizeof(out->path)) n = sizeof(out->path) - 1;
+        memcpy(out->path, ctl->config_path, n);
+        out->path[n] = 0;
+    }
+    out->gen = __atomic_load_n(&ctl->config_gen, __ATOMIC_ACQUIRE);
+    out->txgen = __atomic_load_n(&ctl->reload_txgen, __ATOMIC_ACQUIRE);
+    out->phase = __atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE);
+    out->slot = ctl_my_worker_slot(ctl);
+    ctl_spin_unlock(&ctl->config_lock);
+    return 1;
+}
+
+void mf_ctl_reload_ack(int slot, int ok, const char *error) {
+    MfCtl *ctl = mf_ctl;
+    if (!ctl || slot < 0 || slot >= MF_CTL_MAX_WORKERS) return;
+    ctl_spin_lock(&ctl->config_lock);
+    if (!ok && error && *error && !ctl->reload_error[0]) {
+        size_t n = strlen(error);
+        if (n >= sizeof(ctl->reload_error)) n = sizeof(ctl->reload_error) - 1;
+        memcpy(ctl->reload_error, error, n);
+        ctl->reload_error[n] = 0;
+    }
+    __atomic_store_n(&ctl->reload_ack[slot], (uint8_t)(ok ? 1 : 2),
+                     __ATOMIC_RELEASE);
+    ctl_spin_unlock(&ctl->config_lock);
+}
+
+void mf_ctl_reload_done(int slot) {
+    MfCtl *ctl = mf_ctl;
+    if (!ctl || slot < 0 || slot >= MF_CTL_MAX_WORKERS) return;
+    __atomic_store_n(&ctl->reload_done[slot], (uint8_t)1, __ATOMIC_RELEASE);
+}
+
+uint64_t mf_ctl_reload_txgen(void) {
+    return mf_ctl ? __atomic_load_n(&mf_ctl->reload_txgen, __ATOMIC_ACQUIRE) : 0;
+}
+
+/* Called from the master supervision loop (never executes module code). */
+void mf_ctl_reload_coordinate(void) {
+    MfCtl *ctl = mf_ctl;
+    uint32_t phase, i, active = 0, staged = 0, failed = 0, done = 0;
+    if (!ctl) return;
+    ctl_spin_lock(&ctl->config_lock);
+    phase = __atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE);
+    if (phase == MF_RELOAD_IDLE) {
+        ctl_spin_unlock(&ctl->config_lock);
+        return;
+    }
+    for (i = 0; i < MF_CTL_MAX_WORKERS; i++) {
+        uint8_t ack, dn;
+        if (!__atomic_load_n(&ctl->workers[i], __ATOMIC_ACQUIRE)) continue;
+        active++;
+        ack = __atomic_load_n(&ctl->reload_ack[i], __ATOMIC_ACQUIRE);
+        dn = __atomic_load_n(&ctl->reload_done[i], __ATOMIC_ACQUIRE);
+        if (ack == 1) staged++;
+        else if (ack == 2) failed++;
+        if (dn) done++;
+    }
+    if (phase == MF_RELOAD_STAGE && active) {
+        if (failed) {
+            __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_ABORT,
+                             __ATOMIC_RELEASE);
+        } else if (staged == active) {
+            __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_COMMIT,
+                             __ATOMIC_RELEASE);
+        }
+    } else if ((phase == MF_RELOAD_COMMIT || phase == MF_RELOAD_ABORT) &&
+               active && done == active) {
+        __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_IDLE,
+                         __ATOMIC_RELEASE);
+    }
+    ctl_spin_unlock(&ctl->config_lock);
+}
+
+int mf_ctl_reload_wait(uint64_t txgen, char *err, size_t err_cap,
+                       uint32_t timeout_ms) {
+    MfCtl *ctl = mf_ctl;
+    uint64_t end = mono_ms() + timeout_ms;
+    if (!ctl || !txgen) return 0;
+    for (;;) {
+        uint32_t phase = __atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE);
+        uint64_t curtx = __atomic_load_n(&ctl->reload_txgen, __ATOMIC_ACQUIRE);
+        if (curtx != txgen) {
+            if (err && err_cap) snprintf(err, err_cap, "reload superseded");
+            return -1;
+        }
+        if (phase == MF_RELOAD_ABORT) {
+            if (err && err_cap) {
+                ctl_spin_lock(&ctl->config_lock);
+                snprintf(err, err_cap, "%s",
+                         ctl->reload_error[0] ? ctl->reload_error
+                                              : "module/config staging failed");
+                ctl_spin_unlock(&ctl->config_lock);
+            }
+            return -1;
+        }
+        if (phase == MF_RELOAD_IDLE) {
+            int failed;
+            ctl_spin_lock(&ctl->config_lock);
+            failed = ctl->reload_error[0] != 0;
+            if (failed && err && err_cap)
+                snprintf(err, err_cap, "%s", ctl->reload_error);
+            ctl_spin_unlock(&ctl->config_lock);
+            if (!failed && err && err_cap) err[0] = 0;
+            return failed ? -1 : 0;
+        }
+        if (mono_ms() >= end) {
+            if (err && err_cap) snprintf(err, err_cap, "reload timed out");
+            return -1;
+        }
+        usleep(5000);
+    }
 }
 
 uint64_t mf_ctl_config_snapshot(char *out, size_t cap) {
@@ -829,12 +971,30 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
             mf_notify("READY=1\nSTATUS=reload failed: no config path");
             buffer_printf(out, "ERR no config path (pass one)\n");
         } else if (mf_cfg_validate(path, err, sizeof(err)) == 0) {
-            /* Publish only; each worker's data thread applies the swap
-             * under mf_cfg_lock() so live connections are never mutated
-             * from this admin thread. */
+            /* Publish a two-phase transaction: every worker stages config +
+             * modules independently, the master coordinates commit/abort based
+             * on the per-worker acks, then workers swap under mf_cfg_lock(). */
             mf_ctl_set_config(path);
-            mf_notify("READY=1\nSTATUS=configuration published");
-            buffer_printf(out, "OK config reloaded (path=%s)\n", path);
+            {
+                char rerr[512] = "";
+                uint64_t tx = mf_ctl_reload_txgen();
+                int rw = 0;
+                /* admin_event() holds mf_cfg_lock across command dispatch;
+                 * this worker's data thread needs that lock to stage the new
+                 * config/modules, so drop it while waiting on the all-worker
+                 * transaction. */
+                mf_cfg_unlock();
+                if (mf_ctl && tx && mf_ctl->worker_count)
+                    rw = mf_ctl_reload_wait(tx, rerr, sizeof(rerr), 5000);
+                mf_cfg_lock();
+                if (rw != 0) {
+                    mf_notify("READY=1\nSTATUS=configuration reload failed");
+                    buffer_printf(out, "ERR reload failed: %s\n", rerr);
+                } else {
+                    mf_notify("READY=1\nSTATUS=configuration published");
+                    buffer_printf(out, "OK config reloaded (path=%s)\n", path);
+                }
+            }
         } else {
             mf_notify("READY=1\nSTATUS=configuration reload failed");
             buffer_printf(out, "ERR %s\n", err);
