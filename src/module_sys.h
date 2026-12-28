@@ -59,6 +59,10 @@ void mf_modules_shutdown(void);
 #define MF_MODCAP_LOG      (1u << 2)
 #define MF_MODCAP_STREAM   (1u << 3)
 #define MF_MODCAP_REQUEST_BODY (1u << 4)
+/* Active filter declares MF_FILTER_FLAG_BODY or otherwise needs the complete
+ * request body before dispatch; H2/H3 early streaming upload must fall back
+ * to buffered dispatch for such sites. */
+#define MF_MODCAP_REQUEST_BODY_FULL (1u << 5)
 unsigned mf_modules_site_caps(unsigned site_index);
 int mf_modules_any(void);
 
