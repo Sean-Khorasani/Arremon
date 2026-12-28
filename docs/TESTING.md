@@ -96,6 +96,8 @@ Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
 | `test/perf_suite.py`, `test/stability_probe.py` | Throughput snapshots; slowloris, timeouts, reloads, pause/drain and resource-lease soak |
 | `test/bench_matrix.py`, `test/bench_regression.py`, `test/compare_probe.py` | Benchmark matrix, baseline regression gate, nginx/Caddy comparison |
 | `test/leak_probe.py` | Valgrind leak check |
+| `test/ocsp_probe.py` | Automatic OCSP stapling (OpenSSL build): local responder, `tls_ocsp_staple auto`, fail-closed startup |
+| `test/acme_c_probe.py` | Built-in ACME client (OpenSSL build): issues a certificate against Pebble and verifies chain/SAN/key |
 | `test/dependency_scan.py` | OSV lookup for vendored/system dependency versions |
 
 ## Full QA runner
