@@ -1770,6 +1770,117 @@ server {
         stop(proc)
 
 
+def scenario_h2c_upstream(tmp):
+    """HTTP/2 (h2c prior-knowledge) proxy upstream, e.g. for gRPC backends."""
+    try:
+        import h2.connection
+        import h2.config
+        import h2.events
+    except Exception:
+        return  # optional python h2 module not installed: skip
+
+    def serve(sock):
+        while True:
+            try:
+                s, _ = sock.accept()
+            except OSError:
+                return
+            def handle(s):
+                try:
+                    c = h2.connection.H2Connection(
+                        config=h2.config.H2Configuration(
+                            client_side=False, header_encoding='utf-8'))
+                    c.initiate_connection()
+                    s.sendall(c.data_to_send())
+                    hdrs = {}
+                    body = b''
+                    while True:
+                        data = s.recv(65536)
+                        if not data:
+                            break
+                        ended = False
+                        for ev in c.receive_data(data):
+                            if isinstance(ev, h2.events.RequestReceived):
+                                for k, v in ev.headers:
+                                    hdrs[k] = v
+                            elif isinstance(ev, h2.events.DataReceived):
+                                body += ev.data
+                                c.acknowledge_received_data(
+                                    ev.flow_controlled_length, ev.stream_id)
+                            elif isinstance(ev, h2.events.StreamEnded):
+                                ended = True
+                                resp = (b'h2-upstream:' +
+                                        hdrs.get(':path', '').encode() + b':' +
+                                        body)
+                                c.send_headers(ev.stream_id, [
+                                    (':status', '200'),
+                                    ('content-type', 'text/plain'),
+                                    ('x-h2-upstream', 'yes')])
+                                c.send_data(ev.stream_id, resp, end_stream=True)
+                        out = c.data_to_send()
+                        if out:
+                            s.sendall(out)
+                        if ended:
+                            break
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+            threading.Thread(target=handle, args=(s,), daemon=True).start()
+
+    lst = socket.socket()
+    lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lst.bind(('127.0.0.1', 0))
+    lst.listen(16)
+    bport = lst.getsockname()[1]
+    threading.Thread(target=serve, args=(lst,), daemon=True).start()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /grpc h2c://127.0.0.1:%d
+}
+''' % (port, tmp, bport)
+    proc = start(conf, name='h2up')
+    try:
+        if not wait_port(port):
+            bad('h2c upstream: server did not start')
+            return
+        r = http1(port, '/grpc/svc', method='POST', body=b'hello-h2',
+                  headers={'Content-Length': '8'})
+        check('h2c upstream: POST request proxied over HTTP/2',
+              r.status == 200 and
+              r.body == b'h2-upstream:/grpc/svc:hello-h2' and
+              r.headers.get('x-h2-upstream') == 'yes',
+              'status=%s body=%r' % (r.status, r.body[:40]))
+        r = http1(port, '/grpc/stream?q=1')
+        check('h2c upstream: GET path and query preserved',
+              r.status == 200 and
+              r.body == b'h2-upstream:/grpc/stream?q=1:',
+              'status=%s body=%r' % (r.status, r.body[:40]))
+    finally:
+        stop(proc)
+        try:
+            lst.close()
+        except OSError:
+            pass
+    # dump-config round-trip with the h2c scheme.
+    dump_path = os.path.join(tmp, 'h2up-dump.conf')
+    with open(dump_path, 'w') as f:
+        rc = subprocess.run([WS, '-T', os.path.join(TMPDIR, 'h2up.conf')],
+                            stdout=f, stderr=subprocess.DEVNULL).returncode
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('h2c upstream: dump-config round-trips h2c:// route',
+          rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1790,6 +1901,7 @@ def main():
         scenario_upstream_tls,
         scenario_streaming_upload,
         scenario_dynamic_compression,
+        scenario_h2c_upstream,
     ]
     try:
         for fn in scenarios:
