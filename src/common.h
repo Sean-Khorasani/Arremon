@@ -58,6 +58,7 @@ typedef struct {
     unsigned pool_count;
     int upstream_tls;         /* 1 = https:// upstream (TLS client) */
     char upstream_sni[MF_NAME_LEN]; /* SNI / verification name ("" = none) */
+    int upstream_h2;          /* 1 = h2c:// HTTP/2 prior-knowledge upstream */
     char script[MF_PATH_LEN]; /* optional fixed FastCGI SCRIPT_FILENAME */
     /* Per-route rate limit (0 = disabled). */
     unsigned rl_limit;
