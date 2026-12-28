@@ -1677,7 +1677,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
         Route *route = NULL;
         Address parsed;
         char addr_text[MF_PATH_LEN];
-        int is_https = 0;
+        int is_https = 0, is_h2c = 0;
         int kind = words[0][0] == 'f' ? 1 : (words[0][0] == 'w' ? 2 : 0);
         REQUIRE(kind == 1 ? 4 : 3);
         if (!site) site = &cfg->sites[0];
@@ -1685,6 +1685,10 @@ static int apply_directive(Parser *ps, char **words, int n) {
             if (kind != 0) BAD_VALUE(); /* TLS scheme only valid for proxy */
             is_https = 1;
             snprintf(addr_text, sizeof(addr_text), "%s", words[2] + 8);
+        } else if (!strncmp(words[2], "h2c://", 6)) {
+            if (kind != 0) BAD_VALUE(); /* h2c upstream only valid for proxy */
+            is_h2c = 1;
+            snprintf(addr_text, sizeof(addr_text), "%s", words[2] + 6);
         } else {
             snprintf(addr_text, sizeof(addr_text), "%s", words[2]);
         }
@@ -1700,7 +1704,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
                     break;
                 }
             if (route) {
-                if (route->upstream_tls != is_https)
+                if (route->upstream_tls != is_https ||
+                    route->upstream_h2 != is_h2c)
                     FAIL("conflicting upstream scheme for proxy prefix");
                 if (route->pool_count >= 4)
                     FAIL("too many upstreams for proxy prefix (max 5)");
@@ -1723,6 +1728,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (copy_string(route->prefix, sizeof(route->prefix), words[1])) BAD_VALUE();
         route->address = parsed;
         route->upstream_tls = is_https;
+        route->upstream_h2 = is_h2c;
         if (is_https && parsed.is_hostname)
             snprintf(route->upstream_sni, sizeof(route->upstream_sni), "%s",
                      parsed.host);
