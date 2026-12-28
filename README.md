@@ -785,6 +785,10 @@ host load, kernel and client tooling.
 
 ## Releases and Example Bundles
 
+Release verification covers four Linux variants, four self-contained example
+bundles, and `.deb`/`.rpm` packages containing the binary, modules, manifests
+and public module headers.
+
 `make release` (or `scripts/build_releases.sh`) builds every release available
 on the current host, strips each binary, creates self-contained example bundles
 and writes zip archives:
