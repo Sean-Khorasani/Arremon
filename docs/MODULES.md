@@ -274,9 +274,31 @@ minnow crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature
 ```
 
 Sessions are opened lazily per worker, protected by a mutex, and each
-operation is fail-closed. External private keys in TLS handshakes are not
-wired yet (the crypto-provider API is ready for a TLS key-provider consumer;
-see `docs/MODULARITY_PLAN.md` for the remaining TLS-offload work).
+operation is fail-closed.
+
+**External TLS keys (SSL offload):** on OpenSSL builds (system OpenSSL or
+OpenSSL 4), a site can reference an EC private key held in a PKCS#11 token
+without putting any key file on disk:
+
+```nginx
+module pkcs11 {
+    library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
+    token minnow
+    pin 1234
+}
+server {
+    tls_listen 0.0.0.0:443
+    tls_cert /etc/minnow/cert.pem          # public certificate chain
+    tls_key  pkcs11:object=web-ec-key      # private key stays in SoftHSM/HSM
+}
+```
+
+Core's OpenSSL TLS adapter uses the generic host crypto-provider API for
+handshake signatures (`ECDSA-RAW` raw-digest signing); no PKCS#11-specific
+code is present in core. Requires an OpenSSL build (mbedTLS reports a clear
+configuration error); EC keys (P-256/P-384/P-521 per token/OpenSSL support)
+are implemented, RSA external keys and async handshake offload remain
+pending. Verified in `test/module_probe.py` with SoftHSM2.
 
 ### `extproc` — forward-auth / external authorization client
 
@@ -388,13 +410,15 @@ python3 test/module_probe.py ./minnow
 minnow -t path/to/with-modules.conf
 ```
 
-`test/module_probe.py` covers 45 checks: ABI/config loading, manifest
-rejection and `allow_unsigned_modules`, header/response hooks, hot reload,
-WAF request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 WAF, Basic,
-OIDC/JWT, LDAP (mock BER server), forward-auth, PKCS#11 with SoftHSM2,
-OpenTelemetry export, Brotli/Zstd modules, regex rewriting/deny, and ACME
-module issuance against Pebble when available. It is integrated into
-`make test`.
+`test/module_probe.py` covers 45 checks by default (46 on OpenSSL builds,
+which run the PKCS#11 external EC TLS-key handshake check; mbedTLS skips
+that one with an explicit skip line): ABI/config loading, manifest rejection
+and `allow_unsigned_modules`, header/response hooks, hot reload, WAF
+request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 WAF, Basic,
+OIDC/JWT, LDAP (mock BER server), forward-auth, PKCS#11 with SoftHSM2 (crypto
+sign/verify + external TLS key), OpenTelemetry export, Brotli/Zstd modules,
+regex rewriting/deny, and ACME module issuance against Pebble when available.
+It is integrated into `make test`.
 
 ## ABI for module developers
 
