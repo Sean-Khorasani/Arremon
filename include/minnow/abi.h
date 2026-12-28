@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 0u
+#define MF_ABI_MINOR 1u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -37,7 +37,8 @@ typedef enum {
     MF_FLOW_CONTINUE = 0,   /* continue to next filter / core handler */
     MF_FLOW_MODIFIED = 1,   /* continue; module changed data/state */
     MF_FLOW_DENY = 2,       /* stop; request was answered (req_respond) or response replaced */
-    MF_FLOW_ERROR = 3       /* stop with error (host returns 500) */
+    MF_FLOW_ERROR = 3,      /* stop with error (host returns 500) */
+    MF_FLOW_PAUSE = 4       /* async request hook: host pauses until req_resume() */
 } mf_flow;
 
 typedef struct {
@@ -298,6 +299,18 @@ struct mf_host_api {
                           const void *data, size_t len, int fin);
     int (*wt_send_datagram)(mf_module *m, uint64_t session_id,
                             const void *data, size_t len);
+
+    /* ---- async request hooks (v1.1 addition) ----
+     * A request-phase filter may return MF_FLOW_PAUSE, submit blocking work
+     * with async_submit(), and later call req_resume(req, flow) from any
+     * thread (normally from the done callback on the loop thread or from a
+     * worker thread). The host keeps the paused request alive until resume.
+     * work() runs on the host worker thread pool; done() (if non-NULL) is
+     * invoked on the worker event-loop thread. The module owns arg. */
+    int (*async_submit)(mf_module *m, void (*work)(void *arg),
+                        void (*done)(void *arg), void *arg);
+    int (*req_resume)(mf_request *req, mf_flow flow);
+    int (*req_is_alive)(mf_request *req);
 };
 
 #ifdef __cplusplus
