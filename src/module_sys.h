@@ -1,0 +1,113 @@
+/* Internal module-system interface (core only). Public module ABI lives in
+ * include/minnow/. */
+#ifndef MF_MODULE_SYS_H
+#define MF_MODULE_SYS_H
+
+#include "common.h"
+#include "http.h"
+#include "util.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct MfModSet MfModSet;
+typedef struct mf_request MfModRequest;
+
+/* Per-request data handed to the module kernel by server.c. Strings are
+ * NUL-terminated and valid for the duration of the request. raw_headers is
+ * the HTTP/1-style request line + headers + CRLFCRLF block used for upstream
+ * dispatch. */
+typedef struct {
+    const char *method;
+    const char *target;
+    const char *path;
+    const char *query;
+    const char *host;
+    const char *client_ip;
+    const char *local_addr;
+    const char *protocol;
+    const char *sni;
+    const char *server_name;
+    int is_tls;
+    unsigned site_index;
+    const char *raw_headers;
+    size_t raw_headers_len;
+    const char *body;
+    size_t body_len;
+    int keep_alive;
+    int is_head;
+    void *conn;
+    /* Injects a synthetic response. headers is raw "Name: value\r\n" lines
+     * (may be NULL/0). Implemented in server.c. Returns 0 on success. */
+    void (*respond)(void *conn, int status, const char *headers,
+                    size_t headers_len, const char *body, size_t body_len);
+} MfModReqCtx;
+
+/* Module lifecycle (core). */
+int mf_modules_validate_only(const Config *cfg, char *err, size_t errlen);
+int mf_modules_validate_fork(const Config *cfg, char *err, size_t errlen);
+int mf_modules_startup(const Config *cfg, char *err, size_t errlen);
+int mf_modules_prepare_reload(const Config *cfg, MfModSet **out,
+                              char *err, size_t errlen);
+void mf_modules_commit_reload(MfModSet *newset);
+void mf_modules_discard_reload(MfModSet *set);
+void mf_modules_shutdown(void);
+
+/* Site capability queries (O(1)). */
+#define MF_MODCAP_REQUEST  (1u << 0)
+#define MF_MODCAP_RESPONSE (1u << 1)
+#define MF_MODCAP_LOG      (1u << 2)
+unsigned mf_modules_site_caps(unsigned site_index);
+int mf_modules_any(void);
+
+/* Request hooks. On return 1 the module answered the request via
+ * ctx->respond (handle may be non-NULL and must still be ended). On return
+ * -1 a hook failed. Returns 0 to continue normally. */
+int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out);
+/* Modified upstream header block, or NULL if unmodified. */
+const char *mf_modules_request_headers(MfModRequest *req, size_t *len);
+const char *mf_modules_request_path(MfModRequest *req);
+const char *mf_modules_request_target(MfModRequest *req);
+/* Apply response filters to a raw HTTP/1 response (status line, headers,
+ * body). Returns 1 if modified, 0 unchanged, -1 error. */
+int mf_modules_response_hook(MfModRequest *req, Buffer *raw);
+void mf_modules_log_hook(MfModRequest *req, int status, size_t bytes,
+                         uint64_t latency_us);
+void mf_modules_request_end(MfModRequest *req);
+
+/* Codecs. */
+int mf_modules_codec_available(const char *name);
+int mf_modules_codec_encode(const char *name, const unsigned char *in,
+                            size_t len, int level, unsigned char **out,
+                            size_t *out_len);
+
+/* External crypto providers. */
+int mf_modules_crypto_sign(const char *provider, const char *key_uri,
+                           const char *alg, const unsigned char *data,
+                           size_t data_len, unsigned char *sig,
+                           size_t *sig_len, size_t sig_cap,
+                           char *err, size_t errlen);
+int mf_modules_crypto_verify(const char *provider, const char *key_uri,
+                             const char *alg, const unsigned char *data,
+                             size_t data_len, const unsigned char *sig,
+                             size_t sig_len, char *err, size_t errlen);
+
+/* Admin output: human-readable list of loaded modules. */
+int mf_modules_admin_list(Buffer *out);
+
+/* WebTransport handler adapter (implemented in server.c, bound once). */
+typedef struct {
+    uint64_t (*open_stream)(uint64_t session_id, int is_uni);
+    int (*send_stream)(uint64_t session_id, uint64_t stream_id,
+                       const void *data, size_t len, int fin);
+    int (*send_datagram)(uint64_t session_id, const void *data, size_t len);
+} MfWtAdapter;
+void mf_modules_set_wt_adapter(const MfWtAdapter *a);
+int mf_modules_wt_active(void);
+void mf_modules_wt_on_stream(uint64_t session_id, uint64_t stream_id,
+                             int is_uni, const unsigned char *data, size_t len,
+                             int fin);
+void mf_modules_wt_on_datagram(uint64_t session_id, const unsigned char *data,
+                               size_t len);
+
+#endif /* MF_MODULE_SYS_H */
