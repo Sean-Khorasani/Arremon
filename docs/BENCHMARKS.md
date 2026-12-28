@@ -273,6 +273,7 @@ are intended as a regression smoke signal, not a server-capacity comparison.
 - The fully static mbedTLS release resolves user/group names from local
   `/etc/passwd` and `/etc/group` files rather than loadable NSS modules;
   numeric uid/gid values are also accepted.
-- Dynamic compression is gzip-only; Brotli/Zstandard/dictionary transport is
-  sidecar-only by design. Capability comparisons for TLS/HTTP3 depend on the
+- Dynamic gzip is built in; dynamic Brotli/Zstandard now requires the
+  `codec_brotli`/`codec_zstd` modules (sidecars and RFC 9842 dictionary
+  transport remain core). Capability comparisons for TLS/HTTP3 depend on the
   selected TLS backend.
