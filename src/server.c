@@ -10,6 +10,7 @@
 #include "backend.h"
 #include "cache.h"
 #include "common.h"
+#include "acme_client.h"
 #include "deflate.h"
 #include "gateway.h"
 #include "http.h"
@@ -13728,6 +13729,9 @@ int main(int argc, char **argv) {
                 if (!strcmp(a, "--tls-features")) {
                     print_tls_features();
                     return 0;
+                }
+                if (!strcmp(a, "--acme-issue")) {
+                    return acme_issue_main(argc - i - 1, argv + i + 1);
                 }
                 if (!strcmp(a, "-t") || !strcmp(a, "--test-config")) {
                     test_config = 1;
