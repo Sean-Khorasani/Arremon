@@ -167,3 +167,5 @@ under `release/`, smoke-testing each binary. `scripts/build_deb.sh` and
 default to the version in `src/common.h`, or take an explicit second
 argument) and write them to `release/<platform>/packages/`.
 `release/SHA256SUMS` lists checksums for all archives and packages.
+
+Release verification: `RELEASE_DIR=/tmp/out scripts/build_releases.sh` builds all variants, smoke-tests the four example bundles, builds `.deb`/`.rpm` packages containing modules/manifests/public headers, and writes zipped archives plus `SHA256SUMS` including package checksums.
