@@ -783,10 +783,24 @@ static int fcgi_upload_finish(Backend *b) {
     return 0;
 }
 
+/* Decoded request body streaming: fcgi_upload_feed already takes decoded
+ * bytes and wraps them in STDIN records; trailers are not forwarded to
+ * FastCGI (matching the buffered FastCGI path). */
+static ssize_t fcgi_upload_feed_decoded(Backend *b, const char *data,
+                                        size_t len) {
+    return fcgi_upload_feed(b, data, len);
+}
+static int fcgi_upload_finish_decoded(Backend *b, const char *trailers,
+                                      size_t trailers_len) {
+    (void)trailers; (void)trailers_len;
+    return fcgi_upload_finish(b);
+}
+
 static const BackendOps fcgi_ops = {
     fcgi_want, fcgi_event, fcgi_response, fcgi_status, fcgi_fd, fcgi_free,
     fcgi_streams, fcgi_client_blocked, fcgi_finished, fcgi_resp_trailers,
-    fcgi_upload_feed, fcgi_upload_finish
+    fcgi_upload_feed, fcgi_upload_finish,
+    fcgi_upload_feed_decoded, fcgi_upload_finish_decoded
 };
 
 static int fcgi_try_retry(FastCGI *f) {
