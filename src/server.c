@@ -17,6 +17,7 @@
 #include "http2.h"
 #include "http3.h"
 #include "logging.h"
+#include "offload.h"
 #include "module_sys.h"
 #include "pool.h"
 #include "quic.h"
@@ -160,6 +161,8 @@ struct Conn {
     int tls_ready;          /* TLS handshake completed */
     int tls_eof;            /* close_notify / TLS end-of-stream reached */
     int tls_out_wait_read;  /* write pump blocked on inbound TLS records */
+    int tls_async_queued;   /* waiting in finished-handshake wake list */
+    Conn *tls_async_next;   /* finished-handshake wake list link */
     int sock_eof;           /* raw socket reached EOF */
     const Site *site;       /* resolved at accept / SNI / Host */
     Cache *cache;           /* the site's cache instance */
@@ -275,6 +278,33 @@ static void reap_closed(void) {
         Conn *next = reap_head->dl_next;
         conn_free(reap_head);
         reap_head = next;
+    }
+}
+
+/* Completed TLS handshake steps are collected on the event-loop thread and
+ * pumped after the offload completion drain, outside the epoll batch. */
+static void handle_tls_progress(Conn *c, int can_read);
+static Conn *tls_async_head, *tls_async_tail;
+
+static void tls_async_ready_cb(void *arg) {
+    Conn *c = (Conn *)arg;
+    if (!c || c->closing || c->tls_async_queued) return;
+    c->tls_async_queued = 1;
+    c->tls_async_next = NULL;
+    if (tls_async_tail) tls_async_tail->tls_async_next = c;
+    else tls_async_head = c;
+    tls_async_tail = c;
+}
+
+static void tls_async_drain(void) {
+    while (tls_async_head) {
+        Conn *c = tls_async_head;
+        tls_async_head = c->tls_async_next;
+        if (!tls_async_head) tls_async_tail = NULL;
+        c->tls_async_queued = 0;
+        c->tls_async_next = NULL;
+        if (!c->closing && c->tls && !c->tls_ready)
+            handle_tls_progress(c, 0);
     }
 }
 
@@ -3975,6 +4005,7 @@ static ssize_t client_read_cb(void *ctx, void *buf, size_t cap) {
 static int tls_read_socket(Conn *c) {
     unsigned chunks = 0;
     if (!c->tls || c->sock_eof) return 0;
+    if (mf_tls_direct_io(c->tls)) return 0;
     if (mf_tls_want_write(c->tls)) return 0;
     while (chunks < 4) {
         char buf[16384];
@@ -7838,6 +7869,27 @@ static void handle_write_body(Conn *c) {
                 return;
             }
             while (c->file_rem > 0) {
+                if (!c->out.len && mf_tls_ktls_active(c->tls)) {
+                    size_t want = c->file_rem > (4u * 1024u * 1024u)
+                                      ? (4u * 1024u * 1024u)
+                                      : (size_t)c->file_rem;
+                    long kn = mf_tls_sendfile(c->tls, c->entry->file,
+                                              c->file_off, want);
+                    if (kn > 0) {
+                        c->file_off += (uint64_t)kn;
+                        c->file_rem -= (uint64_t)kn;
+                        continue;
+                    }
+                    if (kn == 0) {
+                        conn_update(c);
+                        return;
+                    }
+                    if (kn != -2) {
+                        conn_close(c);
+                        return;
+                    }
+                    /* -2: kTLS became inactive; use the userspace path. */
+                }
                 if (!c->out.len) {
                     char tmp[16384];
                     size_t want = c->file_rem < sizeof(tmp) ? (size_t)c->file_rem : sizeof(tmp);
@@ -13319,6 +13371,7 @@ static void accept_connections(int listener_index) {
                 close(fd);
                 continue;
             }
+            mf_tls_conn_set_async_notify(c->tls, tls_async_ready_cb, c);
         }
         c->ctl_slot = mf_conn_add((uint32_t)fd,
                                   (unsigned)(c->site - cfg.sites), now_ms());
@@ -13927,6 +13980,7 @@ static void worker_loop(void) {
      * startup/error messages. */
     mf_log_enable_async();
     mf_log_reopen_requested = 0;
+    mf_offload_configure(cfg.offload_threads);
     {
         char merr[512] = "";
         if (mf_modules_startup(&cfg, merr, sizeof(merr))) {
@@ -13946,6 +14000,7 @@ static void worker_loop(void) {
         perror("epoll_create1");
         exit(1);
     }
+    mf_offload_attach_epoll();
     mf_ctl_register_worker(mf_ctl, getpid());
     /* One reserved descriptor lets accept_connections() drain the accept
      * queue instead of busy-looping when the fd limit is reached. */
@@ -14015,6 +14070,7 @@ static void worker_loop(void) {
            quic_udp_shutdown_pending() > 0) {
         int timeout = -1;
         int n, i;
+        mf_modules_reap_retired();
         mf_log_handle_reopen();
         if (tls_ctx && now_ms() >= next_ocsp_refresh) {
             int refreshed = mf_tls_context_refresh_ocsp(tls_ctx);
@@ -14173,7 +14229,9 @@ static void worker_loop(void) {
         for (i = 0; i < n; i++) {
             if (events[i].data.ptr &&
                 (((uintptr_t)events[i].data.ptr & 7u) == 7u)) {
-                mf_modules_async_drain();
+                mf_offload_drain();
+                tls_async_drain();
+                mf_modules_reap_retired();
                 quic_modules_flush_pending();
                 continue;
             }
@@ -14608,6 +14666,9 @@ static void cfg_commit_pending(PendingReload *p) {
      * (~6.8 MiB), faulting unused pages into RSS on reload. */
     cfg.workers = nc->workers;
     cfg.max_connections = nc->max_connections;
+    cfg.tls_handshake_offload = nc->tls_handshake_offload;
+    cfg.tls_ktls = nc->tls_ktls;
+    cfg.offload_threads = nc->offload_threads;
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
@@ -14822,14 +14883,16 @@ static void print_tls_features(void) {
     const MfTlsCapability *tcap = NULL;
     mf_tls_context_create(&tctx, &tcap);
     printf("backend=%s cert_compression_zlib=%d mldsa=%d quic_tls=%d "
-           "early_data=%d ech=%d mtls=%d\n",
+           "early_data=%d ech=%d mtls=%d ktls=%d offload=%d\n",
            (tcap && tcap->name) ? tcap->name : "none",
            (tcap && tcap->cert_compression) ? 1 : 0,
            (tcap && tcap->mldsa) ? 1 : 0,
            (tcap && tcap->quic_tls) ? 1 : 0,
            (tcap && tcap->early_data) ? 1 : 0,
            (tcap && tcap->ech) ? 1 : 0,
-           (tcap && tcap->mtls) ? 1 : 0);
+           (tcap && tcap->mtls) ? 1 : 0,
+           (tcap && tcap->ktls) ? 1 : 0,
+           (tcap && tcap->handshake_offload) ? 1 : 0);
     if (tctx) mf_tls_context_destroy(tctx);
 }
 
@@ -14882,6 +14945,12 @@ static int setup_tls_for(const Config *conf, MfTlsContext **ctx_out,
         fprintf(stderr, "tls: backend initialisation failed\n");
         return -1;
     }
+    mf_tls_context_set_handshake_offload(nctx, conf->tls_handshake_offload);
+    mf_tls_context_set_ktls(nctx, conf->tls_ktls);
+    if (conf->tls_ktls && ncap && !ncap->ktls)
+        fprintf(stderr, "tls: tls_ktls requested but %s does not support kTLS; "
+                        "using userspace TLS\n",
+                ncap->name ? ncap->name : "backend");
     if (mf_tls_context_set_min_version(nctx, 1, all13 ? 3 : 2) != 0) {
         fprintf(stderr, "tls: backend refused tls_min_version\n");
         goto fail;
@@ -15154,6 +15223,15 @@ static void dump_config(FILE *out, const Config *c) {
     fprintf(out, "health_check_interval %u\n", c->health_interval);
     fprintf(out, "health_check_failures %u\n", c->health_failures);
     fprintf(out, "health_check_cooldown %u\n", c->health_cooldown);
+    if (c->tls_handshake_offload == 0)
+        fputs("tls_handshake_offload 0\n", out);
+    else if (c->tls_handshake_offload == 1)
+        fputs("tls_handshake_offload 1\n", out);
+    else
+        fputs("tls_handshake_offload auto\n", out);
+    fputs(c->tls_ktls ? "tls_ktls 1\n" : "tls_ktls 0\n", out);
+    if (c->offload_threads)
+        fprintf(out, "offload_threads %u\n", c->offload_threads);
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);
