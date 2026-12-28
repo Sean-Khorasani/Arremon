@@ -1306,7 +1306,7 @@ the authoritative status snapshot for this iteration.
 ### Verification snapshot
 
 * `make test` → `passed: 781 failed: 0`
-* `python3 test/module_probe.py ./minnow` → `45 passed, 0 failed, 0 skipped`
+* `python3 test/module_probe.py ./minnow` → `45 passed, 0 failed, 0 skipped` (default mbedTLS; `46 passed` with an OpenSSL binary including the PKCS#11 external EC TLS-key handshake check)
 * `sh test/static_analysis.sh` → `1 passed, 0 failed` (clang-analyzer 0 warnings)
 * WAF TLS MITM and HTTP/2 checks are in `test/module_probe.py`; SoftHSM and
   Pebble ACME module checks skip gracefully only when optional tools are
@@ -1316,8 +1316,8 @@ the authoritative status snapshot for this iteration.
 
 1. Async hook pause/resume + host thread pool; make `extproc` non-blocking and
    allow streaming body inspection in WAF.
-2. TLS key-provider consumer using the crypto-provider API (PKCS#11 external
-   keys, async handshake offload, kTLS); keep PKCS#11 consumer-agnostic.
+2. RSA external TLS keys, async handshake offload and kTLS (EC external keys via
+   PKCS#11 now work on OpenSSL builds); keep PKCS#11 consumer-agnostic.
 3. Ed25519-signed manifests/trust directory and an all-worker two-phase
    stage/commit/ack transaction in SHM.
 4. Optional `mod-wasm` (WASM Component/WASI 0.3 host with capability limits and
