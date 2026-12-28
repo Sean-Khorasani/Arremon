@@ -17,11 +17,12 @@ the C library and the selected TLS implementation.
 |---|---|
 | **Modern protocols** | HTTP/1.1, HTTP/2 (h2/h2c with RFC 9218 priorities and `PRIORITY_UPDATE`), HTTP/3 over QUIC v1 (graceful GOAWAY, response trailers, QUIC CID management, 0-RTT anti-replay), TLS 1.2/1.3, WebSocket (HTTP/1.1 and RFC 8441), SSE streaming, WebTransport flow control and server-initiated streams |
 | **Fast static delivery** | Bounded in-memory cache, direct `sendfile()` streaming, keep-alive response templates, byte ranges, conditional requests, 100-continue and bounded chunked uploads |
-| **Compression** | Built-in gzip/DEFLATE and optional dynamic Brotli/Zstd (loaded via dlopen when the system libraries exist), precompressed `.br`/`.zst`/`.gz` sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
+| **Compression** | Built-in gzip/DEFLATE, optional dynamic Brotli/Zstd via `codec_brotli`/`codec_zstd` modules (dlopen of system libraries), precompressed `.br`/`.zst`/`.gz` sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
 | **Application offload** | HTTP reverse proxy, FastCGI (PHP-FPM, CGI wrappers), cached hostname DNS resolution, WebSocket frame tunnels and live SSE passthrough |
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
 | **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression and ACME HTTP-01 challenge serving |
 | **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads, certificate-change reloads with renewal hooks, HTTP/2 server push and graceful shutdown |
+| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF (inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01, OIDC/JWT, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto provider, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers |
 | **Reliability** | Strict request and header bounds, fail-closed configuration validation, graceful timeout handling and predictable resource usage |
 
 ## Quick Start
@@ -715,12 +716,14 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (736 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control and config validation |
+| `make test` | Full integration suite (781 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
+| `make modules` | Build first-party modules and hash manifests into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
 | `sh test/static_analysis.sh` | Clang Static Analyzer zero-warning gate |
 | `sh test/asan_probe.sh` | ASan/UBSan build and live request probe |
 | `python3 test/session_features_probe.py ./minnow` | New directives: WAF deny rules, `error_page`, `max_requests_per_conn`, route rate limits/mirror, `admin_token`, log rotation, `shutdown_grace`, config hardening, framing validation, HTTP/2 push |
+| `python3 test/module_probe.py ./minnow` | Hot-pluggable modules: manifest checks, header/body hooks, hot reload, WAF (including TLS-to-TLS MITM reverse proxy), HTTP/2 modules, Basic/OIDC/LDAP auth, forward-auth, PKCS#11/SoftHSM, OTel, Brotli/Zstd modules, regex and ACME module issuance |
 | `sh test/run_qa.sh ./minnow` | Full QA catalog: fuzzers, property tests, h2spec, perf/stability/benchmark gates, Valgrind, ASan, ACME simulation, static analysis and dependency scan |
 | `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
 | `make check` | Build, `make test`, static analysis and ASan/UBSan |
@@ -861,8 +864,11 @@ release/
 Source layout:
 
 ```text
+include/minnow/ public module ABI headers (include only these from modules)
+modules/        first-party modules (waf, acme, oidc, auth_ldap, auth_basic,
+                extproc, pkcs11, otel, regex, codecs, wt_echo, test fixture)
 src/            event loop, HTTP/1.1, HTTP/2, HTTP/3, QUIC, cache, gateway,
-                config, logging, runtime control, ACME client, compression
+                config, logging, runtime control, module kernel, ACME client, compression
 src/tls/        mbedTLS and OpenSSL backend adapters (server + client TLS)
 src/crypto/     ML-KEM, ML-DSA and Keccak primitives
 static/         small default document root used by minnow.conf and the tests
@@ -898,6 +904,17 @@ with its own README and start scripts.
 | — | `examples/all-in-one/` | All sample front doors in one config |
 
 See [`examples/README.md`](examples/README.md) for setup details.
+
+## Modules
+
+Minnow supports optional hot-pluggable modules loaded from `module_dir`:
+`modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
+`pkcs11`, `otel`, `regex`, `codec_brotli`, `codec_zstd`, `wt_echo` and the
+`test_headers` fixture. Build them with `make modules` and enable them with
+`module <name> { ... }` blocks. See [`docs/MODULES.md`](docs/MODULES.md) for
+the catalog and configuration reference, [`docs/ABI.md`](docs/ABI.md) for the
+module ABI, and `docs/MODULARITY_PLAN.md` for the architecture and remaining
+roadmap items (WASM tier, TLS external-key offload, signed manifests).
 
 ## Limitations and Scope
 
@@ -941,12 +958,14 @@ See [`examples/README.md`](examples/README.md) for setup details.
   `priority` header and `PRIORITY_UPDATE` frames (idle-stream updates are
   retained); the incremental flag is parsed and tracked, while scheduling
   orders ready streams by urgency and stream ID.
-- Dynamic compression: built-in gzip always; dynamic Brotli/Zstd only when
-  the system `libbrotlienc`/`libzstd` shared libraries are loadable at runtime
-  (loaded via `dlopen`, never linked). `.br`/`.zst` sidecars are preferred
-  when `precompressed` is on. Dictionary transport (`.dcb`/`.dcz`) is served
-  from precomputed sidecars and validates the embedded dictionary hash and
-  optional ID before serving a delta.
+- Dynamic compression: built-in gzip always; dynamic Brotli/Zstd is provided
+  by the `codec_brotli`/`codec_zstd` modules, which `dlopen` the system
+  `libbrotlienc`/`libzstd` libraries at runtime (never linked). Enable them
+  with `module codec_brotli { }` / `module codec_zstd { }` after `make
+  modules`. `.br`/`.zst` sidecars are preferred when `precompressed` is on.
+  Dictionary transport (`.dcb`/`.dcz`) is served from precomputed sidecars
+  and validates the embedded dictionary hash and optional ID before serving a
+  delta.
 - API gateway rate limits use a bounded 1024-entry table (shared across
   workers when workers share the SHM control block) and persist across config
   reloads. Request signing uses a bounded 1024-entry FIFO replay cache shared
@@ -980,6 +999,9 @@ See [`examples/README.md`](examples/README.md) for setup details.
 - [`docs/ACME.md`](docs/ACME.md) — ACME HTTP-01 serving, certificate reload and the local PKI simulation
 - [`docs/TESTING.md`](docs/TESTING.md) — test gates, probes, fuzzing and release checks
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmarking methodology, scenarios and results
+- [`docs/MODULES.md`](docs/MODULES.md) — module system, built-in module catalog, configuration and security model
+- [`docs/ABI.md`](docs/ABI.md) — public module ABI v1 and module development guide
+- [`docs/MODULARITY_PLAN.md`](docs/MODULARITY_PLAN.md) — modular architecture design and phased implementation plan
 - [`man/minnow.8`](man/minnow.8) — manual page (also installed by the packages)
 - [`examples/README.md`](examples/README.md) — sample applications and demos
 - [`minnow.conf`](minnow.conf) — annotated default configuration
