@@ -9,6 +9,7 @@ MOD_CFLAGS = $(CFLAGS) -fPIC -fvisibility=hidden -Wno-deprecated-declarations -D
 # module-name:source-directory (no spaces)
 MODULES := \
   test_headers:test_headers \
+  test_async:test_async \
   waf:waf \
   pkcs11:pkcs11 \
   auth_basic:auth_basic \
@@ -24,6 +25,7 @@ MODULES := \
 
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
+LIBS_test_async :=
 LIBS_waf :=
 LIBS_pkcs11 := -ldl
 LIBS_auth_basic :=
@@ -45,6 +47,9 @@ $(BUILD)/libminnow_mod_$(1).so: $(TOP)/modules/$(2)/*.c $(TOP)/modules/common/*.
 	@mkdir -p $(BUILD)
 	$(CC) $(MOD_CFLAGS) -shared -Wl,-z,now -Wl,-z,relro -o $$@ $$(wildcard $(TOP)/modules/$(2)/*.c) $$(LIBS_$(1))
 	@printf 'name=$(1)\nsha256=' > $$@.manifest; sha256sum $$@ | cut -d' ' -f1 >> $$@.manifest
+	@if [ -n "$(MODULE_SIGNING_KEY)" ]; then \
+		sh $(TOP)/scripts/sign_module_manifest.sh $$@ "$(if $(MODULE_SIGNING_KEY_ID),$(MODULE_SIGNING_KEY_ID),minnow-release-2026)" "$(MODULE_SIGNING_KEY)"; \
+	fi
 endef
 
 $(foreach m,$(MODULES),$(eval $(call MOD_RULE,$(word 1,$(subst :, ,$(m))),$(word 2,$(subst :, ,$(m))))))
