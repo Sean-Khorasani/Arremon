@@ -1709,6 +1709,67 @@ server {
         srv.server_close()
 
 
+def scenario_dynamic_compression(tmp):
+    """Dynamic Brotli/Zstd response compression when the optional codec
+    libraries are present (dlopen), with identity fallback preserved."""
+    root = os.path.join(tmp, 'dyn')
+    os.makedirs(root, exist_ok=True)
+    payload = (b'dynamic compression payload line\n' * 1200)
+    with open(os.path.join(root, 'big.txt'), 'wb') as f:
+        f.write(payload)
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    listen 127.0.0.1:%d
+    root %s
+}
+''' % (port, root)
+    proc = start(conf, name='dyn')
+    try:
+        if not wait_port(port):
+            bad('dynamic compression: server did not start')
+            return
+        r = http1(port, '/big.txt', headers={'Accept-Encoding': 'br'})
+        ok = (r.status == 200 and r.headers.get('content-encoding') == 'br' and
+              len(r.body) < len(payload))
+        if ok:
+            try:
+                import ctypes
+                lib = ctypes.CDLL('libbrotlidec.so.1')
+                out = ctypes.create_string_buffer(len(payload) + 1024)
+                osz = ctypes.c_size_t(len(out))
+                rc = lib.BrotliDecoderDecompress(len(r.body), r.body,
+                                                 ctypes.byref(osz), out)
+                ok = (rc == 1 and osz.value == len(payload) and
+                      out.raw[:osz.value] == payload)
+            except OSError:
+                pass  # decoder unavailable: header + size check only
+        check('dynamic Brotli compression negotiated and decodes', ok,
+              'status=%s ce=%r len=%d' % (r.status,
+                                          r.headers.get('content-encoding'),
+                                          len(r.body)))
+        r = http1(port, '/big.txt', headers={'Accept-Encoding': 'zstd'})
+        ok = (r.status == 200 and r.headers.get('content-encoding') == 'zstd' and
+              len(r.body) < len(payload))
+        if ok:
+            zstd = shutil.which('zstd')
+            if zstd:
+                p = subprocess.run([zstd, '-d', '-c'], input=r.body,
+                                   capture_output=True)
+                ok = p.returncode == 0 and p.stdout == payload
+        check('dynamic Zstd compression negotiated and decodes', ok,
+              'status=%s ce=%r len=%d' % (r.status,
+                                          r.headers.get('content-encoding'),
+                                          len(r.body)))
+        r = http1(port, '/big.txt', headers={'Accept-Encoding': 'identity'})
+        check('identity response unchanged when compression is not accepted',
+              r.status == 200 and r.body == payload and
+              'content-encoding' not in r.headers)
+    finally:
+        stop(proc)
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1728,6 +1789,7 @@ def main():
         scenario_proxy_cache,
         scenario_upstream_tls,
         scenario_streaming_upload,
+        scenario_dynamic_compression,
     ]
     try:
         for fn in scenarios:
