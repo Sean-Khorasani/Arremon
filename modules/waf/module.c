@@ -373,6 +373,44 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
     return modified ? MF_FLOW_MODIFIED : MF_FLOW_CONTINUE;
 }
 
+/* STREAM phase: inspect/rewrite SSE/streamed HTTP body chunks and WebSocket
+ * text frames in place (same-length replacements; block aborts the stream). */
+static mf_flow on_stream(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
+                         mf_stream_chunk *chunk) {
+    WafCtx *ctx = (WafCtx *)m;
+    struct mf_site_cfg *c = (struct mf_site_cfg *)cfgp;
+    int i, modified = 0;
+    (void)req;
+    if (!c || !chunk || !chunk->data || !chunk->len) return MF_FLOW_CONTINUE;
+    if ((chunk->flags & MF_STREAM_FLAG_FRAME) &&
+        chunk->opcode != 0 && chunk->opcode != 1)
+        return MF_FLOW_CONTINUE; /* only text/continuation frames */
+    for (i = 0; i < c->nresp; i++) {
+        if (contains_ci(chunk->data, chunk->len, c->resp_pat[i].pat)) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "waf %s stream response rule[%d]=%s",
+                     c->mode_block ? "BLOCK" : "ALERT", i, c->resp_pat[i].pat);
+            ctx->host->log(MF_LOGLEVEL_WARN, msg);
+            if (c->mode_block) return MF_FLOW_DENY;
+        }
+    }
+    for (i = 0; i < c->nrep; i++) {
+        size_t fl = strlen(c->rep[i].from), tl = strlen(c->rep[i].to);
+        size_t off = 0;
+        if (!fl || fl != tl) continue;
+        while (off + fl <= chunk->len) {
+            if (!memcmp(chunk->data + off, c->rep[i].from, fl)) {
+                memcpy(chunk->data + off, c->rep[i].to, tl);
+                off += fl;
+                modified = 1;
+            } else {
+                off++;
+            }
+        }
+    }
+    return modified ? MF_FLOW_MODIFIED : MF_FLOW_CONTINUE;
+}
+
 static void on_log(mf_module *m, mf_site_cfg *cfg, mf_request *req,
                    int status, size_t bytes, uint64_t latency_us) {
     (void)m; (void)cfg; (void)req; (void)status; (void)bytes; (void)latency_us;
@@ -387,7 +425,8 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ops.size = sizeof(ops);
     ops.version = 1;
     ops.name = "waf";
-    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE | MF_FILTER_PHASE_LOG;
+    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE |
+                 MF_FILTER_PHASE_LOG | MF_FILTER_PHASE_STREAM;
     ops.priority = 20;
     ops.flags = MF_FILTER_FLAG_BODY | MF_FILTER_FLAG_RESP_MODIFY;
     ops.compile = compile_cfg;
@@ -395,6 +434,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ops.on_request = on_request;
     ops.on_response = on_response;
     ops.on_log = on_log;
+    ops.on_stream = on_stream;
     if (host->register_filter((mf_module *)ctx, &ops, err) != MF_STATUS_OK) {
         free(ctx);
         return MF_STATUS_ERR;
