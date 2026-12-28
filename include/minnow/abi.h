@@ -1,0 +1,306 @@
+/* Minnow stable module ABI v1 — common types.
+ *
+ * Modules include only this directory (include/minnow). No Minnow internal
+ * headers, libc FILE/stat, or TLS-library types cross the boundary.
+ * Major versions are never broken; minor versions only append fields,
+ * function pointers and enum values.
+ */
+#ifndef MINNOW_ABI_H
+#define MINNOW_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MF_ABI_MAJOR 1u
+#define MF_ABI_MINOR 0u
+
+#if defined(__GNUC__) || defined(__clang__)
+#define MF_EXPORT __attribute__((visibility("default")))
+#else
+#define MF_EXPORT
+#endif
+
+typedef struct mf_str { const char *ptr; size_t len; } mf_str;
+
+typedef enum {
+    MF_STATUS_OK = 0,
+    MF_STATUS_ERR = -1,
+    MF_STATUS_AGAIN = 1
+} mf_status;
+
+/* Filter/hook flow control. */
+typedef enum {
+    MF_FLOW_CONTINUE = 0,   /* continue to next filter / core handler */
+    MF_FLOW_MODIFIED = 1,   /* continue; module changed data/state */
+    MF_FLOW_DENY = 2,       /* stop; request was answered (req_respond) or response replaced */
+    MF_FLOW_ERROR = 3       /* stop with error (host returns 500) */
+} mf_flow;
+
+typedef struct {
+    int32_t code;
+    char message[256];
+} mf_error;
+
+typedef enum {
+    MF_LOGLEVEL_ERROR = 0,
+    MF_LOGLEVEL_WARN = 1,
+    MF_LOGLEVEL_INFO = 2,
+    MF_LOGLEVEL_DEBUG = 3
+} mf_module_log_level;
+
+/* Opaque handles. */
+typedef struct mf_host_api mf_host_api;
+typedef struct mf_module mf_module;
+typedef struct mf_site_cfg mf_site_cfg;
+typedef struct mf_request mf_request;
+typedef struct mf_response mf_response;
+
+/* Site metadata passed to module config compile. */
+typedef struct {
+    uint32_t index;
+    const char *name;      /* first server_name or "default" */
+    const char *root;
+    uint32_t listen_count;
+} mf_site_info;
+
+/* Module descriptor returned by mf_module_entry_v1(). */
+typedef struct mf_module_desc {
+    uint32_t size;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+    const char *id;          /* reverse-DNS, e.g. "org.minnow.waf" */
+    const char *name;        /* short unique name, e.g. "waf" */
+    const char *version;     /* semver */
+    const char *description;
+    const char *license;
+    uint32_t flags;
+    /* Called once per worker process after fork. Modules must not write
+     * outside their own memory, must not call exit(), and must create any
+     * threads here (after fork). host is valid until shutdown(). */
+    mf_status (*init)(const mf_host_api *host, mf_module **out, mf_error *err);
+    /* Called once per worker after all requests using the module drained. */
+    void (*shutdown)(mf_module *m);
+    /* Configuration block callback (optional). Called once per module block
+     * during config compile; scope_index == UINT32_MAX means global scope.
+     * text is the raw text inside "module <name> { ... }" including newlines. */
+    mf_status (*configure)(mf_module *m, uint32_t scope_index,
+                           const char *text, size_t len, mf_error *err);
+} mf_module_desc;
+
+/* Filter interface. A module may register one or more filters. */
+#define MF_FILTER_PHASE_REQUEST    (1u << 0)
+#define MF_FILTER_PHASE_RESPONSE   (1u << 1)
+#define MF_FILTER_PHASE_LOG        (1u << 2)
+#define MF_FILTER_FLAG_BODY        (1u << 3) /* require buffered request body */
+#define MF_FILTER_FLAG_RESP_MODIFY (1u << 4) /* may modify buffered response */
+#define MF_FILTER_FLAG_RESP_ANY    (1u << 5) /* apply to non-bufferable/stream responses too */
+
+typedef struct mf_filter_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;       /* unique within module */
+    uint32_t phases;        /* MF_FILTER_PHASE_* */
+    int32_t priority;       /* lower runs first */
+    uint32_t flags;
+    /* Compile per-site module config. Either block may be NULL/empty.
+     * Return MF_STATUS_OK and *out = NULL to stay inactive for this site. */
+    mf_status (*compile)(mf_module *m, const mf_site_info *site,
+                         const char *global_cfg, size_t global_len,
+                         const char *site_cfg, size_t site_len,
+                         mf_site_cfg **out, mf_error *err);
+    void (*free_site_cfg)(mf_module *m, mf_site_cfg *cfg);
+    mf_flow (*on_request)(mf_module *m, mf_site_cfg *cfg, mf_request *req);
+    mf_flow (*on_response)(mf_module *m, mf_site_cfg *cfg, mf_request *req,
+                           mf_response *resp);
+    void (*on_log)(mf_module *m, mf_site_cfg *cfg, mf_request *req,
+                   int status, size_t bytes, uint64_t latency_us);
+} mf_filter_ops;
+
+/* Content codec interface (dynamic Brotli/Zstd etc.). Output buffer is
+ * allocated with host->alloc and released by the host via host->free. */
+typedef struct mf_codec_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;       /* "br", "zst" */
+    int (*encode)(const unsigned char *in, size_t len, int level,
+                  unsigned char **out, size_t *out_len);
+} mf_codec_ops;
+
+/* External crypto provider interface (e.g. PKCS#11/HSM). This is a generic
+ * crypto interface only — providers know nothing about ACME/TLS/OIDC. */
+typedef struct mf_crypto_provider_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;       /* e.g. "pkcs11" */
+    mf_status (*sign)(mf_module *m, const char *key_uri, const char *alg,
+                      const unsigned char *data, size_t data_len,
+                      unsigned char *sig, size_t *sig_len, size_t sig_cap,
+                      mf_error *err);
+    mf_status (*verify)(mf_module *m, const char *key_uri, const char *alg,
+                        const unsigned char *data, size_t data_len,
+                        const unsigned char *sig, size_t sig_len,
+                        mf_error *err);
+    mf_status (*random)(mf_module *m, unsigned char *out, size_t len,
+                        mf_error *err);
+    /* Optional public-key export (DER SubjectPublicKeyInfo) for a key URI. */
+    mf_status (*public_key)(mf_module *m, const char *key_uri,
+                            unsigned char *der, size_t *der_len,
+                            size_t der_cap, mf_error *err);
+} mf_crypto_provider_ops;
+
+/* Registration functions (host API). */
+typedef mf_status (*mf_register_filter_fn)(mf_module *m,
+                                           const mf_filter_ops *ops,
+                                           mf_error *err);
+typedef mf_status (*mf_register_codec_fn)(mf_module *m,
+                                          const mf_codec_ops *ops,
+                                          mf_error *err);
+typedef mf_status (*mf_register_crypto_fn)(mf_module *m,
+                                           const mf_crypto_provider_ops *ops,
+                                           mf_error *err);
+
+
+/* WebTransport handler interface (draft-17 HTTP/3). */
+typedef struct mf_wt_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;
+    void (*on_stream)(mf_module *m, uint64_t session_id, uint64_t stream_id,
+                      int is_uni, const unsigned char *data, size_t len,
+                      int fin);
+    void (*on_datagram)(mf_module *m, uint64_t session_id,
+                        const unsigned char *data, size_t len);
+} mf_wt_ops;
+typedef mf_status (*mf_register_wt_fn)(mf_module *m, const mf_wt_ops *ops,
+                                       mf_error *err);
+
+/* Blocking HTTP client response (for module-owned background threads and
+ * config/loader time only — never call from an event-loop hook). */
+typedef struct mf_http_response {
+    int status;
+    unsigned char *body;
+    size_t body_len;
+    char *headers;          /* raw header block, NUL-terminated */
+    size_t headers_len;
+} mf_http_response;
+
+/* Host API v1. A module receives this pointer in init() and must only use
+ * fields present within host->size for the host ABI version it negotiated.
+ * All functions are safe from the event-loop thread unless documented. */
+struct mf_host_api {
+    uint32_t size;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+
+    /* ---- memory (host allocator) ---- */
+    void *(*alloc)(size_t size);
+    void *(*realloc)(void *ptr, size_t size);
+    void (*free)(void *ptr);
+    char *(*strdup)(const char *s);
+    void (*wipe)(void *ptr, size_t len);
+
+    /* ---- logging (thread-safe, non-blocking enqueue) ---- */
+    void (*log)(mf_module_log_level level, const char *msg);
+
+    /* ---- registration ---- */
+    mf_register_filter_fn register_filter;
+    mf_register_codec_fn register_codec;
+    mf_register_crypto_fn register_crypto;
+    mf_register_wt_fn register_wt;
+
+    /* ---- request accessors (valid during hooks) ---- */
+    const char *(*req_method)(mf_request *req);
+    const char *(*req_target)(mf_request *req);
+    const char *(*req_path)(mf_request *req);
+    const char *(*req_query)(mf_request *req);
+    const char *(*req_host)(mf_request *req);
+    const char *(*req_client_ip)(mf_request *req);
+    const char *(*req_local_addr)(mf_request *req);
+    const char *(*req_protocol)(mf_request *req);
+    const char *(*req_sni)(mf_request *req);
+    int (*req_is_tls)(mf_request *req);
+    const unsigned char *(*req_body)(mf_request *req, size_t *len);
+    /* Returns value (NUL-terminated) or NULL. Pointer valid until next
+     * header mutation on this request. */
+    const char *(*req_header_get)(mf_request *req, const char *name,
+                                  size_t *len);
+    int (*req_header_set)(mf_request *req, const char *name, const char *value);
+    int (*req_header_add)(mf_request *req, const char *name, const char *value);
+    int (*req_header_remove)(mf_request *req, const char *name);
+    /* Replace/add upstream headers (proxy/FastCGI) on this request. */
+    int (*req_header_set_upstream)(mf_request *req, const char *name,
+                                   const char *value);
+    /* Change the decoded request path before routing/upstream dispatch.
+     * Rewrites the upstream request line; query string is preserved. */
+    int (*req_set_path)(mf_request *req, const char *new_path);
+    /* Answer the request directly (status, optional Content-Type, body).
+     * Return MF_FLOW_DENY from on_request after calling this. */
+    int (*req_respond)(mf_request *req, int status, const char *content_type,
+                       const void *body, size_t body_len);
+    /* Append a raw response header line ("Name: value\r\n") to a synthetic
+     * response created with req_respond. */
+    int (*req_response_header)(mf_request *req, const char *name,
+                               const char *value);
+    void *(*req_state)(mf_request *req, size_t size); /* zeroed per-request */
+    void (*req_cleanup)(mf_request *req, void (*fn)(void *), void *arg);
+
+    /* ---- response accessors (valid during on_response) ---- */
+    int (*resp_status)(mf_response *resp);
+    void (*resp_set_status)(mf_response *resp, int status);
+    const char *(*resp_header_get)(mf_response *resp, const char *name,
+                                   size_t *len);
+    int (*resp_header_set)(mf_response *resp, const char *name,
+                           const char *value);
+    int (*resp_header_add)(mf_response *resp, const char *name,
+                           const char *value);
+    int (*resp_header_remove)(mf_response *resp, const char *name);
+    const unsigned char *(*resp_body)(mf_response *resp, size_t *len);
+    int (*resp_body_set)(mf_response *resp, const void *data, size_t len);
+
+    /* ---- observability helpers ---- */
+    uint64_t (*mono_ms)(void);
+
+    /* ---- crypto primitives (backend-independent) ---- */
+    int (*sha256)(const void *data, size_t len, unsigned char out[32]);
+    int (*hmac_sha256)(const void *key, size_t key_len, const void *data,
+                       size_t data_len, unsigned char out[32]);
+    int (*rand_bytes)(void *out, size_t len);
+    size_t (*b64url_encode)(const unsigned char *in, size_t len, char *out,
+                            size_t cap);
+    long (*b64url_decode)(const char *in, size_t len, unsigned char *out,
+                          size_t cap);
+
+    /* ---- blocking HTTP client (background/loader threads only) ---- */
+    mf_status (*http_request)(const char *method, const char *url,
+                              const char **headers, size_t nheaders,
+                              const void *body, size_t body_len,
+                              uint32_t timeout_ms,
+                              mf_http_response *resp, mf_error *err);
+    void (*http_response_free)(mf_http_response *resp);
+
+    /* ---- external crypto providers (registered by modules like pkcs11) ---- */
+    mf_status (*crypto_sign)(const char *provider, const char *key_uri,
+                             const char *alg, const unsigned char *data,
+                             size_t data_len, unsigned char *sig,
+                             size_t *sig_len, size_t sig_cap, mf_error *err);
+    mf_status (*crypto_verify)(const char *provider, const char *key_uri,
+                               const char *alg, const unsigned char *data,
+                               size_t data_len, const unsigned char *sig,
+                               size_t sig_len, mf_error *err);
+
+    /* ---- WebTransport session helpers (valid inside wt handler callbacks) ---- */
+    uint64_t (*wt_open_stream)(mf_module *m, uint64_t session_id, int is_uni);
+    int (*wt_send_stream)(mf_module *m, uint64_t session_id, uint64_t stream_id,
+                          const void *data, size_t len, int fin);
+    int (*wt_send_datagram)(mf_module *m, uint64_t session_id,
+                            const void *data, size_t len);
+};
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* MINNOW_ABI_H */
