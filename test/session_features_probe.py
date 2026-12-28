@@ -24,6 +24,7 @@ import threading
 import time
 
 WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+MODDIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build', 'modules')
 PASS = 0
 FAIL = 0
 PROCS = []
@@ -437,6 +438,7 @@ server {
               http1(p_main, '/echo').status == 200)
 
         # --- route_mirror: mirrored requests reach the mirror target
+        time.sleep(0.5)  # let async mirror workers from earlier requests drain
         before_mirror = mirror_be.count
         codes = [http1(p_main, '/echo').status for _ in range(10)]
         time.sleep(0.3)  # mirror threads are async
@@ -1720,11 +1722,16 @@ def scenario_dynamic_compression(tmp):
     port = free_port()
     conf = '''workers 1
 admin_listen none
+module_dir %s
+module codec_brotli {
+}
+module codec_zstd {
+}
 server {
     listen 127.0.0.1:%d
     root %s
 }
-''' % (port, root)
+''' % (MODDIR, port, root)
     proc = start(conf, name='dyn')
     try:
         if not wait_port(port):
