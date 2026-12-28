@@ -45,4 +45,13 @@ int ws_ready(const WsTunnel *ws);          /* 101 fully flushed */
 int ws_head_started(const WsTunnel *ws);   /* 101 partially written; too late for 502 */
 void ws_destroy(WsTunnel *ws);
 
+/* Optional STREAM phase WebSocket frame filter. direction is
+ * 0=client->backend, 1=backend->client; opcode/fin are RFC 6455 values.
+ * Return 0 to forward, 1 to drop the frame, -1 to abort the tunnel.
+ * payload may be rewritten in place or replaced (length may change); the
+ * tunnel re-encodes the frame header and preserves masking. */
+typedef int (*WsFrameFilterFn)(void *ctx, int direction, int opcode, int fin,
+                               Buffer *payload);
+void ws_set_frame_filter(WsTunnel *ws, WsFrameFilterFn fn, void *ctx);
+
 #endif
