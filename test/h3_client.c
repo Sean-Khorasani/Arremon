@@ -677,6 +677,74 @@ static int run_upload_mode(SSL *conn, const char *proxy_marker,
     return failures ? 1 : 0;
 }
 
+
+static int run_fetch_mode(SSL *conn, const char *path, int want_status,
+                          const char *want_substr) {
+    Resp r;
+    SSL *req = request_start(conn, "GET", path, NULL, 0, NULL, 0);
+    int ok = req && request_finish(conn, req, &r) == 0 && r.status == want_status;
+    check(ok, "fetch-status");
+    if (ok && want_substr && want_substr[0])
+        ok = resp_body_has(&r, want_substr);
+    check(ok, "fetch-body");
+    resp_free(&r);
+    if (req) SSL_free(req);
+    return failures ? 1 : 0;
+}
+
+static int run_async_mode(SSL *conn) {
+    Resp r, slow_r;
+    struct timespec t0, t1;
+    double fast_ms;
+    int fast_ok, slow_ok;
+
+    memset(&slow_r, 0, sizeof(slow_r));
+    memset(&r, 0, sizeof(r));
+    SSL *slow = request_start(conn, "GET", "/node/echo", NULL, 0, NULL, 0);
+    usleep(20000); /* let the async module hook pause this request */
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    SSL *fast = request_start(conn, "GET", "/index.html", NULL, 0, NULL, 0);
+    fast_ok = fast && request_finish(conn, fast, &r) == 0 && r.status == 200 &&
+              r.blen == sizeof(INDEX_BODY) - 1 &&
+              memcmp(r.body, INDEX_BODY, r.blen) == 0;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    fast_ms = (t1.tv_sec - t0.tv_sec) * 1000.0 +
+              (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    check(fast_ok && fast_ms < 100.0, "h3-async-does-not-block-loop");
+    slow_ok = slow && request_finish(conn, slow, &slow_r) == 0 &&
+              slow_r.status == 200 &&
+              resp_body_has(&slow_r, "\"x-mod-injected\":\"async-ok\"");
+    check(slow_ok, "h3-async-resume-over-http3");
+    resp_free(&r);
+    resp_free(&slow_r);
+    if (fast) SSL_free(fast);
+    if (slow) SSL_free(slow);
+
+    /* Disconnect while a request is paused: the server must cancel the
+     * paused module request cleanly and keep serving other connections. */
+    {
+        SSL *drop = request_start(conn, "GET", "/node/echo", NULL, 0, NULL, 0);
+        int shut;
+        usleep(30000); /* let the server pause the request */
+        shut = SSL_shutdown(conn);
+        for (int i = 0; i < 200 && shut != 1; i++) {
+            int ec;
+            SSL_handle_events(conn);
+            usleep(1000);
+            shut = SSL_shutdown(conn);
+            ec = SSL_get_error(conn, shut);
+            (void)ec;
+            if (shut < 0) break;
+        }
+        if (drop) SSL_free(drop);
+        /* Wait past the module hook's delay so a stale completion would run
+         * against the canceled request. */
+        usleep(300000);
+        check(shut >= 0, "h3-async-disconnect-cleanup");
+    }
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     int port = argc > 1 ? atoi(argv[1]) : 18171;
     int fd = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0);
@@ -766,6 +834,35 @@ int main(int argc, char **argv) {
         SSL_CTX_free(ctx);
         BIO_ADDR_free(sa);
         return urc;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "async")) {
+        int arc = run_async_mode(conn);
+        for (int i = 0; i < nins; i++) {
+            SSL_free(ins[i].ssl);
+            buffer_free(&ins[i].data);
+        }
+        qpack_decoder_destroy(&g_qdec);
+        g_qdec_ready = 0;
+        SSL_free(conn);
+        SSL_CTX_free(ctx);
+        BIO_ADDR_free(sa);
+        return arc;
+    }
+
+    if (argc > 4 && !strcmp(argv[2], "fetch")) {
+        int frc = run_fetch_mode(conn, argv[3], atoi(argv[4]),
+                                 argc > 5 ? argv[5] : NULL);
+        for (int i = 0; i < nins; i++) {
+            SSL_free(ins[i].ssl);
+            buffer_free(&ins[i].data);
+        }
+        qpack_decoder_destroy(&g_qdec);
+        g_qdec_ready = 0;
+        SSL_free(conn);
+        SSL_CTX_free(ctx);
+        BIO_ADDR_free(sa);
+        return frc;
     }
 
     if (argc > 2 && !strcmp(argv[2], "goaway")) {
