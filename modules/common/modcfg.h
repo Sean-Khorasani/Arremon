@@ -25,7 +25,6 @@ static inline int modcfg_line(ModCfg *c, char *out, size_t cap) {
         while (start < end && (startp[start] == ' ' || startp[start] == '\t')) start++;
         while (end > start && (startp[end-1] == ' ' || startp[end-1] == '\t' || startp[end-1] == '\r')) end--;
         if (start >= end || startp[start] == '#') continue;
-        if (len > cap - 1) len = cap - 1;
         {
             size_t n = end - start;
             if (n >= cap) n = cap - 1;
