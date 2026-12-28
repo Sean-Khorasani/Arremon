@@ -1,0 +1,2117 @@
+/* Minnow module kernel: loader, versioned ABI host API, config compilation,
+ * request/response hooks, codecs, external crypto providers and hot reload.
+ *
+ * This file is core code (not a module). Public module ABI lives in
+ * include/minnow headers; modules include only those headers.
+ */
+#define _GNU_SOURCE
+#include "module_sys.h"
+#include "logging.h"
+#include "sha256.h"
+#include "tls_api.h"
+#include <minnow/module.h>
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MF_MOD_MAX_MODULES 32
+#define MF_MOD_MAX_FILTERS 16
+#define MF_MOD_MAX_CODECS 8
+#define MF_MOD_MAX_CRYPTO 8
+
+typedef struct { char *name; char *value; } ModHeader;
+typedef struct { ModHeader *v; size_t n, cap; } ModHeaderList;
+
+typedef const mf_module_desc *(*mf_module_entry_fn)(uint32_t host_major,
+                                                    uint32_t host_minor);
+
+/* forward declarations for internal structs */
+typedef struct Module Module;
+
+typedef struct {
+    Module *mod;
+    mf_filter_ops ops;
+    mf_site_cfg *site_cfg[MF_MAX_SITES];
+    unsigned char active[MF_MAX_SITES];
+} ModFilter;
+
+struct Module {
+    char name[64];
+    char id[128];
+    char version[32];
+    char path[1024];
+    char sha256[65];
+    void *dl;
+    const mf_module_desc *desc;
+    mf_module *ctx;
+    ModFilter filters[MF_MOD_MAX_FILTERS];
+    unsigned nfilters;
+    mf_codec_ops codecs[MF_MOD_MAX_CODECS];
+    unsigned ncodecs;
+    mf_crypto_provider_ops cryptos[MF_MOD_MAX_CRYPTO];
+    unsigned ncryptos;
+    mf_wt_ops wt;
+    int has_wt;
+    int has_block;
+    int initialized;
+};
+
+struct MfModSet {
+    Module mods[MF_MOD_MAX_MODULES];
+    unsigned nmods;
+    unsigned char site_caps[MF_MAX_SITES];
+    unsigned refs;
+    int retired;
+    struct MfModSet *next;
+};
+
+typedef struct {
+    Module *mod;
+    void *ptr;
+} ReqStateSlot;
+
+typedef struct {
+    void (*fn)(void *);
+    void *arg;
+} ReqCleanup;
+
+struct mf_request {
+    MfModSet *set;
+    unsigned site_index;
+    char *method, *target, *path, *query, *host, *client_ip;
+    char *local_addr, *protocol, *sni, *server_name;
+    int is_tls, keep_alive, is_head, denied;
+    const char *body;
+    size_t body_len;
+    char *req_line;
+    ModHeaderList headers;
+    int headers_modified;
+    int path_modified;
+    char *modified_headers;
+    size_t modified_headers_len;
+    int responded;
+    int resp_status;
+    char *resp_ctype;
+    char *resp_headers;
+    size_t resp_headers_len, resp_headers_cap;
+    unsigned char *resp_body;
+    size_t resp_body_len;
+    void *conn;
+    void (*respond_cb)(void *conn, int status, const char *headers,
+                       size_t headers_len, const char *body, size_t body_len);
+    ReqStateSlot *states;
+    size_t nstates, capstates;
+    ReqCleanup *cleanups;
+    size_t ncleanups, capcleanups;
+    ModFilter **filters;
+    size_t nfilters;
+};
+
+struct mf_response {
+    int status;
+    char reason[64];
+    ModHeaderList headers;
+    Buffer body;
+    int modified;
+};
+
+static MfModSet *g_active;
+static MfModSet *g_retired;
+static MfModSet *g_building;
+static Module *g_loading_mod;
+static Module *g_current_mod;
+static MfWtAdapter g_wt_adapter;
+static int g_wt_adapter_set;
+static const mf_host_api g_host_api;
+
+static char *dup_str(const char *s) {
+    size_t n;
+    char *p;
+    if (!s) return NULL;
+    n = strlen(s);
+    p = malloc(n + 1);
+    if (p) memcpy(p, s, n + 1);
+    return p;
+}
+
+static char *dup_nstr(const char *s, size_t n) {
+    char *p = malloc(n + 1);
+    if (!p) return NULL;
+    if (n) memcpy(p, s, n);
+    p[n] = 0;
+    return p;
+}
+
+/* ---------------- header list ---------------- */
+
+static void hl_init(ModHeaderList *h) { memset(h, 0, sizeof(*h)); }
+
+static void hl_free(ModHeaderList *h) {
+    size_t i;
+    for (i = 0; i < h->n; i++) { free(h->v[i].name); free(h->v[i].value); }
+    free(h->v);
+    memset(h, 0, sizeof(*h));
+}
+
+static int hl_reserve(ModHeaderList *h, size_t extra) {
+    if (h->n + extra <= h->cap) return 0;
+    size_t nc = h->cap ? h->cap * 2 : 16;
+    while (nc < h->n + extra) nc *= 2;
+    ModHeader *nv = realloc(h->v, nc * sizeof(*nv));
+    if (!nv) return -1;
+    h->v = nv;
+    h->cap = nc;
+    return 0;
+}
+
+static int hl_add_n(ModHeaderList *h, const char *name, size_t nl,
+                    const char *value, size_t vl) {
+    if (hl_reserve(h, 1)) return -1;
+    h->v[h->n].name = dup_nstr(name, nl);
+    h->v[h->n].value = dup_nstr(value, vl);
+    if (!h->v[h->n].name || !h->v[h->n].value) {
+        free(h->v[h->n].name); free(h->v[h->n].value);
+        return -1;
+    }
+    h->n++;
+    return 0;
+}
+
+static int hl_add(ModHeaderList *h, const char *name, const char *value) {
+    return hl_add_n(h, name, strlen(name), value ? value : "",
+                    value ? strlen(value) : 0);
+}
+
+static const char *hl_get(const ModHeaderList *h, const char *name,
+                          size_t *len_out) {
+    size_t i, nl = strlen(name);
+    for (i = 0; i < h->n; i++) {
+        if (strlen(h->v[i].name) == nl && !strncasecmp(h->v[i].name, name, nl)) {
+            if (len_out) *len_out = strlen(h->v[i].value);
+            return h->v[i].value;
+        }
+    }
+    return NULL;
+}
+
+static int hl_remove(ModHeaderList *h, const char *name) {
+    size_t i, nl = strlen(name), out = 0;
+    for (i = 0; i < h->n; i++) {
+        if (strlen(h->v[i].name) == nl &&
+            !strncasecmp(h->v[i].name, name, nl)) {
+            free(h->v[i].name); free(h->v[i].value);
+            continue;
+        }
+        if (out != i) h->v[out] = h->v[i];
+        out++;
+    }
+    h->n = out;
+    return 0;
+}
+
+static int hl_set(ModHeaderList *h, const char *name, const char *value) {
+    size_t i, nl = strlen(name);
+    int first = 1;
+    for (i = 0; i < h->n; ) {
+        if (strlen(h->v[i].name) == nl &&
+            !strncasecmp(h->v[i].name, name, nl)) {
+            if (first) {
+                char *nv = dup_str(value ? value : "");
+                if (!nv) return -1;
+                free(h->v[i].value);
+                h->v[i].value = nv;
+                first = 0;
+                i++;
+            } else {
+                free(h->v[i].name); free(h->v[i].value);
+                memmove(&h->v[i], &h->v[i + 1],
+                        (h->n - i - 1) * sizeof(h->v[0]));
+                h->n--;
+            }
+        } else i++;
+    }
+    if (first) return hl_add(h, name, value ? value : "");
+    return 0;
+}
+
+/* ---------------- parsing helpers ---------------- */
+
+static int parse_header_lines(const char *p, const char *end, ModHeaderList *h) {
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *le = nl ? nl : end;
+        if (le > p && le[-1] == '\r') le--;
+        if (le > p) {
+            const char *colon = memchr(p, ':', (size_t)(le - p));
+            if (colon && colon > p) {
+                const char *n = p, *ne = colon;
+                const char *v = colon + 1, *ve = le;
+                while (ne > n && (ne[-1] == ' ' || ne[-1] == '\t')) ne--;
+                while (v < ve && (*v == ' ' || *v == '\t')) v++;
+                if (hl_add_n(h, n, (size_t)(ne - n), v, (size_t)(ve - v)))
+                    return -1;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+/* Parse an HTTP/1 request header block (request line + headers). */
+static int parse_request_block(const char *raw, size_t len, char **line_out,
+                               ModHeaderList *h) {
+    const char *end = NULL, *p;
+    size_t i;
+    if (!raw) return -1;
+    for (i = 0; i + 3 < len; i++) {
+        if (raw[i] == '\r' && raw[i + 1] == '\n' &&
+            raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+            end = raw + i;
+            break;
+        }
+    }
+    if (!end) {
+        for (i = 0; i + 1 < len; i++) {
+            if (raw[i] == '\n' && raw[i + 1] == '\n') {
+                end = raw + i;
+                break;
+            }
+        }
+    }
+    if (!end) end = raw + len;
+    p = memchr(raw, '\n', (size_t)(end - raw));
+    if (!p) {
+        *line_out = dup_nstr(raw, (size_t)(end - raw));
+        return *line_out ? 0 : -1;
+    }
+    {
+        const char *le = p;
+        if (le > raw && le[-1] == '\r') le--;
+        *line_out = dup_nstr(raw, (size_t)(le - raw));
+        if (!*line_out) return -1;
+        p++;
+    }
+    if (parse_header_lines(p, end, h)) return -1;
+    return 0;
+}
+
+static int parse_response_block(const char *raw, size_t len, mf_response *r,
+                                size_t *head_end_out) {
+    const char *end = NULL;
+    size_t i, off;
+    const char *line_end, *sp;
+    memset(r, 0, sizeof(*r));
+    hl_init(&r->headers);
+    for (i = 0; i + 3 < len; i++) {
+        if (raw[i] == '\r' && raw[i + 1] == '\n' &&
+            raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+            end = raw + i;
+            off = i + 4;
+            break;
+        }
+    }
+    (void)end;
+    if (i + 3 >= len) return -1;
+    line_end = memchr(raw, '\n', len);
+    if (!line_end) return -1;
+    sp = memchr(raw, ' ', (size_t)(line_end - raw));
+    if (!sp || line_end - sp < 4) return -1;
+    r->status = (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
+    {
+        const char *re = line_end;
+        size_t rl;
+        if (re > raw && re[-1] == '\r') re--;
+        while (sp + 4 < re && sp[4] == ' ') sp++;
+        rl = (size_t)(re - (sp + 4));
+        if (rl >= sizeof(r->reason)) rl = sizeof(r->reason) - 1;
+        memcpy(r->reason, sp + 4, rl);
+        r->reason[rl] = 0;
+    }
+    if (parse_header_lines(line_end + 1, end, &r->headers)) return -1;
+    /* If Content-Length states the body size and the buffer has extra data,
+     * still take the available body; proxy buffers exactly the body. */
+    {
+        const char *te = hl_get(&r->headers, "transfer-encoding", NULL);
+        if (te && strcasestr(te, "chunked")) {
+            const char *p = raw + off, *lim = raw + len;
+            while (p < lim) {
+                char *ep = NULL;
+                unsigned long sz = strtoul(p, &ep, 16);
+                if (ep == p) break;
+                while (ep < lim && (*ep == ' ' || *ep == '\t')) ep++;
+                if (ep + 1 < lim && ep[0] == '\r' && ep[1] == '\n') ep += 2;
+                else if (ep < lim && ep[0] == '\n') ep += 1;
+                else break;
+                if (sz == 0) break;
+                if ((size_t)(lim - ep) < (size_t)sz) sz = (unsigned long)(lim - ep);
+                if (buffer_append(&r->body, ep, (size_t)sz)) return -1;
+                p = ep + sz;
+                if (p + 1 < lim && p[0] == '\r' && p[1] == '\n') p += 2;
+                else if (p < lim && p[0] == '\n') p += 1;
+            }
+        } else {
+            if (len > off && buffer_append(&r->body, raw + off, len - off))
+                return -1;
+        }
+    }
+    if (head_end_out) *head_end_out = off;
+    return 0;
+}
+
+static const char *status_reason(int st) {
+    switch (st) {
+    case 100: return "Continue";
+    case 101: return "Switching Protocols";
+    case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
+    case 206: return "Partial Content";
+    case 301: return "Moved Permanently";
+    case 302: return "Found";
+    case 303: return "See Other";
+    case 304: return "Not Modified";
+    case 307: return "Temporary Redirect";
+    case 308: return "Permanent Redirect";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 413: return "Payload Too Large";
+    case 421: return "Misdirected Request";
+    case 429: return "Too Many Requests";
+    case 500: return "Internal Server Error";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    default: return "Response";
+    }
+}
+
+/* ---------------- crypto helpers ---------------- */
+
+static size_t b64url_enc(const unsigned char *in, size_t len, char *out,
+                         size_t cap) {
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t i = 0, o = 0;
+    while (i + 2 < len) {
+        unsigned v = ((unsigned)in[i] << 16) | ((unsigned)in[i + 1] << 8) |
+                     in[i + 2];
+        if (o + 4 >= cap) return 0;
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = tbl[(v >> 6) & 63];
+        out[o++] = tbl[v & 63];
+        i += 3;
+    }
+    if (i < len) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < len) v |= (unsigned)in[i + 1] << 8;
+        if (o + 4 >= cap) return 0;
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    if (o >= cap) return 0;
+    out[o] = 0;
+    return o;
+}
+
+static int b64v(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+
+static long b64url_dec(const char *in, size_t len, unsigned char *out,
+                       size_t cap) {
+    size_t i = 0, o = 0;
+    while (len && in[len - 1] == '=') len--;
+    while (i < len) {
+        int a = b64v(in[i++]);
+        int b = i < len ? b64v(in[i++]) : -1;
+        int c = i < len ? b64v(in[i++]) : -1;
+        int d = i < len ? b64v(in[i++]) : -1;
+        unsigned v;
+        if (a < 0 || b < 0) return -1;
+        if (o >= cap) return -1;
+        v = ((unsigned)a << 18) | ((unsigned)b << 12);
+        if (c >= 0) v |= (unsigned)c << 6;
+        if (d >= 0) v |= (unsigned)d;
+        out[o++] = (unsigned char)(v >> 16);
+        if (c >= 0) {
+            if (o >= cap) return -1;
+            out[o++] = (unsigned char)(v >> 8);
+        }
+        if (d >= 0) {
+            if (o >= cap) return -1;
+            out[o++] = (unsigned char)v;
+        }
+    }
+    return (long)o;
+}
+
+/* ---------------- host API implementation ---------------- */
+
+static void host_wipe(void *p, size_t n) {
+    volatile unsigned char *q = (volatile unsigned char *)p;
+    if (!q) return;
+    while (n--) *q++ = 0;
+}
+
+static void host_log(mf_module_log_level level, const char *msg) {
+    MfLogLevel lv = MF_LOG_INFO;
+    if (level == MF_LOGLEVEL_ERROR) lv = MF_LOG_ERROR;
+    else if (level == MF_LOGLEVEL_WARN) lv = MF_LOG_WARN;
+    else if (level == MF_LOGLEVEL_DEBUG) lv = MF_LOG_DEBUG;
+    mf_log(lv, "module: %s", msg ? msg : "");
+}
+
+static mf_status host_register_filter(mf_module *m, const mf_filter_ops *ops,
+                                      mf_error *err) {
+    Module *mod = g_loading_mod;
+    (void)m;
+    if (!mod || !ops) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message),
+                                           "filter registration outside init"); }
+        return MF_STATUS_ERR;
+    }
+    if (ops->size < offsetof(mf_filter_ops, on_request) ||
+        ops->version != 1 || !ops->name || !ops->name[0] || !ops->phases) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message),
+                                           "invalid filter ops"); }
+        return MF_STATUS_ERR;
+    }
+    if (mod->nfilters >= MF_MOD_MAX_FILTERS) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message),
+                                           "too many filters in module"); }
+        return MF_STATUS_ERR;
+    }
+    {
+        ModFilter *f = &mod->filters[mod->nfilters];
+        memset(f, 0, sizeof(*f));
+        f->mod = mod;
+        memcpy(&f->ops, ops, ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+        mod->nfilters++;
+    }
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_codec(mf_module *m, const mf_codec_ops *ops,
+                                     mf_error *err) {
+    Module *mod = g_loading_mod;
+    (void)m;
+    if (!mod || !ops || !ops->name || !ops->encode ||
+        mod->ncodecs >= MF_MOD_MAX_CODECS) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message),
+                                           "invalid codec registration"); }
+        return MF_STATUS_ERR;
+    }
+    memcpy(&mod->codecs[mod->ncodecs], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->ncodecs++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_crypto(mf_module *m,
+                                      const mf_crypto_provider_ops *ops,
+                                      mf_error *err) {
+    Module *mod = g_loading_mod;
+    (void)m;
+    if (!mod || !ops || !ops->name ||
+        mod->ncryptos >= MF_MOD_MAX_CRYPTO) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message),
+                                           "invalid crypto provider registration"); }
+        return MF_STATUS_ERR;
+    }
+    memcpy(&mod->cryptos[mod->ncryptos], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->ncryptos++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_wt(mf_module *m, const mf_wt_ops *ops,
+                                  mf_error *err) {
+    Module *mod = g_loading_mod;
+    (void)m;
+    if (!mod || !ops || !ops->name || (ops->size < sizeof(*ops) && !ops->on_stream && !ops->on_datagram)) {
+        if (err) { err->code = -1; snprintf(err->message, sizeof(err->message), "invalid wt handler"); }
+        return MF_STATUS_ERR;
+    }
+    memcpy(&mod->wt, ops, ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->has_wt = 1;
+    return MF_STATUS_OK;
+}
+
+static uint64_t host_wt_open(mf_module *m, uint64_t sid, int is_uni) {
+    (void)m;
+    return (g_wt_adapter_set && g_wt_adapter.open_stream) ? g_wt_adapter.open_stream(sid, is_uni) : 0;
+}
+static int host_wt_send(mf_module *m, uint64_t sid, uint64_t stid,
+                        const void *data, size_t len, int fin) {
+    (void)m;
+    return (g_wt_adapter_set && g_wt_adapter.send_stream) ? g_wt_adapter.send_stream(sid, stid, data, len, fin) : -1;
+}
+static int host_wt_dgram(mf_module *m, uint64_t sid, const void *data, size_t len) {
+    (void)m;
+    return (g_wt_adapter_set && g_wt_adapter.send_datagram) ? g_wt_adapter.send_datagram(sid, data, len) : -1;
+}
+
+static const char *req_method(mf_request *r) { return r ? r->method : ""; }
+static const char *req_target(mf_request *r) { return r ? r->target : ""; }
+static const char *req_path(mf_request *r) { return r ? r->path : ""; }
+static const char *req_query(mf_request *r) { return r && r->query ? r->query : ""; }
+static const char *req_host(mf_request *r) { return r && r->host ? r->host : ""; }
+static const char *req_client_ip(mf_request *r) { return r && r->client_ip ? r->client_ip : ""; }
+static const char *req_local_addr(mf_request *r) { return r && r->local_addr ? r->local_addr : ""; }
+static const char *req_protocol(mf_request *r) { return r && r->protocol ? r->protocol : "HTTP/1.1"; }
+static const char *req_sni(mf_request *r) { return r && r->sni ? r->sni : ""; }
+static int req_is_tls(mf_request *r) { return r ? r->is_tls : 0; }
+static const unsigned char *req_body(mf_request *r, size_t *len) {
+    if (len) *len = r ? r->body_len : 0;
+    return r ? (const unsigned char *)r->body : NULL;
+}
+static const char *req_header_get(mf_request *r, const char *name, size_t *len) {
+    if (!r || !name) return NULL;
+    return hl_get(&r->headers, name, len);
+}
+static int req_header_set(mf_request *r, const char *name, const char *value) {
+    if (!r || !name) return -1;
+    if (hl_set(&r->headers, name, value)) return -1;
+    r->headers_modified = 1;
+    return 0;
+}
+static int req_header_add(mf_request *r, const char *name, const char *value) {
+    if (!r || !name) return -1;
+    if (hl_add(&r->headers, name, value)) return -1;
+    r->headers_modified = 1;
+    return 0;
+}
+static int req_header_remove(mf_request *r, const char *name) {
+    if (!r || !name) return -1;
+    hl_remove(&r->headers, name);
+    r->headers_modified = 1;
+    return 0;
+}
+static int req_header_set_upstream(mf_request *r, const char *name,
+                                   const char *value) {
+    return req_header_set(r, name, value);
+}
+static int req_set_path(mf_request *r, const char *new_path) {
+    char *np, *nt;
+    if (!r || !new_path || new_path[0] != '/') return -1;
+    np = dup_str(new_path);
+    if (!np) return -1;
+    free(r->path);
+    r->path = np;
+    r->path_modified = 1;
+    r->headers_modified = 1;
+    if (r->query && r->query[0]) {
+        size_t nl = strlen(new_path), ql = strlen(r->query);
+        nt = malloc(nl + 1 + ql + 1);
+        if (!nt) return -1;
+        memcpy(nt, new_path, nl);
+        nt[nl] = '?';
+        memcpy(nt + nl + 1, r->query, ql + 1);
+    } else {
+        nt = dup_str(new_path);
+    }
+    if (!nt) return -1;
+    free(r->target);
+    r->target = nt;
+    return 0;
+}
+static int req_respond(mf_request *r, int status, const char *ctype,
+                       const void *body, size_t body_len) {
+    if (!r) return -1;
+    r->resp_status = status;
+    free(r->resp_ctype);
+    r->resp_ctype = ctype ? dup_str(ctype) : NULL;
+    free(r->resp_body);
+    r->resp_body = NULL;
+    r->resp_body_len = 0;
+    if (body && body_len) {
+        r->resp_body = malloc(body_len);
+        if (!r->resp_body) return -1;
+        memcpy(r->resp_body, body, body_len);
+        r->resp_body_len = body_len;
+    }
+    r->responded = 1;
+    return 0;
+}
+static int req_response_header(mf_request *r, const char *name,
+                               const char *value) {
+    size_t nl, vl, need;
+    if (!r || !name || !value) return -1;
+    nl = strlen(name); vl = strlen(value);
+    need = nl + 2 + vl + 2;
+    if (r->resp_headers_len + need + 1 > r->resp_headers_cap) {
+        size_t nc = r->resp_headers_cap ? r->resp_headers_cap * 2 : 128;
+        while (nc < r->resp_headers_len + need + 1) nc *= 2;
+        char *nh = realloc(r->resp_headers, nc);
+        if (!nh) return -1;
+        r->resp_headers = nh; r->resp_headers_cap = nc;
+    }
+    memcpy(r->resp_headers + r->resp_headers_len, name, nl);
+    r->resp_headers_len += nl;
+    memcpy(r->resp_headers + r->resp_headers_len, ": ", 2);
+    r->resp_headers_len += 2;
+    memcpy(r->resp_headers + r->resp_headers_len, value, vl);
+    r->resp_headers_len += vl;
+    memcpy(r->resp_headers + r->resp_headers_len, "\r\n", 2);
+    r->resp_headers_len += 2;
+    r->resp_headers[r->resp_headers_len] = 0;
+    return 0;
+}
+
+static void *req_state(mf_request *r, size_t size) {
+    size_t i;
+    Module *mod = g_current_mod;
+    if (!r || !mod) return NULL;
+    for (i = 0; i < r->nstates; i++)
+        if (r->states[i].mod == mod) return r->states[i].ptr;
+    if (r->nstates == r->capstates) {
+        size_t nc = r->capstates ? r->capstates * 2 : 8;
+        ReqStateSlot *nv = realloc(r->states, nc * sizeof(*nv));
+        if (!nv) return NULL;
+        r->states = nv;
+        r->capstates = nc;
+    }
+    {
+        void *p = calloc(1, size ? size : 1);
+        if (!p) return NULL;
+        r->states[r->nstates].mod = mod;
+        r->states[r->nstates].ptr = p;
+        r->nstates++;
+        return p;
+    }
+}
+static void req_cleanup(mf_request *r, void (*fn)(void *), void *arg) {
+    if (!r || !fn) return;
+    if (r->ncleanups == r->capcleanups) {
+        size_t nc = r->capcleanups ? r->capcleanups * 2 : 8;
+        ReqCleanup *nv = realloc(r->cleanups, nc * sizeof(*nv));
+        if (!nv) return;
+        r->cleanups = nv;
+        r->capcleanups = nc;
+    }
+    r->cleanups[r->ncleanups].fn = fn;
+    r->cleanups[r->ncleanups].arg = arg;
+    r->ncleanups++;
+}
+
+static int resp_status(mf_response *r) { return r ? r->status : 0; }
+static void resp_set_status(mf_response *r, int st) {
+    if (!r) return;
+    r->status = st;
+    r->modified = 1;
+}
+static const char *resp_header_get(mf_response *r, const char *name,
+                                   size_t *len) {
+    if (!r || !name) return NULL;
+    return hl_get(&r->headers, name, len);
+}
+static int resp_header_set(mf_response *r, const char *name, const char *value) {
+    if (!r || !name) return -1;
+    if (hl_set(&r->headers, name, value)) return -1;
+    r->modified = 1;
+    return 0;
+}
+static int resp_header_add(mf_response *r, const char *name, const char *value) {
+    if (!r || !name) return -1;
+    if (hl_add(&r->headers, name, value)) return -1;
+    r->modified = 1;
+    return 0;
+}
+static int resp_header_remove(mf_response *r, const char *name) {
+    if (!r || !name) return -1;
+    hl_remove(&r->headers, name);
+    r->modified = 1;
+    return 0;
+}
+static const unsigned char *resp_body(mf_response *r, size_t *len) {
+    if (len) *len = r ? r->body.len : 0;
+    return r ? (const unsigned char *)r->body.data : NULL;
+}
+static int resp_body_set(mf_response *r, const void *data, size_t len) {
+    if (!r) return -1;
+    buffer_clear(&r->body);
+    if (data && len && buffer_append(&r->body, data, len)) return -1;
+    r->modified = 1;
+    return 0;
+}
+
+static uint64_t host_mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+static int host_sha256(const void *data, size_t len, unsigned char out[32]) {
+    if (!out) return -1;
+    sha256_buf(data ? data : "", len, out);
+    return 0;
+}
+static int host_hmac_sha256(const void *key, size_t kl, const void *data,
+                            size_t dl, unsigned char out[32]) {
+    if (!out) return -1;
+    hmac_sha256(key ? key : "", kl, data ? data : "", dl, out);
+    return 0;
+}
+static int host_rand_bytes(void *out, size_t len) {
+    unsigned char *p = out;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = getrandom(p + got, len - got, 0);
+        if (n > 0) { got += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    if (got == len) return 0;
+    {
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        while (got < len) {
+            ssize_t n = read(fd, p + got, len - got);
+            if (n > 0) { got += (size_t)n; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        close(fd);
+    }
+    return 0;
+}
+static size_t host_b64url_encode(const unsigned char *in, size_t len,
+                                 char *out, size_t cap) {
+    return b64url_enc(in, len, out, cap);
+}
+static long host_b64url_decode(const char *in, size_t len, unsigned char *out,
+                               size_t cap) {
+    return b64url_dec(in, len, out, cap);
+}
+
+/* ---------------- blocking HTTP client (background threads only) ---------------- */
+
+static int connect_host(const char *host, const char *port, int timeout_ms,
+                        char *err, size_t errlen) {
+    struct addrinfo hints, *res = NULL, *ai;
+    int fd = -1, rc;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    rc = getaddrinfo(host, port, &hints, &res);
+    if (rc != 0) {
+        snprintf(err, errlen, "resolve %s: %s", host, gai_strerror(rc));
+        return -1;
+    }
+    for (ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        if (fd < 0) continue;
+        {
+            int fl = fcntl(fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        }
+        rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc == 0) break;
+        if (errno == EINPROGRESS) {
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            rc = poll(&pfd, 1, timeout_ms > 0 ? timeout_ms : 10000);
+            if (rc > 0) {
+                int soe = 0; socklen_t sl = sizeof(soe);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soe, &sl) == 0 && soe == 0)
+                    break;
+                errno = soe;
+            } else {
+                errno = ETIMEDOUT;
+            }
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0 && err[0] == 0) snprintf(err, errlen, "connect %s:%s failed", host, port);
+    return fd;
+}
+
+static int wait_fd(int fd, int want_write, int timeout_ms) {
+    struct pollfd pfd = { .fd = fd, .events = (short)(want_write ? POLLOUT : POLLIN) };
+    int r = poll(&pfd, 1, timeout_ms);
+    return r > 0 ? 0 : -1;
+}
+
+static int http_io_write(int fd, MfTlsClient *tls, const void *buf, size_t len,
+                         int timeout_ms) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n;
+        if (tls) {
+            n = mf_tls_client_write(tls, (const char *)buf + off, len - off);
+            if (n > 0) { off += (size_t)n; continue; }
+            if (n < 0) return -1;
+            if (wait_fd(fd, mf_tls_client_want_write(tls), timeout_ms)) return -1;
+        } else {
+            n = send(fd, (const char *)buf + off, len - off, MSG_NOSIGNAL);
+            if (n > 0) { off += (size_t)n; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (wait_fd(fd, 1, timeout_ms)) return -1;
+                continue;
+            }
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void host_http_response_free(mf_http_response *r) {
+    if (!r) return;
+    free(r->body);
+    free(r->headers);
+    memset(r, 0, sizeof(*r));
+}
+
+static mf_status host_http_request(const char *method, const char *url,
+                                   const char **headers, size_t nheaders,
+                                   const void *body, size_t body_len,
+                                   uint32_t timeout_ms, mf_http_response *resp,
+                                   mf_error *err) {
+    const char *p, *auth, *auth_end, *path;
+    char host[256] = "", port[16] = "", errbuf[256] = "";
+    int https, fd = -1;
+    MfTlsClient *tls = NULL;
+    Buffer req = {0}, raw = {0};
+    size_t i, host_len, head_end = 0;
+
+    if (!method || !url || !resp) return MF_STATUS_ERR;
+    memset(resp, 0, sizeof(*resp));
+    if (err) { err->code = 0; err->message[0] = 0; }
+    if (!strncasecmp(url, "http://", 7)) { https = 0; p = url + 7; }
+    else if (!strncasecmp(url, "https://", 8)) { https = 1; p = url + 8; }
+    else { snprintf(errbuf, sizeof(errbuf), "unsupported URL"); goto fail; }
+    auth = p;
+    while (*p && *p != '/' && *p != '?' && *p != '#') p++;
+    auth_end = p;
+    path = (*p == '/') ? p : "/";
+    if ((size_t)(auth_end - auth) >= sizeof(host)) goto fail;
+    host_len = (size_t)(auth_end - auth);
+    memcpy(host, auth, host_len);
+    host[host_len] = 0;
+    if (host[0] == '[') {
+        char *rb = strchr(host, ']');
+        if (rb) {
+            if (rb[1] == ':') snprintf(port, sizeof(port), "%s", rb + 2);
+            memmove(host, host + 1, (size_t)(rb - host));
+            host[rb - host - 1] = 0;
+        }
+    } else {
+        char *colon = strrchr(host, ':');
+        if (colon && strchr(host, ':') == colon) {
+            snprintf(port, sizeof(port), "%s", colon + 1);
+            *colon = 0;
+        }
+    }
+    if (!port[0]) snprintf(port, sizeof(port), https ? "443" : "80");
+    if (body_len && body) {
+        buffer_printf(&req, "%s %s HTTP/1.1\r\nHost: %.*s\r\n"
+                           "Connection: close\r\nUser-Agent: minnow-module\r\n",
+                      method, path, (int)(auth_end - auth), auth);
+        for (i = 0; i < nheaders; i++) {
+            if (headers && headers[i] && headers[i][0]) {
+                buffer_printf(&req, "%s\r\n", headers[i]);
+            }
+        }
+        buffer_printf(&req, "Content-Length: %zu\r\n\r\n", body_len);
+        buffer_append(&req, body, body_len);
+    } else {
+        buffer_printf(&req, "%s %s HTTP/1.1\r\nHost: %.*s\r\n"
+                           "Connection: close\r\nUser-Agent: minnow-module\r\n",
+                      method, path, (int)(auth_end - auth), auth);
+        for (i = 0; i < nheaders; i++) {
+            if (headers && headers[i] && headers[i][0])
+                buffer_printf(&req, "%s\r\n", headers[i]);
+        }
+        buffer_puts(&req, "\r\n");
+    }
+    fd = connect_host(host, port, timeout_ms ? (int)timeout_ms : 10000,
+                      errbuf, sizeof(errbuf));
+    if (fd < 0) goto fail;
+    if (https) {
+        char terr[256] = "";
+        tls = mf_tls_client_new(fd, host, 1, NULL, terr, sizeof(terr));
+        if (!tls) {
+            snprintf(errbuf, sizeof(errbuf), "TLS init: %s", terr);
+            goto fail;
+        }
+        for (;;) {
+            int r = mf_tls_client_handshake(tls);
+            if (r == 0) break;
+            if (r < 0) { snprintf(errbuf, sizeof(errbuf), "TLS handshake failed"); goto fail; }
+            if (wait_fd(fd, mf_tls_client_want_write(tls), timeout_ms ? (int)timeout_ms : 10000))
+                { snprintf(errbuf, sizeof(errbuf), "TLS handshake timeout"); goto fail; }
+        }
+    }
+    if (http_io_write(fd, tls, req.data, req.len, timeout_ms ? (int)timeout_ms : 10000)) {
+        snprintf(errbuf, sizeof(errbuf), "write failed");
+        goto fail;
+    }
+    for (;;) {
+        char buf[16384];
+        ssize_t n;
+        if (tls) {
+            n = mf_tls_client_read(tls, buf, sizeof(buf));
+            if (n > 0) { if (buffer_append(&raw, buf, (size_t)n)) goto fail; continue; }
+            if (n == 0) {
+                if (wait_fd(fd, 0, timeout_ms ? (int)timeout_ms : 10000))
+                    { snprintf(errbuf, sizeof(errbuf), "read timeout"); goto fail; }
+                continue;
+            }
+            if (n == -2) break;
+            snprintf(errbuf, sizeof(errbuf), "TLS read failed");
+            goto fail;
+        } else {
+            n = recv(fd, buf, sizeof(buf), 0);
+            if (n > 0) { if (buffer_append(&raw, buf, (size_t)n)) goto fail; continue; }
+            if (n == 0) break;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (wait_fd(fd, 0, timeout_ms ? (int)timeout_ms : 10000))
+                    { snprintf(errbuf, sizeof(errbuf), "read timeout"); goto fail; }
+                continue;
+            }
+            snprintf(errbuf, sizeof(errbuf), "read failed");
+            goto fail;
+        }
+    }
+    /* Parse response. */
+    {
+        mf_response r;
+        if (parse_response_block(raw.data ? raw.data : "", raw.len, &r, &head_end)) {
+            hl_free(&r.headers); buffer_free(&r.body);
+            snprintf(errbuf, sizeof(errbuf), "malformed HTTP response");
+            goto fail;
+        }
+        resp->status = r.status;
+        resp->headers = dup_nstr(raw.data ? raw.data : "", head_end);
+        resp->headers_len = head_end;
+        if (r.body.len) {
+            resp->body = malloc(r.body.len);
+            if (!resp->body) { hl_free(&r.headers); buffer_free(&r.body); goto fail; }
+            memcpy(resp->body, r.body.data, r.body.len);
+            resp->body_len = r.body.len;
+        }
+        hl_free(&r.headers);
+        buffer_free(&r.body);
+    }
+    if (tls) { mf_tls_client_free(tls); tls = NULL; }
+    close(fd);
+    buffer_free(&req);
+    buffer_free(&raw);
+    return MF_STATUS_OK;
+fail:
+    if (tls) mf_tls_client_free(tls);
+    if (fd >= 0) close(fd);
+    buffer_free(&req);
+    buffer_free(&raw);
+    if (err) {
+        err->code = -1;
+        snprintf(err->message, sizeof(err->message), "%s",
+                 errbuf[0] ? errbuf : "HTTP request failed");
+    }
+    return MF_STATUS_ERR;
+}
+
+/* ---------------- crypto provider dispatch ---------------- */
+
+int mf_modules_crypto_sign(const char *provider, const char *key_uri,
+                           const char *alg, const unsigned char *data,
+                           size_t data_len, unsigned char *sig,
+                           size_t *sig_len, size_t sig_cap, char *err,
+                           size_t errlen) {
+    MfModSet *set = g_active;
+    unsigned i, j;
+    if (!set || !key_uri || !alg) {
+        if (err) snprintf(err, errlen, "no crypto provider loaded");
+        return -1;
+    }
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        for (j = 0; j < m->ncryptos; j++) {
+            if (provider && provider[0] &&
+                strcmp(m->cryptos[j].name, provider) != 0) continue;
+            if (m->cryptos[j].sign) {
+                mf_error e = {0};
+                mf_status st = m->cryptos[j].sign(m->ctx, key_uri, alg, data,
+                                                  data_len, sig, sig_len,
+                                                  sig_cap, &e);
+                if (st == MF_STATUS_OK) return 0;
+                if (err) snprintf(err, errlen, "%s", e.message[0] ? e.message : "crypto sign failed");
+                return -1;
+            }
+        }
+    }
+    if (err) snprintf(err, errlen, "crypto provider not found");
+    return -1;
+}
+
+int mf_modules_crypto_verify(const char *provider, const char *key_uri,
+                             const char *alg, const unsigned char *data,
+                             size_t data_len, const unsigned char *sig,
+                             size_t sig_len, char *err, size_t errlen) {
+    MfModSet *set = g_active;
+    unsigned i, j;
+    if (!set || !key_uri || !alg) {
+        if (err) snprintf(err, errlen, "no crypto provider loaded");
+        return -1;
+    }
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        for (j = 0; j < m->ncryptos; j++) {
+            if (provider && provider[0] &&
+                strcmp(m->cryptos[j].name, provider) != 0) continue;
+            if (m->cryptos[j].verify) {
+                mf_error e = {0};
+                mf_status st = m->cryptos[j].verify(m->ctx, key_uri, alg, data,
+                                                    data_len, sig, sig_len, &e);
+                if (st == MF_STATUS_OK) return 0;
+                if (err) snprintf(err, errlen, "%s", e.message[0] ? e.message : "crypto verify failed");
+                return -1;
+            }
+        }
+    }
+    if (err) snprintf(err, errlen, "crypto provider not found");
+    return -1;
+}
+
+static mf_status host_crypto_sign(const char *provider, const char *key_uri,
+                                  const char *alg, const unsigned char *data,
+                                  size_t data_len, unsigned char *sig,
+                                  size_t *sig_len, size_t sig_cap,
+                                  mf_error *err) {
+    char eb[256] = "";
+    if (mf_modules_crypto_sign(provider, key_uri, alg, data, data_len, sig,
+                               sig_len, sig_cap, eb, sizeof(eb)))
+        return MF_STATUS_ERR;
+    if (err) { err->code = -1; err->message[0] = 0; }
+    return MF_STATUS_OK;
+}
+
+static mf_status host_crypto_verify(const char *provider, const char *key_uri,
+                                    const char *alg, const unsigned char *data,
+                                    size_t data_len, const unsigned char *sig,
+                                    size_t sig_len, mf_error *err) {
+    char eb[256] = "";
+    if (mf_modules_crypto_verify(provider, key_uri, alg, data, data_len, sig,
+                                 sig_len, eb, sizeof(eb)))
+        return MF_STATUS_ERR;
+    if (err) { err->code = -1; err->message[0] = 0; }
+    return MF_STATUS_OK;
+}
+
+/* ---------------- host API table ---------------- */
+
+static const mf_host_api g_host_api = {
+    .size = sizeof(mf_host_api),
+    .abi_major = MF_ABI_MAJOR,
+    .abi_minor = MF_ABI_MINOR,
+    .alloc = malloc,
+    .realloc = realloc,
+    .free = free,
+    .strdup = dup_str,
+    .wipe = host_wipe,
+    .log = host_log,
+    .register_filter = host_register_filter,
+    .register_codec = host_register_codec,
+    .register_crypto = host_register_crypto,
+    .register_wt = host_register_wt,
+    .req_method = req_method,
+    .req_target = req_target,
+    .req_path = req_path,
+    .req_query = req_query,
+    .req_host = req_host,
+    .req_client_ip = req_client_ip,
+    .req_local_addr = req_local_addr,
+    .req_protocol = req_protocol,
+    .req_sni = req_sni,
+    .req_is_tls = req_is_tls,
+    .req_body = req_body,
+    .req_header_get = req_header_get,
+    .req_header_set = req_header_set,
+    .req_header_add = req_header_add,
+    .req_header_remove = req_header_remove,
+    .req_header_set_upstream = req_header_set_upstream,
+    .req_set_path = req_set_path,
+    .req_respond = req_respond,
+    .req_response_header = req_response_header,
+    .req_state = req_state,
+    .req_cleanup = req_cleanup,
+    .resp_status = resp_status,
+    .resp_set_status = resp_set_status,
+    .resp_header_get = resp_header_get,
+    .resp_header_set = resp_header_set,
+    .resp_header_add = resp_header_add,
+    .resp_header_remove = resp_header_remove,
+    .resp_body = resp_body,
+    .resp_body_set = resp_body_set,
+    .mono_ms = host_mono_ms,
+    .sha256 = host_sha256,
+    .hmac_sha256 = host_hmac_sha256,
+    .rand_bytes = host_rand_bytes,
+    .b64url_encode = host_b64url_encode,
+    .b64url_decode = host_b64url_decode,
+    .http_request = host_http_request,
+    .http_response_free = host_http_response_free,
+    .crypto_sign = host_crypto_sign,
+    .crypto_verify = host_crypto_verify,
+    .wt_open_stream = host_wt_open,
+    .wt_send_stream = host_wt_send,
+    .wt_send_datagram = host_wt_dgram
+};
+
+/* ---------------- module loading ---------------- */
+
+static int file_exists_regular(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
+static int resolve_module_path(const Config *cfg, const char *name,
+                               char *out, size_t cap) {
+    static const char *env = NULL;
+    char variants[2][128];
+    unsigned nv = 0, d, v;
+    char norm[128], dash[128];
+    size_t i;
+    if (strchr(name, '/')) {
+        if (!file_exists_regular(name)) return -1;
+        snprintf(out, cap, "%s", name);
+        return 0;
+    }
+    if (strlen(name) >= sizeof(norm)) return -1;
+    for (i = 0; name[i]; i++) {
+        norm[i] = name[i] == '-' ? '_' : name[i];
+        dash[i] = name[i] == '_' ? '-' : name[i];
+    }
+    norm[strlen(name)] = 0;
+    dash[strlen(name)] = 0;
+    snprintf(variants[nv++], sizeof(variants[0]), "%s", name);
+    if (strcmp(norm, name)) snprintf(variants[nv++], sizeof(variants[0]), "%s", norm);
+    if (nv < 2 && strcmp(dash, name)) snprintf(variants[nv++], sizeof(variants[0]), "%s", dash);
+    env = getenv("MF_MODULE_DIR");
+    {
+        char dirs[MF_MAX_MODULE_DIRS + 8][MF_PATH_LEN];
+        unsigned nd = 0;
+        for (d = 0; d < cfg->module_dir_count && nd < MF_MAX_MODULE_DIRS; d++)
+            snprintf(dirs[nd++], sizeof(dirs[0]), "%s", cfg->module_dirs[d]);
+        if (env && env[0]) {
+            const char *p = env;
+            while (*p && nd < MF_MAX_MODULE_DIRS + 8) {
+                const char *c = strchr(p, ':');
+                size_t l = c ? (size_t)(c - p) : strlen(p);
+                if (l && l < sizeof(dirs[0])) {
+                    memcpy(dirs[nd], p, l);
+                    dirs[nd][l] = 0;
+                    nd++;
+                }
+                if (!c) break;
+                p = c + 1;
+            }
+        }
+        if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "build/modules");
+        if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "modules");
+        if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "/usr/lib/minnow/modules");
+        for (d = 0; d < nd; d++) {
+            for (v = 0; v < nv; v++) {
+                char p[MF_PATH_LEN * 2];
+                snprintf(p, sizeof(p), "%s/libminnow_mod_%s.so", dirs[d], variants[v]);
+                if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
+                snprintf(p, sizeof(p), "%s/%s.so", dirs[d], variants[v]);
+                if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
+                snprintf(p, sizeof(p), "%s/lib%s.so", dirs[d], variants[v]);
+                if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
+                snprintf(p, sizeof(p), "%s/%s/%s.so", dirs[d], variants[v], variants[v]);
+                if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
+            }
+        }
+    }
+    return -1;
+}
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+static int sha256_file_hex(const char *path, char hex[65]) {
+    unsigned char buf[65536], dig[32];
+    Sha256 ctx;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    sha256_init(&ctx);
+    for (;;) {
+        size_t n = fread(buf, 1, sizeof(buf), f);
+        if (n) sha256_update(&ctx, buf, n);
+        if (n < sizeof(buf)) break;
+    }
+    if (ferror(f)) { fclose(f); return -1; }
+    fclose(f);
+    sha256_final(&ctx, dig);
+    sha256_hex(dig, 32, hex);
+    return 0;
+}
+
+/* Verify optional manifest (<path>.manifest) hash. Unsigned modules are
+ * rejected unless allow_unsigned_modules is enabled. */
+static int verify_module_manifest(const char *path, const char *name,
+                                  const char *sha_hex, int allow_unsigned,
+                                  char *err, size_t errlen) {
+    char mpath[1100];
+    FILE *f;
+    char line[512];
+    int have_sha = 0, have_name = 0, match_sha = 0;
+    snprintf(mpath, sizeof(mpath), "%s.manifest", path);
+    f = fopen(mpath, "r");
+    if (!f) {
+        if (!allow_unsigned) {
+            snprintf(err, errlen, "missing manifest %s for module '%s' "
+                     "(set allow_unsigned_modules 1 or install a signed build)",
+                     mpath, name);
+            return -1;
+        }
+        return 0;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (!strncmp(line, "sha256=", 7)) {
+            have_sha = 1;
+            match_sha = !strcasecmp(line + 7, sha_hex);
+        } else if (!strncmp(line, "name=", 5)) {
+            have_name = 1;
+            if (strcmp(line + 5, name) != 0) {
+                fclose(f);
+                snprintf(err, errlen, "manifest name mismatch for module '%s'", name);
+                return -1;
+            }
+        }
+    }
+    fclose(f);
+    if (have_name && have_sha && match_sha) return 0;
+    snprintf(err, errlen, "manifest %s is invalid (sha256 %s)", mpath,
+             have_sha ? (match_sha ? "ok" : "mismatch") : "missing");
+    return -1;
+}
+
+static int copy_module_binary(const char *src, const char *sha_hex,
+                              char *out, size_t cap) {
+    char dir[256], dst[512];
+    int sfd, dfd;
+    char buf[65536];
+    ssize_t n;
+    snprintf(dir, sizeof(dir), "/tmp/minnow-modules-%u", (unsigned)getuid());
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
+    snprintf(dst, sizeof(dst), "%s/%s.so", dir, sha_hex);
+    if (file_exists_regular(dst)) { snprintf(out, cap, "%s", dst); return 0; }
+    sfd = open(src, O_RDONLY | O_CLOEXEC);
+    if (sfd < 0) return -1;
+    dfd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (dfd < 0) {
+        close(sfd);
+        if (errno == EEXIST) { snprintf(out, cap, "%s", dst); return 0; }
+        return -1;
+    }
+    while ((n = read(sfd, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(dfd, buf + off, (size_t)(n - off));
+            if (w <= 0) { close(sfd); close(dfd); unlink(dst); return -1; }
+            off += w;
+        }
+    }
+    close(sfd);
+    close(dfd);
+    if (n < 0) { unlink(dst); return -1; }
+    snprintf(out, cap, "%s", dst);
+    return 0;
+}
+
+static int load_one_module(const Config *cfg, const char *name, Module *mod,
+                           char *err, size_t errlen) {
+    char path[1024] = "", sha[65] = "", runtime_path[512] = "";
+    void *dl;
+    mf_module_entry_fn entry = NULL;
+    const mf_module_desc *desc;
+    mf_error merr = {0};
+    mf_status st;
+
+    if (resolve_module_path(cfg, name, path, sizeof(path))) {
+        snprintf(err, errlen, "module '%s': library not found in module_dir", name);
+        return -1;
+    }
+    if (sha256_file_hex(path, sha)) {
+        snprintf(err, errlen, "module '%s': cannot read %s", name, path);
+        return -1;
+    }
+    if (verify_module_manifest(path, name, sha, cfg->allow_unsigned_modules,
+                               err, errlen))
+        return -1;
+    if (copy_module_binary(path, sha, runtime_path, sizeof(runtime_path)))
+        snprintf(runtime_path, sizeof(runtime_path), "%s", path);
+    dl = dlopen(runtime_path, RTLD_NOW | RTLD_LOCAL);
+    if (!dl) {
+        const char *de = dlerror();
+        snprintf(err, errlen, "module '%s': dlopen failed: %s", name,
+                 de ? de : "unknown");
+        return -1;
+    }
+    *(void **)(&entry) = dlsym(dl, "mf_module_entry_v1");
+    if (!entry) {
+        snprintf(err, errlen, "module '%s': missing mf_module_entry_v1", name);
+        dlclose(dl);
+        return -1;
+    }
+    desc = entry(MF_ABI_MAJOR, MF_ABI_MINOR);
+    if (!desc || desc->size < offsetof(mf_module_desc, init) ||
+        desc->abi_major != MF_ABI_MAJOR || desc->abi_minor > MF_ABI_MINOR ||
+        !desc->name || !desc->id || !desc->version || !desc->init) {
+        snprintf(err, errlen, "module '%s': ABI/version mismatch", name);
+        dlclose(dl);
+        return -1;
+    }
+    if (strcmp(desc->name, name) != 0) {
+        snprintf(err, errlen, "module '%s': descriptor name '%s' differs",
+                 name, desc->name);
+        dlclose(dl);
+        return -1;
+    }
+    memset(mod, 0, sizeof(*mod));
+    snprintf(mod->name, sizeof(mod->name), "%s", name);
+    snprintf(mod->id, sizeof(mod->id), "%s", desc->id);
+    snprintf(mod->version, sizeof(mod->version), "%s", desc->version);
+    snprintf(mod->path, sizeof(mod->path), "%s", path);
+    snprintf(mod->sha256, sizeof(mod->sha256), "%s", sha);
+    mod->dl = dl;
+    mod->desc = desc;
+    g_loading_mod = mod;
+    st = desc->init(&g_host_api, &mod->ctx, &merr);
+    g_loading_mod = NULL;
+    if (st != MF_STATUS_OK || !mod->ctx) {
+        snprintf(err, errlen, "module '%s': init failed: %s", name,
+                 merr.message[0] ? merr.message : "unknown error");
+        dlclose(dl);
+        mod->dl = NULL;
+        return -1;
+    }
+    mod->initialized = 1;
+    return 0;
+}
+
+static void destroy_modset(MfModSet *set) {
+    unsigned i;
+    size_t j;
+    if (!set) return;
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!m->initialized) continue;
+        for (j = 0; j < m->nfilters; j++) {
+            ModFilter *f = &m->filters[j];
+            if (f->ops.free_site_cfg) {
+                unsigned s;
+                for (s = 0; s < MF_MAX_SITES; s++) {
+                    if (f->site_cfg[s]) {
+                        f->ops.free_site_cfg(m->ctx, f->site_cfg[s]);
+                        f->site_cfg[s] = NULL;
+                    }
+                }
+            }
+        }
+        if (m->desc && m->desc->shutdown) m->desc->shutdown(m->ctx);
+        m->initialized = 0;
+        if (m->dl) dlclose(m->dl);
+        m->dl = NULL;
+    }
+    free(set);
+}
+
+static int collect_blocks(const Config *cfg, const char *name, int scope,
+                          Buffer *out, int *found) {
+    unsigned i;
+    if (found) *found = 0;
+    for (i = 0; i < cfg->mod_block_count; i++) {
+        const MfModuleBlock *b = &cfg->mod_blocks[i];
+        if (b->scope != scope || strcmp(b->name, name) != 0) continue;
+        if (found) *found = 1;
+        if (out) {
+            if (buffer_append(out, b->text, b->len) ||
+                buffer_puts(out, "\n"))
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int site_cfg_flags(const MfModSet *set, unsigned site) {
+    unsigned i;
+    unsigned caps = 0;
+    size_t j;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        for (j = 0; j < m->nfilters; j++) {
+            const ModFilter *f = &m->filters[j];
+            if (site >= MF_MAX_SITES || !f->active[site]) continue;
+            if (f->ops.phases & MF_FILTER_PHASE_REQUEST) caps |= MF_MODCAP_REQUEST;
+            if (f->ops.phases & MF_FILTER_PHASE_RESPONSE) caps |= MF_MODCAP_RESPONSE;
+            if (f->ops.phases & MF_FILTER_PHASE_LOG) caps |= MF_MODCAP_LOG;
+        }
+    }
+    return (int)caps;
+}
+
+static int build_modset(const Config *cfg, MfModSet **out, char *err,
+                        size_t errlen) {
+    MfModSet *set;
+    unsigned i, b;
+    if (!out) return -1;
+    *out = NULL;
+    if (cfg->mod_block_count == 0) {
+        set = calloc(1, sizeof(*set));
+        if (!set) { snprintf(err, errlen, "out of memory"); return -1; }
+        *out = set;
+        return 0;
+    }
+    set = calloc(1, sizeof(*set));
+    if (!set) { snprintf(err, errlen, "out of memory"); return -1; }
+    g_building = set;
+    /* load unique modules in first-block order */
+    for (b = 0; b < cfg->mod_block_count; b++) {
+        const char *name = cfg->mod_blocks[b].name;
+        unsigned mi;
+        int found = 0;
+        for (mi = 0; mi < set->nmods; mi++)
+            if (!strcmp(set->mods[mi].name, name)) { found = 1; break; }
+        if (found) continue;
+        if (set->nmods >= MF_MOD_MAX_MODULES) {
+            snprintf(err, errlen, "too many modules loaded (max %d)",
+                     MF_MOD_MAX_MODULES);
+            goto fail;
+        }
+        if (load_one_module(cfg, name, &set->mods[set->nmods], err, errlen))
+            goto fail;
+        set->nmods++;
+    }
+    /* configure blocks, then compile filters per site */
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        mf_error merr = {0};
+        for (b = 0; b < cfg->mod_block_count; b++) {
+            const MfModuleBlock *blk = &cfg->mod_blocks[b];
+            if (strcmp(blk->name, m->name) != 0) continue;
+            m->has_block = 1;
+            if (m->desc && m->desc->configure) {
+                memset(&merr, 0, sizeof(merr));
+                if (m->desc->configure(m->ctx,
+                                       blk->scope < 0 ? UINT32_MAX : (uint32_t)blk->scope,
+                                       blk->text, blk->len, &merr) != MF_STATUS_OK) {
+                    snprintf(err, errlen, "module '%s' config line %d: %s",
+                             m->name, blk->line,
+                             merr.message[0] ? merr.message : "configuration error");
+                    goto fail;
+                }
+            }
+        }
+        {
+            size_t fi;
+            for (fi = 0; fi < m->nfilters; fi++) {
+                ModFilter *f = &m->filters[fi];
+                unsigned site;
+                if (!f->ops.compile) {
+                    for (site = 0; site < cfg->site_count && site < MF_MAX_SITES; site++) {
+                        Buffer g = {0}, s = {0};
+                        int fg = 0, fs = 0;
+                        collect_blocks(cfg, m->name, -1, &g, &fg);
+                        collect_blocks(cfg, m->name, (int)site, &s, &fs);
+                        f->active[site] = (unsigned char)(fg || fs);
+                        buffer_free(&g); buffer_free(&s);
+                    }
+                    continue;
+                }
+                for (site = 0; site < cfg->site_count && site < MF_MAX_SITES; site++) {
+                    Buffer g = {0}, s = {0};
+                    int fg = 0, fs = 0;
+                    mf_site_info si;
+                    memset(&si, 0, sizeof(si));
+                    si.index = site;
+                    si.root = cfg->sites[site].root;
+                    si.listen_count = cfg->sites[site].listen_count +
+                                      cfg->sites[site].tls_listen_count;
+                    if (cfg->sites[site].name_count &&
+                        cfg->sites[site].names[0].name[0])
+                        si.name = cfg->sites[site].names[0].name;
+                    else si.name = "default";
+                    if (collect_blocks(cfg, m->name, -1, &g, &fg) ||
+                        collect_blocks(cfg, m->name, (int)site, &s, &fs)) {
+                        buffer_free(&g); buffer_free(&s);
+                        snprintf(err, errlen, "out of memory");
+                        goto fail;
+                    }
+                    if (!fg && !fs) {
+                        f->active[site] = 0;
+                        buffer_free(&g); buffer_free(&s);
+                        continue;
+                    }
+                    memset(&merr, 0, sizeof(merr));
+                    if (f->ops.compile(m->ctx, &si,
+                                       fg ? g.data : NULL, fg ? g.len : 0,
+                                       fs ? s.data : NULL, fs ? s.len : 0,
+                                       &f->site_cfg[site], &merr) != MF_STATUS_OK) {
+                        snprintf(err, errlen, "module '%s' filter '%s' site %u: %s",
+                                 m->name, f->ops.name ? f->ops.name : "?", site,
+                                 merr.message[0] ? merr.message : "compile error");
+                        buffer_free(&g); buffer_free(&s);
+                        goto fail;
+                    }
+                    f->active[site] = (unsigned char)(f->site_cfg[site] != NULL);
+                    buffer_free(&g); buffer_free(&s);
+                }
+            }
+        }
+    }
+    for (i = 0; i < cfg->site_count && i < MF_MAX_SITES; i++)
+        set->site_caps[i] = (unsigned char)site_cfg_flags(set, i);
+    g_building = NULL;
+    *out = set;
+    return 0;
+fail:
+    g_building = NULL;
+    destroy_modset(set);
+    return -1;
+}
+
+/* ---------------- request/response hooks ---------------- */
+
+unsigned mf_modules_site_caps(unsigned site_index) {
+    if (!g_active || site_index >= MF_MAX_SITES) return 0;
+    return g_active->site_caps[site_index];
+}
+
+int mf_modules_any(void) { return g_active && g_active->nmods > 0; }
+
+static int collect_active_filters(MfModRequest *req) {
+    MfModSet *set = req->set;
+    unsigned i;
+    size_t j, cap = 0;
+    for (i = 0; i < set->nmods; i++)
+        cap += set->mods[i].nfilters;
+    if (!cap) return 0;
+    req->filters = calloc(cap, sizeof(*req->filters));
+    if (!req->filters) return -1;
+    /* stable sort by priority: simple insertion into array */
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        for (j = 0; j < m->nfilters; j++) {
+            ModFilter *f = &m->filters[j];
+            size_t k;
+            if (req->site_index >= MF_MAX_SITES || !f->active[req->site_index])
+                continue;
+            k = req->nfilters;
+            while (k > 0 && req->filters[k - 1]->ops.priority > f->ops.priority) {
+                req->filters[k] = req->filters[k - 1];
+                k--;
+            }
+            req->filters[k] = f;
+            req->nfilters++;
+        }
+    }
+    return 0;
+}
+
+static void free_request(MfModRequest *req) {
+    size_t i;
+    if (!req) return;
+    for (i = req->ncleanups; i > 0; i--)
+        if (req->cleanups[i - 1].fn) req->cleanups[i - 1].fn(req->cleanups[i - 1].arg);
+    for (i = 0; i < req->nstates; i++) free(req->states[i].ptr);
+    free(req->states);
+    free(req->cleanups);
+    free(req->filters);
+    free(req->method); free(req->target); free(req->path); free(req->query);
+    free(req->host); free(req->client_ip); free(req->local_addr);
+    free(req->protocol); free(req->sni); free(req->server_name);
+    free(req->req_line);
+    hl_free(&req->headers);
+    free(req->modified_headers);
+    free(req->resp_ctype);
+    free(req->resp_headers);
+    free(req->resp_body);
+    if (req->set) {
+        MfModSet *set = req->set;
+        if (set->refs > 0) set->refs--;
+        if (set->retired && set->refs == 0) {
+            MfModSet **pp = &g_retired;
+            while (*pp && *pp != set) pp = &(*pp)->next;
+            if (*pp == set) *pp = set->next;
+            destroy_modset(set);
+        }
+    }
+    free(req);
+}
+
+static int build_modified_headers(MfModRequest *req) {
+    Buffer b = {0};
+    size_t i;
+    if (!req->req_line) return -1;
+    if (req->path_modified && req->req_line) {
+        const char *sp = strchr(req->req_line, ' ');
+        size_t ml = sp ? (size_t)(sp - req->req_line) : 0;
+        if (!ml || ml > 31) goto fail;
+        if (buffer_append(&b, req->req_line, ml) ||
+            buffer_puts(&b, " ") || buffer_puts(&b, req->target) ||
+            buffer_puts(&b, " HTTP/1.1\r\n"))
+            goto fail;
+    } else if (buffer_puts(&b, req->req_line) || buffer_puts(&b, "\r\n"))
+        goto fail;
+    for (i = 0; i < req->headers.n; i++) {
+        if (buffer_puts(&b, req->headers.v[i].name) ||
+            buffer_puts(&b, ": ") ||
+            buffer_puts(&b, req->headers.v[i].value) ||
+            buffer_puts(&b, "\r\n"))
+            goto fail;
+    }
+    if (buffer_puts(&b, "\r\n")) goto fail;
+    req->modified_headers = b.data;
+    req->modified_headers_len = b.len;
+    return 0;
+fail:
+    buffer_free(&b);
+    return -1;
+}
+
+static int serialize_response(mf_response *r, Buffer *out) {
+    size_t i;
+    int no_body = (r->status >= 100 && r->status < 200) ||
+                  r->status == 204 || r->status == 304;
+    buffer_clear(out);
+    if (buffer_printf(out, "HTTP/1.1 %d %s\r\n", r->status,
+                      r->reason[0] ? r->reason : status_reason(r->status)))
+        return -1;
+    for (i = 0; i < r->headers.n; i++) {
+        const char *n = r->headers.v[i].name;
+        if (!strcasecmp(n, "content-length") ||
+            !strcasecmp(n, "transfer-encoding"))
+            continue;
+        if (buffer_printf(out, "%s: %s\r\n", n, r->headers.v[i].value))
+            return -1;
+    }
+    if (!no_body &&
+        buffer_printf(out, "Content-Length: %zu\r\n", r->body.len))
+        return -1;
+    if (buffer_puts(out, "\r\n")) return -1;
+    if (!no_body && r->body.len &&
+        buffer_append(out, r->body.data, r->body.len))
+        return -1;
+    return 0;
+}
+
+static void deliver_module_response(MfModRequest *req) {
+    Buffer hb = {0};
+    int status = req->resp_status ? req->resp_status : 403;
+    if (req->resp_headers && req->resp_headers_len)
+        buffer_append(&hb, req->resp_headers, req->resp_headers_len);
+    if (req->resp_ctype && req->resp_ctype[0])
+        buffer_printf(&hb, "Content-Type: %s\r\n", req->resp_ctype);
+    if (req->respond_cb)
+        req->respond_cb(req->conn, status, hb.data ? hb.data : "", hb.len,
+                        (const char *)req->resp_body, req->resp_body_len);
+    buffer_free(&hb);
+    req->denied = 1;
+}
+
+int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out) {
+    MfModRequest *req;
+    MfModSet *set = g_active;
+    size_t i;
+    if (out) *out = NULL;
+    if (!ctx || !set || set->nmods == 0) return 0;
+    if (ctx->site_index >= MF_MAX_SITES) return 0;
+    if (!(set->site_caps[ctx->site_index] & (MF_MODCAP_REQUEST |
+                                             MF_MODCAP_RESPONSE |
+                                             MF_MODCAP_LOG)))
+        return 0;
+    req = calloc(1, sizeof(*req));
+    if (!req) return -1;
+    req->set = set;
+    set->refs++;
+    req->site_index = ctx->site_index;
+    req->method = dup_str(ctx->method ? ctx->method : "");
+    req->target = dup_str(ctx->target ? ctx->target : "");
+    req->path = dup_str(ctx->path ? ctx->path : "");
+    req->query = dup_str(ctx->query ? ctx->query : "");
+    req->host = dup_str(ctx->host ? ctx->host : "");
+    req->client_ip = dup_str(ctx->client_ip ? ctx->client_ip : "");
+    req->local_addr = dup_str(ctx->local_addr ? ctx->local_addr : "");
+    req->protocol = dup_str(ctx->protocol ? ctx->protocol : "HTTP/1.1");
+    req->sni = dup_str(ctx->sni ? ctx->sni : "");
+    req->server_name = dup_str(ctx->server_name ? ctx->server_name : "");
+    req->is_tls = ctx->is_tls;
+    req->keep_alive = ctx->keep_alive;
+    req->is_head = ctx->is_head;
+    req->body = ctx->body;
+    req->body_len = ctx->body_len;
+    req->conn = ctx->conn;
+    req->respond_cb = ctx->respond;
+    if (!req->method || !req->target || !req->path || !req->query ||
+        !req->host || !req->client_ip || !req->local_addr || !req->protocol ||
+        !req->sni || !req->server_name) {
+        free_request(req);
+        return -1;
+    }
+    if (parse_request_block(ctx->raw_headers ? ctx->raw_headers : "",
+                            ctx->raw_headers_len,
+                            &req->req_line, &req->headers)) {
+        free_request(req);
+        return -1;
+    }
+    if (collect_active_filters(req)) {
+        free_request(req);
+        return -1;
+    }
+    for (i = 0; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        mf_flow fl;
+        if (!(f->ops.phases & MF_FILTER_PHASE_REQUEST) || !f->ops.on_request)
+            continue;
+        g_current_mod = f->mod;
+        fl = f->ops.on_request(f->mod->ctx,
+                               f->site_cfg[req->site_index], req);
+        g_current_mod = NULL;
+        if (fl == MF_FLOW_ERROR) {
+            free_request(req);
+            return -1;
+        }
+        if (fl == MF_FLOW_DENY) {
+            if (!req->responded) {
+                req_respond(req, 403, "text/plain; charset=utf-8",
+                            "Forbidden\n", 10);
+            }
+            deliver_module_response(req);
+            break;
+        }
+    }
+    if (!req->denied && req->headers_modified) {
+        if (build_modified_headers(req)) {
+            free_request(req);
+            return -1;
+        }
+    }
+    if (out) *out = req;
+    else if (req->denied) free_request(req);
+    return req->denied ? 1 : 0;
+}
+
+const char *mf_modules_request_headers(MfModRequest *req, size_t *len) {
+    if (len) *len = req ? req->modified_headers_len : 0;
+    return req ? req->modified_headers : NULL;
+}
+
+const char *mf_modules_request_path(MfModRequest *req) {
+    return req ? req->path : NULL;
+}
+
+const char *mf_modules_request_target(MfModRequest *req) {
+    return req ? req->target : NULL;
+}
+
+int mf_modules_response_hook(MfModRequest *req, Buffer *raw) {
+    mf_response resp;
+    size_t head_end = 0, i;
+    int modified = 0;
+    if (!req || !raw || !raw->data) return 0;
+    if (parse_response_block(raw->data, raw->len, &resp, &head_end)) {
+        hl_free(&resp.headers);
+        buffer_free(&resp.body);
+        return 0; /* non-HTTP or malformed: leave untouched */
+    }
+    for (i = 0; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        mf_flow fl;
+        if (!(f->ops.phases & MF_FILTER_PHASE_RESPONSE) || !f->ops.on_response)
+            continue;
+        g_current_mod = f->mod;
+        fl = f->ops.on_response(f->mod->ctx,
+                                f->site_cfg[req->site_index], req, &resp);
+        g_current_mod = NULL;
+        if (fl == MF_FLOW_ERROR) {
+            hl_free(&resp.headers);
+            buffer_free(&resp.body);
+            return -1;
+        }
+        if (resp.modified) modified = 1;
+    }
+    if (modified) {
+        Buffer out = {0};
+        int rc = serialize_response(&resp, &out);
+        if (rc == 0) {
+            buffer_clear(raw);
+            if (out.len && buffer_append(raw, out.data, out.len)) rc = -1;
+        }
+        buffer_free(&out);
+        hl_free(&resp.headers);
+        buffer_free(&resp.body);
+        return rc == 0 ? 1 : -1;
+    }
+    hl_free(&resp.headers);
+    buffer_free(&resp.body);
+    return 0;
+}
+
+void mf_modules_log_hook(MfModRequest *req, int status, size_t bytes,
+                         uint64_t latency_us) {
+    size_t i;
+    if (!req) return;
+    for (i = 0; i < req->nfilters; i++) {
+        ModFilter *f = req->filters[i];
+        if (!(f->ops.phases & MF_FILTER_PHASE_LOG) || !f->ops.on_log)
+            continue;
+        g_current_mod = f->mod;
+        f->ops.on_log(f->mod->ctx, f->site_cfg[req->site_index], req,
+                      status, bytes, latency_us);
+        g_current_mod = NULL;
+    }
+}
+
+void mf_modules_request_end(MfModRequest *req) {
+    if (!req) return;
+    free_request(req);
+}
+
+/* ---------------- codecs ---------------- */
+
+int mf_modules_codec_available(const char *name) {
+    MfModSet *set = g_active;
+    unsigned i, j;
+    if (!set || !name) return 0;
+    for (i = 0; i < set->nmods; i++)
+        for (j = 0; j < set->mods[i].ncodecs; j++)
+            if (!strcmp(set->mods[i].codecs[j].name, name)) return 1;
+    return 0;
+}
+
+int mf_modules_codec_encode(const char *name, const unsigned char *in,
+                            size_t len, int level, unsigned char **out,
+                            size_t *out_len) {
+    MfModSet *set = g_active;
+    unsigned i, j;
+    if (!set || !name || !out || !out_len) return -1;
+    for (i = 0; i < set->nmods; i++)
+        for (j = 0; j < set->mods[i].ncodecs; j++)
+            if (!strcmp(set->mods[i].codecs[j].name, name))
+                return set->mods[i].codecs[j].encode(in, len, level, out,
+                                                     out_len);
+    return -1;
+}
+
+/* ---------------- lifecycle ---------------- */
+
+int mf_modules_validate_only(const Config *cfg, char *err, size_t errlen) {
+    MfModSet *set = NULL;
+    if (build_modset(cfg, &set, err, errlen)) return -1;
+    destroy_modset(set);
+    return 0;
+}
+
+int mf_modules_validate_fork(const Config *cfg, char *err, size_t errlen) {
+    int pfd[2];
+    pid_t pid;
+    int status = 0;
+    char cbuf[512];
+    ssize_t n;
+    if (!cfg || cfg->mod_block_count == 0) return 0;
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        snprintf(err, errlen, "module validation pipe failed");
+        return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(pfd[0]); close(pfd[1]);
+        snprintf(err, errlen, "module validation fork failed");
+        return -1;
+    }
+    if (pid == 0) {
+        char ce[512] = "";
+        int rc;
+        close(pfd[0]);
+        rc = mf_modules_validate_only(cfg, ce, sizeof(ce));
+        if (rc != 0) {
+            char msg[512];
+            int ln = snprintf(msg, sizeof(msg), "%s", ce);
+            (void)!write(pfd[1], &ln, sizeof(ln));
+            if (ln > 0) (void)!write(pfd[1], msg, (size_t)ln);
+        }
+        close(pfd[1]);
+        _exit(rc == 0 ? 0 : 1);
+    }
+    close(pfd[1]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    n = read(pfd[0], &cbuf[0], 0); /* no-op to keep read declared */
+    (void)n;
+    /* read length + message if child wrote one */
+    {
+        int ln = 0;
+        ssize_t r = read(pfd[0], &ln, sizeof(ln));
+        if (r == (ssize_t)sizeof(ln) && ln > 0) {
+            size_t want = (size_t)ln;
+            if (want >= sizeof(cbuf)) want = sizeof(cbuf) - 1;
+            r = read(pfd[0], cbuf, want);
+            if (r > 0) { cbuf[r] = 0; snprintf(err, errlen, "%s", cbuf); }
+        }
+    }
+    close(pfd[0]);
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    if (!err[0]) snprintf(err, errlen, "module validation failed");
+    return -1;
+}
+
+int mf_modules_startup(const Config *cfg, char *err, size_t errlen) {
+    MfModSet *set = NULL;
+    if (build_modset(cfg, &set, err, errlen)) return -1;
+    if (g_active) {
+        g_active->retired = 1;
+        if (g_active->refs == 0) destroy_modset(g_active);
+        else { g_active->next = g_retired; g_retired = g_active; }
+    }
+    g_active = set;
+    return 0;
+}
+
+int mf_modules_prepare_reload(const Config *cfg, MfModSet **out,
+                              char *err, size_t errlen) {
+    return build_modset(cfg, out, err, errlen);
+}
+
+void mf_modules_commit_reload(MfModSet *newset) {
+    MfModSet *old = g_active;
+    g_active = newset;
+    if (old) {
+        old->retired = 1;
+        if (old->refs == 0) destroy_modset(old);
+        else { old->next = g_retired; g_retired = old; }
+    }
+}
+
+void mf_modules_discard_reload(MfModSet *set) {
+    if (set && set != g_active) destroy_modset(set);
+}
+
+void mf_modules_shutdown(void) {
+    if (g_active) {
+        g_active->retired = 1;
+        if (g_active->refs == 0) destroy_modset(g_active);
+        else { g_active->next = g_retired; g_retired = g_active; }
+        g_active = NULL;
+    }
+    while (g_retired) {
+        MfModSet *n = g_retired->next;
+        destroy_modset(g_retired);
+        g_retired = n;
+    }
+}
+
+int mf_modules_admin_list(Buffer *out) {
+    MfModSet *set = g_active;
+    unsigned i;
+    size_t j;
+    if (!out) return -1;
+    if (!set || !set->nmods) {
+        buffer_puts(out, "no modules loaded");
+        return 0;
+    }
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        buffer_printf(out, "%s %s id=%s sha256=%.16s filters=%u codecs=%u crypto=%u\n",
+                      m->name, m->version, m->id, m->sha256, m->nfilters,
+                      m->ncodecs, m->ncryptos);
+        for (j = 0; j < m->nfilters; j++) {
+            ModFilter *f = &m->filters[j];
+            unsigned s, sites = 0;
+            for (s = 0; s < MF_MAX_SITES; s++) if (f->active[s]) sites++;
+            buffer_printf(out, "  filter %s phases=%u priority=%d sites=%u\n",
+                          f->ops.name ? f->ops.name : "?", f->ops.phases,
+                          f->ops.priority, sites);
+        }
+        for (j = 0; j < m->ncodecs; j++)
+            buffer_printf(out, "  codec %s\n", m->codecs[j].name);
+        for (j = 0; j < m->ncryptos; j++)
+            buffer_printf(out, "  crypto %s\n", m->cryptos[j].name);
+    }
+    return 0;
+}
+
+
+/* ---------------- WebTransport handler bridge ---------------- */
+
+void mf_modules_set_wt_adapter(const MfWtAdapter *a) {
+    if (a) { g_wt_adapter = *a; g_wt_adapter_set = 1; }
+}
+
+int mf_modules_wt_active(void) {
+    MfModSet *set = g_active;
+    unsigned i;
+    if (!set) return 0;
+    for (i = 0; i < set->nmods; i++)
+        if (set->mods[i].has_wt) return 1;
+    return 0;
+}
+
+void mf_modules_wt_on_stream(uint64_t session_id, uint64_t stream_id,
+                             int is_uni, const unsigned char *data, size_t len,
+                             int fin) {
+    MfModSet *set = g_active;
+    unsigned i;
+    if (!set) return;
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!m->has_wt || !m->wt.on_stream) continue;
+        g_current_mod = m;
+        m->wt.on_stream(m->ctx, session_id, stream_id, is_uni, data, len, fin);
+        g_current_mod = NULL;
+    }
+}
+
+void mf_modules_wt_on_datagram(uint64_t session_id, const unsigned char *data,
+                               size_t len) {
+    MfModSet *set = g_active;
+    unsigned i;
+    if (!set) return;
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!m->has_wt || !m->wt.on_datagram) continue;
+        g_current_mod = m;
+        m->wt.on_datagram(m->ctx, session_id, data, len);
+        g_current_mod = NULL;
+    }
+}
