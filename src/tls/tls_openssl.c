@@ -173,6 +173,8 @@ struct MfTlsConn {
     int default_site;   /* fallback site when SNI is absent/unmatched */
     int is_quic;        /* QUIC TLS handshake: ALPN restricted to h3 */
     char alpn[256];     /* negotiated ALPN protocol (NUL-terminated) */
+    int mod_tls_site;   /* TLS_HELLO-selected site, -1 = default */
+    char mod_tls_alpn[64]; /* TLS_HELLO-selected ALPN, "" = default */
 };
 
 /* ---------- error reporting ---------- */
@@ -261,6 +263,113 @@ static int select_site(MfTlsContext *ctx, const char *host, uint64_t mask,
  * context-owned X509/EVP_PKEY stay valid for the connection lifetime. */
 static int tls_apply_ssl_verify(SSL *s, const SiteTlsMaterial *mat);
 
+/* Parse the SNI extension body from a ClientHello extension. */
+static int ch_parse_sni(const unsigned char *ext, size_t len,
+                        char *host, size_t host_cap) {
+    size_t pos = 2, list_len;
+    if (!ext || len < 5) return 0;
+    list_len = ((size_t)ext[0] << 8) | ext[1];
+    if (list_len + 2 > len) list_len = len - 2;
+    while (pos + 3 <= 2 + list_len) {
+        unsigned type = ext[pos];
+        size_t n = ((size_t)ext[pos + 1] << 8) | ext[pos + 2];
+        pos += 3;
+        if (pos + n > len) break;
+        if (type == 0 && n > 0 && n < host_cap) {
+            ascii_lower(host, ext + pos, n);
+            return 1;
+        }
+        pos += n;
+    }
+    return 0;
+}
+
+/* Parse ALPN extension body into a comma-separated protocol list. */
+static int ch_parse_alpn(const unsigned char *ext, size_t len,
+                         char *out, size_t cap) {
+    size_t pos = 2, used = 0, list_len;
+    if (!ext || len < 2 || !cap) return 0;
+    out[0] = 0;
+    list_len = ((size_t)ext[0] << 8) | ext[1];
+    if (list_len + 2 > len) list_len = len - 2;
+    while (pos < 2 + list_len) {
+        size_t n = ext[pos++];
+        if (!n || pos + n > 2 + list_len) break;
+        if (used + (used ? 1u : 0u) + n + 1 > cap) break;
+        if (used) out[used++] = ',';
+        memcpy(out + used, ext + pos, n);
+        used += n;
+        out[used] = 0;
+        pos += n;
+    }
+    return used != 0;
+}
+
+static int alpn_list_has(const char *list, const char *proto) {
+    size_t pl = strlen(proto), pos = 0, ll = strlen(list);
+    while (pos <= ll) {
+        size_t end = pos;
+        while (end < ll && list[end] != ',') end++;
+        if (end - pos == pl && !memcmp(list + pos, proto, pl)) return 1;
+        if (end >= ll) break;
+        pos = end + 1;
+    }
+    return 0;
+}
+
+/* ClientHello callback: run TLS_HELLO module filters with parsed SNI and
+ * offered ALPN list before certificate / ALPN selection. */
+static int client_hello_cb(SSL *s, int *al, void *arg) {
+    MfTlsConn *conn = (MfTlsConn *)SSL_get_app_data(s);
+    MfTlsContext *ctx = conn ? conn->ctx : NULL;
+    const unsigned char *ext = NULL;
+    size_t elen = 0;
+    char host[256] = "";
+    char alpn[256] = "";
+    char chosen[64] = "";
+    int idx, new_idx = -1;
+    (void)arg;
+    if (!ctx || !conn) return SSL_CLIENT_HELLO_SUCCESS;
+    conn->mod_tls_site = -1;
+    conn->mod_tls_alpn[0] = 0;
+#ifdef TLSEXT_TYPE_application_layer_protocol_negotiation
+    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_server_name, &ext, &elen))
+        (void)ch_parse_sni(ext, elen, host, sizeof(host));
+    if (SSL_client_hello_get0_ext(s,
+            TLSEXT_TYPE_application_layer_protocol_negotiation, &ext, &elen))
+        (void)ch_parse_alpn(ext, elen, alpn, sizeof(alpn));
+#endif
+    idx = host[0] ? select_site(ctx, host, conn->site_mask, conn->default_site)
+                  : select_site(ctx, NULL, conn->site_mask, conn->default_site);
+    if (idx < 0) {
+        if (al) *al = SSL_AD_HANDSHAKE_FAILURE;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    if (mf_modules_tls_hello(host, alpn, idx, conn->site_mask, &new_idx,
+                             chosen, sizeof(chosen))) {
+        if (al) *al = SSL_AD_HANDSHAKE_FAILURE;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    if (new_idx < 0 || new_idx >= MF_MAX_SITES ||
+        !(conn->site_mask & ((uint64_t)1 << new_idx))) {
+        if (al) *al = SSL_AD_HANDSHAKE_FAILURE;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    if (new_idx != idx && !ctx->site_mat[new_idx].loaded) {
+        if (al) *al = SSL_AD_HANDSHAKE_FAILURE;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    conn->mod_tls_site = new_idx;
+    if (chosen[0]) {
+        if (!alpn_list_has(alpn, chosen)) {
+            if (al) *al = SSL_AD_NO_APPLICATION_PROTOCOL;
+            return SSL_CLIENT_HELLO_ERROR;
+        }
+        snprintf(conn->mod_tls_alpn, sizeof(conn->mod_tls_alpn), "%s", chosen);
+    }
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
 static int sni_callback(SSL *s, int *al, void *arg) {
     MfTlsConn *conn = (MfTlsConn *)SSL_get_app_data(s);
     MfTlsContext *ctx = conn ? conn->ctx : NULL;
@@ -282,6 +391,7 @@ static int sni_callback(SSL *s, int *al, void *arg) {
     } else {
         idx = select_site(ctx, NULL, conn->site_mask, conn->default_site);
     }
+    if (conn->mod_tls_site >= 0) idx = conn->mod_tls_site;
     if (idx < 0) {
         *al = SSL_AD_HANDSHAKE_FAILURE;
         return SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -618,6 +728,7 @@ const MfTlsCapability *mf_tls_context_create(MfTlsContext **ctx_out,
         goto fail;
     /* Session-ID resumption in the worker that accepts the connection. */
     SSL_CTX_set_session_cache_mode(ctx->ssl_ctx, SSL_SESS_CACHE_SERVER);
+    SSL_CTX_set_client_hello_cb(ctx->ssl_ctx, client_hello_cb, ctx);
     SSL_CTX_set_tlsext_servername_callback(ctx->ssl_ctx, sni_callback);
     /* OCSP stapling: the status callback hands the loaded DER response to
      * connections that request status_request. */
@@ -1731,12 +1842,12 @@ static int alpn_select_cb(SSL *s, const unsigned char **out,
                          unsigned char *outlen, const unsigned char *in,
                          unsigned int inlen, void *arg) {
     MfTlsContext *ctx = (MfTlsContext *)arg;
+    const MfTlsConn *conn = (const MfTlsConn *)SSL_get_app_data(s);
     const unsigned char *wire = ctx->alpn_wire;
     size_t wlen = ctx->alpn_wire_len;
     size_t i = 0;
     /* QUIC connections require ALPN "h3" (RFC 9001 §8.1 / HTTP/3). */
     {
-        const MfTlsConn *conn = (const MfTlsConn *)SSL_get_app_data(s);
         if (conn && conn->site >= 0 && conn->site < MF_MAX_SITES &&
             ctx->site_mat[conn->site].alpn_wire) {
             wire = ctx->site_mat[conn->site].alpn_wire;
@@ -1756,6 +1867,20 @@ static int alpn_select_cb(SSL *s, const unsigned char **out,
             }
             return SSL_TLSEXT_ERR_ALERT_FATAL;
         }
+    }
+    if (conn && conn->mod_tls_alpn[0]) {
+        size_t j = 0, plen = strlen(conn->mod_tls_alpn);
+        while (j < inlen) {
+            unsigned clen = in[j];
+            if (j + 1 + clen > inlen) break;
+            if (clen == plen && !memcmp(in + j + 1, conn->mod_tls_alpn, plen)) {
+                *out = in + j + 1;
+                *outlen = (unsigned char)plen;
+                return SSL_TLSEXT_ERR_OK;
+            }
+            j += clen + 1;
+        }
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
     }
     if (!ctx || !wire || !wlen) return SSL_TLSEXT_ERR_NOACK;
     while (i < wlen) {
@@ -2423,6 +2548,7 @@ MfTlsConn *mf_tls_conn_create(MfTlsContext *ctx, int fd, uint64_t site_mask,
         return NULL;
     }
     c->site = initial_site;
+    c->mod_tls_site = -1;
     c->ssl = SSL_new(ctx->ssl_ctx);
     if (!c->ssl) {
         free(c);
