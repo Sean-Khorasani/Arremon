@@ -373,6 +373,32 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
     return modified ? MF_FLOW_MODIFIED : MF_FLOW_CONTINUE;
 }
 
+/* REQUEST_BODY phase: chunk-by-chunk request-body inspection for HTTP/2 and
+ * HTTP/3 DATA frames (no buffering requirement). */
+static mf_flow on_request_body(mf_module *m, mf_site_cfg *cfgp,
+                               mf_request *req, mf_stream_chunk *chunk) {
+    WafCtx *ctx = (WafCtx *)m;
+    struct mf_site_cfg *c = (struct mf_site_cfg *)cfgp;
+    const char *path;
+    int i;
+    if (!c || !chunk || !chunk->data || !chunk->len) return MF_FLOW_CONTINUE;
+    path = ctx->host->req_path(req);
+    for (i = 0; i < c->nallow; i++) {
+        size_t al = strlen(c->allow_path[i]);
+        if (al && !strncmp(path, c->allow_path[i], al)) return MF_FLOW_CONTINUE;
+    }
+    for (i = 0; i < c->nreq; i++) {
+        if (contains_ci(chunk->data, chunk->len, c->req_pat[i].pat)) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "waf %s request-body rule[%d]=%s",
+                     c->mode_block ? "BLOCK" : "ALERT", i, c->req_pat[i].pat);
+            ctx->host->log(MF_LOGLEVEL_WARN, msg);
+            if (c->mode_block) return MF_FLOW_DENY;
+        }
+    }
+    return MF_FLOW_CONTINUE;
+}
+
 /* STREAM phase: inspect/rewrite SSE/streamed HTTP body chunks and WebSocket
  * text frames in place (same-length replacements; block aborts the stream). */
 static mf_flow on_stream(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
@@ -426,7 +452,8 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ops.version = 1;
     ops.name = "waf";
     ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE |
-                 MF_FILTER_PHASE_LOG | MF_FILTER_PHASE_STREAM;
+                 MF_FILTER_PHASE_LOG | MF_FILTER_PHASE_STREAM |
+                 MF_FILTER_PHASE_REQUEST_BODY;
     ops.priority = 20;
     ops.flags = MF_FILTER_FLAG_BODY | MF_FILTER_FLAG_RESP_MODIFY;
     ops.compile = compile_cfg;
@@ -435,6 +462,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     ops.on_response = on_response;
     ops.on_log = on_log;
     ops.on_stream = on_stream;
+    ops.on_request_body = on_request_body;
     if (host->register_filter((mf_module *)ctx, &ops, err) != MF_STATUS_OK) {
         free(ctx);
         return MF_STATUS_ERR;
