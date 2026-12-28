@@ -76,6 +76,7 @@ Each probe is self-contained and prints `PASS`/`FAIL`-style lines:
 | `test/endpoint_probe.py` | Built-in `health_path` and Prometheus `metrics_path` endpoints (including `minnow_build_info{version="..."}`) |
 | `test/session_features_probe.py` | `deny_ip`/`deny_path`, `error_page`, `strict_host`, `max_requests_per_conn`, `route_rate_limit`, `route_mirror`, `admin_token`, `log_rotate_*`, `shutdown_grace`, config hardening (negative sizes, unset `${ENV}` secrets, oversized unix paths), backend `Content-Length` framing, HTTP/2 push |
 | `test/ops_probe.py` | `user`/`group`, `chroot`, `pid_file`, sd_notify readiness/reload/shutdown, fail-closed validation |
+| `test/ops_pause_probe.py` | Manual smoke test for runtime control pause/drain/resume/quit against a server on port 18091 |
 | `test/priv_probe.py` | Root-only privilege drop/chroot in a user namespace (skips without unshare) |
 | `test/cache_probe.py` | Pre-fork cache preload and copy-on-write serving |
 | `test/gzip_probe.py` | Dynamic gzip, `Accept-Encoding` negotiation, `.br`/`.zst`/`.gz` sidecars, variant ETags |
