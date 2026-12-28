@@ -13,7 +13,9 @@ minnow \- fast, compact web server for modern protocols
 .SH DESCRIPTION
 Minnow is an event-driven web server supporting HTTP/1.1, HTTP/2, HTTP/3 over
 QUIC, TLS (Mbed TLS or OpenSSL), reverse proxy, FastCGI, WebSocket, SSE,
-compression, static caching, and an API gateway. It runs a master process that
+compression, static caching, an API gateway, and hot-pluggable native modules
+(WAF, ACME, OIDC/JWT, LDAP/AD, PKCS#11 crypto providers, OpenTelemetry, regex,
+dynamic Brotli/Zstd codecs and WebTransport handlers). It runs a master process that
 supervises one or more worker processes sharing listeners and a control block.
 .PP
 With no configuration path, Minnow reads
@@ -101,6 +103,13 @@ Drain a site; new requests receive 503.
 .BI cache " flush [" site "]"
 Flush the static cache for one site or all sites.
 .TP
+.BI module " list"
+List loaded modules with versions, hashes, filters and active site counts.
+.TP
+.BI crypto " sign|verify " provider " " uri " " alg " " data " [hexsig]
+Call a registered external crypto provider (for example PKCS#11) for a
+signature or verification test.
+.TP
 .BI acme " [list|clear]"
 List or clear registered ACME HTTP-01 challenges.
 .TP
@@ -182,6 +191,18 @@ control command for zero-downtime configuration reload.
 .TP
 .B SIGPIPE
 Ignored.
+.SH MODULES
+Modules are configured with global or per-server
+.BI module " name { ... }"
+blocks after setting
+.BI module_dir " path" .
+The first-party modules are built with
+.B "make modules"
+and require a sibling
+.I .manifest
+hash file unless
+.B allow_unsigned_modules 1
+is set. See docs/MODULES.md and docs/ABI.md for details.
 .SH FILES
 .TP
 .I minnow.conf
