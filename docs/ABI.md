@@ -1,0 +1,94 @@
+# Minnow Module ABI v1
+
+The public module ABI lives in `include/minnow/abi.h` and
+`include/minnow/module.h`. Modules include only `include/minnow/*` and link
+against no Minnow object files or internal headers.
+
+## Versioning
+
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 0`.
+* Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
+  uint32_t host_minor)`. The host passes its ABI version; a module returns
+  `NULL` when it does not support the host major/minor.
+* The host accepts modules with `desc->abi_major == MF_ABI_MAJOR` and
+  `desc->abi_minor <= MF_ABI_MINOR`.
+* `mf_host_api` starts with `size`, `abi_major`, `abi_minor`; fields are
+  append-only within major 1. Structs passed across the boundary start with
+  `uint32_t size; uint32_t version;` (for example `mf_filter_ops`,
+  `mf_codec_ops`, `mf_crypto_provider_ops`, `mf_wt_ops`). A module must not
+  assume fields beyond its compiled `sizeof`.
+* Enum values are append-only. Breaking layout or ownership changes require a
+  new major entry symbol (`mf_module_entry_v2`).
+
+## Ownership and errors
+
+* All allocations crossing the boundary use host allocation (`host->alloc`,
+  `host->free`, `host->strdup`) or buffers returned by an interface; core frees
+  with `free()` for the first-party modules because host alloc maps to libc.
+* Strings returned by request accessors are valid until the next header/path
+  mutation on that request. Request/response handles are valid only during the
+  request.
+* `mf_status`: `MF_STATUS_OK`, `MF_STATUS_ERR`, `MF_STATUS_AGAIN` (reserved).
+  `mf_flow`: `MF_FLOW_CONTINUE`, `MF_FLOW_MODIFIED`, `MF_FLOW_DENY` (request
+  answered via `req_respond`, or response replacement), `MF_FLOW_ERROR`.
+* Errors use `mf_error { code; char message[256]; }`. Modules must not log
+  secrets. Host logs `module: <message>` at the requested level.
+
+## Host API surface (v1)
+
+`mf_host_api` provides:
+
+* memory (`alloc/realloc/free/strdup/wipe`);
+* logging (`log(level, msg)`);
+* registration (`register_filter`, `register_codec`, `register_crypto`,
+  `register_wt`);
+* request accessors (`req_method/target/path/query/host/client_ip/
+  local_addr/protocol/sni/is_tls/body`), header get/set/add/remove,
+  `req_header_set_upstream`, `req_set_path` (rewrite path + upstream request
+  line, query preserved), `req_respond`, `req_response_header`,
+  `req_state`, `req_cleanup`;
+* response accessors (`resp_status/set_status`, header get/set/add/remove,
+  `resp_body`, `resp_body_set`);
+* utilities (`mono_ms`, `sha256`, `hmac_sha256`, `rand_bytes`,
+  `b64url_encode/decode`);
+* blocking HTTP client (`http_request`, `http_response_free`) for module
+  loader/background threads only (never call inside an event-loop hook);
+* external crypto provider dispatch (`crypto_sign`, `crypto_verify`);
+* WebTransport helpers (`wt_open_stream`, `wt_send_stream`,
+  `wt_send_datagram`) valid inside `mf_wt_ops` callbacks.
+
+Hooks are synchronous today. Modules that need concurrency (OTel export,
+ACME issuance, OpenSSL HTTP) use their own threads started in `init`/`configure`
+and stopped in `shutdown`.
+
+## Interfaces
+
+* **Filter** (`mf_filter_ops`): `phases` bitmask (`MF_FILTER_PHASE_REQUEST`,
+  `RESPONSE`, `LOG`), priority, optional `compile(m, site, global_text,
+  site_text, &cfg)` and `free_site_cfg`, callbacks `on_request`, `on_response`,
+  `on_log`. Request phase runs after core API-gateway auth/transforms and
+  before routing/builtins. Response phase runs on buffered proxy/FastCGI
+  responses (HTTP/1 and HTTP/2; HTTP/3 path wired in `server.c`). `on_log` runs
+  at request completion.
+* **Codec** (`mf_codec_ops`): `name` (`br`, `zstd`) + `encode(in, len, level,
+  &out, &out_len)`; registered codecs are used by the static cache dynamic
+  compression path.
+* **Crypto provider** (`mf_crypto_provider_ops`): `name`, `sign`, `verify`,
+  `random`, optional `public_key`; generic key-URI based. The `pkcs11` module
+  is only a provider; no consumer-specific logic lives in it.
+* **WebTransport handler** (`mf_wt_ops`): `on_stream(session_id, stream_id,
+  is_uni, data, len, fin)`, `on_datagram(session_id, data, len)`; when a
+  handler is registered it overrides the core demo fallback.
+
+## Build contract
+
+```sh
+cc -O2 -fPIC -fvisibility=hidden -Iinclude -shared \
+   -Wl,-z,now -Wl,-z,relro -o libminnow_mod_foo.so foo.c [optional libs]
+printf 'name=foo\nsha256=%s\n' "$(sha256sum libminnow_mod_foo.so | cut -d' ' -f1)" \
+   > libminnow_mod_foo.so.manifest
+```
+
+The module must export only `mf_module_entry_v1` (plus any symbols required by
+optional dependencies), must not call `exit()`, must catch C++ exceptions at
+the boundary, and must not retain request pointers after callbacks return.
