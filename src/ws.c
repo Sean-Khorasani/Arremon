@@ -19,6 +19,7 @@
 #endif
 
 #define WS_MAX_PENDING (1024u * 1024u)
+#define WS_MAX_FRAME   (4u * 1024u * 1024u)
 static const char ws_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 struct WsTunnel {
@@ -32,6 +33,12 @@ struct WsTunnel {
     Buffer head;     /* 101 response not yet written to the client */
     Buffer c2b;      /* client -> backend pending bytes */
     Buffer b2c;      /* backend -> client pending bytes */
+    /* STREAM phase WebSocket frame filtering (active only when fn != NULL). */
+    WsFrameFilterFn frame_filter;
+    void *frame_ctx;
+    int filtered;
+    Buffer in_c2b;   /* raw client -> backend frame bytes awaiting parse */
+    Buffer in_b2c;   /* raw backend -> client frame bytes awaiting parse */
 };
 
 /* ---------- handshake helpers ---------- */
@@ -308,26 +315,147 @@ void ws_destroy(WsTunnel *ws) {
     buffer_free(&ws->head);
     buffer_free(&ws->c2b);
     buffer_free(&ws->b2c);
+    buffer_free(&ws->in_c2b);
+    buffer_free(&ws->in_b2c);
     free(ws);
+}
+
+void ws_set_frame_filter(WsTunnel *ws, WsFrameFilterFn fn, void *ctx) {
+    if (!ws) return;
+    ws->frame_filter = fn;
+    ws->frame_ctx = ctx;
+    ws->filtered = fn != NULL;
+}
+
+/* Parse complete RFC 6455 frames from in, run the STREAM phase callback on
+ * each payload, and re-encode accepted frames into out. */
+static int ws_process_frames(WsTunnel *ws, Buffer *in, Buffer *out, int dir) {
+    size_t off = 0;
+    while (in->len - off >= 2 && out->len < WS_MAX_PENDING) {
+        unsigned char *p = (unsigned char *)in->data + off;
+        size_t avail = in->len - off;
+        int fin = (p[0] & 0x80) != 0;
+        int opcode = p[0] & 0x0f;
+        int masked = (p[1] & 0x80) != 0;
+        uint64_t plen = p[1] & 0x7f;
+        size_t hdr = 2, payload_off;
+        unsigned char mask[4] = {0, 0, 0, 0};
+        Buffer payload = {0};
+        unsigned char hbuf[14];
+        size_t hlen = 0, i;
+        int rc;
+        if (p[0] & 0x70) return -1;
+        if (plen == 126) {
+            if (avail < 4) break;
+            plen = ((uint64_t)p[2] << 8) | p[3];
+            hdr = 4;
+        } else if (plen == 127) {
+            if (avail < 10) break;
+            if (p[2] & 0x80) return -1;
+            plen = 0;
+            for (i = 2; i < 10; i++) plen = (plen << 8) | p[i];
+            hdr = 10;
+        }
+        if (plen > WS_MAX_FRAME) return -1;
+        if (masked) {
+            if (avail < hdr + 4) break;
+            memcpy(mask, p + hdr, 4);
+        }
+        payload_off = hdr + (masked ? 4 : 0);
+        if (avail < payload_off + (size_t)plen) break;
+        if (buffer_append(&payload, p + payload_off, (size_t)plen))
+            return -1;
+        if (masked) {
+            unsigned char *d = (unsigned char *)payload.data;
+            for (i = 0; i < (size_t)plen; i++) d[i] ^= mask[i & 3];
+        }
+        if (ws->frame_filter) {
+            if (buffer_reserve(&payload, 1024)) {
+                buffer_free(&payload);
+                return -1;
+            }
+            rc = ws->frame_filter(ws->frame_ctx, dir, opcode, fin ? 1 : 0,
+                                  &payload);
+            if (rc < 0) {
+                buffer_free(&payload);
+                return -1;
+            }
+            if (rc == 1) {
+                buffer_free(&payload);
+                off += payload_off + (size_t)plen;
+                continue;
+            }
+        }
+        hbuf[0] = (unsigned char)((fin ? 0x80 : 0) | (opcode & 0x0f));
+        if (payload.len < 126) {
+            hbuf[1] = (unsigned char)((masked ? 0x80 : 0) | payload.len);
+            hlen = 2;
+        } else if (payload.len <= 65535) {
+            hbuf[1] = (unsigned char)((masked ? 0x80 : 0) | 126);
+            hbuf[2] = (unsigned char)(payload.len >> 8);
+            hbuf[3] = (unsigned char)(payload.len & 0xff);
+            hlen = 4;
+        } else {
+            uint64_t l = payload.len;
+            hbuf[1] = (unsigned char)((masked ? 0x80 : 0) | 127);
+            for (i = 0; i < 8; i++)
+                hbuf[2 + i] = (unsigned char)(l >> (56 - i * 8));
+            hlen = 10;
+        }
+        if (masked) {
+            memcpy(hbuf + hlen, mask, 4);
+            hlen += 4;
+            for (i = 0; i < payload.len; i++)
+                payload.data[i] ^= (char)mask[i & 3];
+        }
+        if (buffer_append(out, hbuf, hlen) ||
+            (payload.len && buffer_append(out, payload.data, payload.len))) {
+            buffer_free(&payload);
+            return -1;
+        }
+        buffer_free(&payload);
+        off += payload_off + (size_t)plen;
+    }
+    if (off) {
+        memmove(in->data, in->data + off, in->len - off);
+        in->len -= off;
+        if (in->data) in->data[in->len] = 0;
+    }
+    return 0;
+}
+
+static int ws_process_c2b(WsTunnel *ws) {
+    if (!ws->filtered || !ws->in_c2b.len) return 0;
+    return ws_process_frames(ws, &ws->in_c2b, &ws->c2b, 0);
+}
+
+static int ws_process_b2c(WsTunnel *ws) {
+    if (!ws->filtered || !ws->in_b2c.len) return 0;
+    return ws_process_frames(ws, &ws->in_b2c, &ws->b2c, 1);
 }
 
 int ws_fd(const WsTunnel *ws) { return ws->bfd; }
 int ws_ready(const WsTunnel *ws) { return ws->ready; }
 int ws_head_started(const WsTunnel *ws) { return ws->head_started; }
 int ws_wants_client_read(const WsTunnel *ws) {
-    return ws->ready && !ws->finished && ws->c2b.len < WS_MAX_PENDING;
+    size_t pending = ws->c2b.len + (ws->filtered ? ws->in_c2b.len : 0);
+    return ws->ready && !ws->finished && pending < WS_MAX_PENDING;
 }
 int ws_wants_client_write(const WsTunnel *ws) {
     /* Never expose the 101 head until the backend connection is confirmed:
      * if connect() fails the server must still be able to answer 502. */
-    return !ws->finished && (ws->b2c.len || (ws->connected && ws->head.len));
+    return !ws->finished &&
+           (ws->b2c.len || (ws->connected && ws->head.len));
 }
 int ws_want_backend(const WsTunnel *ws) {
     int want = 0;
+    size_t to_client = ws->in_b2c.len + ws->b2c.len;
     if (ws->finished) return 0;
     if (!ws->connected || ws->preamble.len) want |= WS_EV_WRITE;
-    if (ws->ready && ws->b2c.len < WS_MAX_PENDING) want |= WS_EV_READ;
-    if (ws->ready && ws->c2b.len) want |= WS_EV_WRITE;
+    if (ws->ready && to_client < WS_MAX_PENDING) want |= WS_EV_READ;
+    if (ws->ready &&
+        (ws->c2b.len || (ws->filtered && ws->in_c2b.len >= 2)))
+        want |= WS_EV_WRITE;
     return want;
 }
 
@@ -384,35 +512,53 @@ static int flush_head(WsTunnel *ws) {
 }
 
 static int flush_c2b(WsTunnel *ws) {
-    while (ws->ready && ws->c2b.len) {
-        ssize_t n = write(ws->bfd, ws->c2b.data, ws->c2b.len);
-        if (n > 0) {
-            memmove(ws->c2b.data, ws->c2b.data + n,
-                    ws->c2b.len - (size_t)n);
-            ws->c2b.len -= (size_t)n;
-            continue;
+    for (;;) {
+        while (ws->ready && ws->c2b.len) {
+            ssize_t n = write(ws->bfd, ws->c2b.data, ws->c2b.len);
+            if (n > 0) {
+                memmove(ws->c2b.data, ws->c2b.data + n,
+                        ws->c2b.len - (size_t)n);
+                ws->c2b.len -= (size_t)n;
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+            return -1;
         }
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
-        return -1;
+        if (!ws->filtered || !ws->in_c2b.len ||
+            ws->c2b.len >= WS_MAX_PENDING)
+            return 0;
+        {
+            size_t before = ws->c2b.len;
+            if (ws_process_c2b(ws)) return -1;
+            if (ws->c2b.len == before) return 0;
+        }
     }
-    return 0;
 }
 
 static int flush_b2c(WsTunnel *ws) {
-    while (ws->b2c.len) {
-        ssize_t n = ws->client->write(ws->client->ctx, ws->b2c.data,
-                                      ws->b2c.len);
-        if (n > 0) {
-            memmove(ws->b2c.data, ws->b2c.data + n,
-                    ws->b2c.len - (size_t)n);
-            ws->b2c.len -= (size_t)n;
-            continue;
+    for (;;) {
+        while (ws->b2c.len) {
+            ssize_t n = ws->client->write(ws->client->ctx, ws->b2c.data,
+                                          ws->b2c.len);
+            if (n > 0) {
+                memmove(ws->b2c.data, ws->b2c.data + n,
+                        ws->b2c.len - (size_t)n);
+                ws->b2c.len -= (size_t)n;
+                continue;
+            }
+            if (n == 0) return 0;
+            return -1;
         }
-        if (n == 0) return 0;
-        return -1;
+        if (!ws->filtered || !ws->in_b2c.len ||
+            ws->b2c.len >= WS_MAX_PENDING)
+            return 0;
+        {
+            size_t before = ws->b2c.len;
+            if (ws_process_b2c(ws)) return -1;
+            if (ws->b2c.len == before) return 0;
+        }
     }
-    return 0;
 }
 
 static int read_backend(WsTunnel *ws) {
@@ -420,18 +566,25 @@ static int read_backend(WsTunnel *ws) {
     while (!ws->finished) {
         size_t want = sizeof(tmp);
         ssize_t n;
-        /* Bound the backend->client backlog: a slow WebSocket client must
-         * not let one readable event grow b2c without bound. Read at most
-         * the room left so no bytes are lost (the rest stays in the kernel
-         * receive buffer until b2c drains and wants-read is re-armed). */
-        if (ws->b2c.len) {
+        if (ws->filtered) {
+            size_t pending = ws->b2c.len + ws->in_b2c.len;
+            if (pending >= WS_MAX_PENDING) break;
+            if (want > WS_MAX_PENDING - pending)
+                want = WS_MAX_PENDING - pending;
+        } else if (ws->b2c.len) {
             size_t room = WS_MAX_PENDING - ws->b2c.len;
             if (!room) break;
             if (want > room) want = room;
         }
         n = read(ws->bfd, tmp, want);
         if (n > 0) {
-            if (ws->b2c.len) {
+            if (ws->filtered) {
+                if (buffer_append(&ws->in_b2c, tmp, (size_t)n) ||
+                    ws_process_b2c(ws) || flush_b2c(ws)) {
+                    ws->finished = 1;
+                    break;
+                }
+            } else if (ws->b2c.len) {
                 if (buffer_append(&ws->b2c, tmp, (size_t)n)) {
                     ws->finished = 1;
                     break;
@@ -477,6 +630,11 @@ int ws_event(WsTunnel *ws, int events) {
     }
     if (!ws->finished && ws->ready && (events & WS_EV_READ))
         read_backend(ws);
+    if (!ws->finished && ws->filtered) {
+        if (ws_process_c2b(ws) || flush_c2b(ws)) ws->finished = 1;
+        if (!ws->finished && (ws_process_b2c(ws) || flush_b2c(ws)))
+            ws->finished = 1;
+    }
     return ws->finished ? 1 : 0;
 }
 
@@ -484,20 +642,32 @@ int ws_client_read(WsTunnel *ws) {
     char tmp[16384];
     if (ws->finished) return -1;
     for (;;) {
-        ssize_t n = ws->client->read(ws->client->ctx, tmp, sizeof(tmp));
+        size_t pending = ws->c2b.len + (ws->filtered ? ws->in_c2b.len : 0);
+        ssize_t n;
+        if (pending >= WS_MAX_PENDING) break;
+        n = ws->client->read(ws->client->ctx, tmp, sizeof(tmp));
         if (n > 0) {
-            if (buffer_append(&ws->c2b, tmp, (size_t)n)) {
+            if (ws->filtered) {
+                if (buffer_append(&ws->in_c2b, tmp, (size_t)n) ||
+                    ws_process_c2b(ws)) {
+                    ws->finished = 1;
+                    return -1;
+                }
+                if (flush_c2b(ws)) {
+                    ws->finished = 1;
+                    return -1;
+                }
+            } else if (buffer_append(&ws->c2b, tmp, (size_t)n)) {
                 ws->finished = 1;
                 return -1;
             }
-            if (ws->c2b.len >= WS_MAX_PENDING) break;
             continue;
         }
-        if (n == -2) break; /* would block */
-        ws->finished = 1;   /* EOF (0) or fatal error */
+        if (n == -2) break;
+        ws->finished = 1;
         return -1;
     }
-    if (flush_c2b(ws)) {
+    if (ws_process_c2b(ws) || flush_c2b(ws)) {
         ws->finished = 1;
         return -1;
     }
@@ -513,7 +683,7 @@ int ws_client_writable(WsTunnel *ws) {
             return -1;
         }
     }
-    if (flush_b2c(ws)) {
+    if (ws_process_b2c(ws) || flush_b2c(ws)) {
         ws->finished = 1;
         return -1;
     }
@@ -522,6 +692,18 @@ int ws_client_writable(WsTunnel *ws) {
 
 int ws_client_feed(WsTunnel *ws, const char *data, size_t len) {
     if (!len || ws->finished) return 0;
+    if (ws->filtered) {
+        if (buffer_append(&ws->in_c2b, data, len) ||
+            ws_process_c2b(ws)) {
+            ws->finished = 1;
+            return -1;
+        }
+        if (ws->ready && flush_c2b(ws)) {
+            ws->finished = 1;
+            return -1;
+        }
+        return 0;
+    }
     if (buffer_append(&ws->c2b, data, len)) {
         ws->finished = 1;
         return -1;
