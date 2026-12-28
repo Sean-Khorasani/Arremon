@@ -71,6 +71,9 @@ int mf_modules_any(void);
  * -1 a hook failed. Returns 0 to continue normally. */
 /* Returns 0 continue, 1 denied, 2 paused (MF_FLOW_PAUSE), -1 error. */
 int mf_modules_request_hook(const MfModReqCtx *ctx, MfModRequest **out);
+/* Rebind a paused request's opaque server context (used when an HTTP/3
+ * dispatch context is moved from stack to heap before async resume). */
+void mf_modules_request_set_conn(MfModRequest *req, void *conn);
 /* Drain asynchronous completion callbacks on the worker event-loop thread
  * (called from server.c when the module wake eventfd is readable). */
 void mf_modules_async_drain(void);
