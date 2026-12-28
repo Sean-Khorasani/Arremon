@@ -4,7 +4,7 @@
 From the repository root, start a server on 127.0.0.1:18091 using any config
 that has `listen 127.0.0.1:18091` (admin_listen stays at its default), then:
 
-    python3 tools/pause_test.py
+    python3 test/ops_pause_probe.py
 
 It checks that pause answers 503 on new requests while keeping established
 keep-alive connections, resume restores 200, and quit shuts the server down.
