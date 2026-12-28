@@ -167,7 +167,8 @@ static int h2u_event(Backend *b, int event);
 
 static const BackendOps h2u_ops = {
     h2u_want, h2u_event, h2u_response, h2u_status, h2u_fd, h2u_destroy,
-    h2u_streams, h2u_client_blocked, h2u_finished, h2u_trailers, NULL, NULL
+    h2u_streams, h2u_client_blocked, h2u_finished, h2u_trailers, NULL, NULL,
+    NULL, NULL
 };
 
 static const char *h2u_reason(int status) {
