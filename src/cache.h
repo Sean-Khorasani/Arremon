@@ -32,6 +32,10 @@ typedef struct CacheEntry {
     size_t gz_len;
     unsigned gz_level;
     int gz_valid;             /* gz result computed for current stat+level */
+    unsigned char *dyn_data[2]; /* cached dynamic Brotli (0) / Zstd (1) body */
+    size_t dyn_len[2];
+    unsigned dyn_level[2];
+    int dyn_valid[2];           /* dyn result computed for current stat+level */
     unsigned refs;
     int orphan;
     uint64_t checked_at;
@@ -78,5 +82,10 @@ void cache_release(Cache *cache, CacheEntry *entry);
  * invalidated automatically by entry_refresh(). */
 int cache_gzip_variant(Cache *cache, CacheEntry *entry, const Site *site,
                        const unsigned char **data, size_t *len);
+/* Dynamic Brotli (kind 0) / Zstd (kind 1) variant of a cached file. Same
+ * return contract as cache_gzip_variant; requires the optional codec library
+ * (returns -1 when unavailable). */
+int cache_dyncomp_variant(Cache *cache, CacheEntry *entry, const Site *site,
+                          int kind, const unsigned char **data, size_t *len);
 
 #endif
