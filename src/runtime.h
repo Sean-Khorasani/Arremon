@@ -38,6 +38,11 @@
 #define MF_CTL_KV_NS_LEN 32
 #define MF_CTL_KV_KEY_LEN 64
 #define MF_CTL_KV_VAL_LEN 256
+#define MF_CTL_METRIC_SLOTS 128
+#define MF_CTL_METRIC_NAME_LEN 96
+#define MF_CTL_METRIC_LABEL_LEN 256
+#define MF_CTL_METRIC_HELP_LEN 160
+#define MF_CTL_METRIC_BUCKETS 12
 #define MF_LOG_OVERRIDE_LEVEL  1u
 #define MF_LOG_OVERRIDE_FORMAT 2u
 
@@ -149,6 +154,18 @@ typedef struct {
         char client[48];
     } conns[MF_CTL_MAX_CONNS];
     volatile uint32_t free_list[MF_CTL_MAX_CONNS];
+    /* Shared module metrics registry (v1.7 observability). */
+    volatile uint32_t metrics_lock;
+    struct {
+        volatile uint32_t used;
+        volatile uint32_t type;   /* mf_metric_type values */
+        char name[MF_CTL_METRIC_NAME_LEN];
+        char labels[MF_CTL_METRIC_LABEL_LEN]; /* canonical key=value,... */
+        char help[MF_CTL_METRIC_HELP_LEN];
+        double value;             /* counter/gauge value, histogram sum */
+        uint64_t count;           /* histogram observation count */
+        uint64_t buckets[MF_CTL_METRIC_BUCKETS]; /* non-cumulative */
+    } metrics[MF_CTL_METRIC_SLOTS];
 } MfCtl;
 
 /* --- server side (worker processes) --- */
