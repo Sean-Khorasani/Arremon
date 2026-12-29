@@ -45,6 +45,8 @@ libraries are dependencies of individual modules, never core:
 | `extproc` | `modules/extproc` | none |
 | `codec_brotli`, `codec_zstd` | `modules/codec_*` | `dlopen` `libbrotlienc` / `libzstd` |
 | `regex` | `modules/regex` | `libpcre2-8` |
+| `geoip` | `modules/geoip` | none (static CIDR/geo policy file) |
+| `log_http` | `modules/log_http` | `-lpthread` (host blocking HTTP client in background thread) |
 | `wt_echo` | `modules/wt_echo` | none |
 | `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
@@ -458,6 +460,48 @@ Rewrites the decoded request path before routing (query string preserved;
 upstream request line updated through `req_set_path`) and denies matching
 paths with `403`. Regexes are compiled once per site; invalid patterns fail
 configuration compile.
+
+### `geoip` — static CIDR / geo-label access policy
+
+```nginx
+module geoip {
+    geo_file /etc/minnow/geo/cidrs.txt   # lines: <cidr> <label>
+    cidr 10.0.0.0/8 INTERNAL             # inline rule (repeatable)
+    deny_label BLOCKED                   # 403 for matching label
+    deny_default 0                       # 1 = deny unmatched clients
+    default_label EXTERNAL
+    header_name X-Geo-Label              # request header set to matched label
+}
+```
+
+`geoip` performs bounded IPv4/IPv6 longest-prefix CIDR matching against the
+client IP on the `REQUEST` phase and adds a configurable upstream request
+header. Denied labels (or unmatched clients with `deny_default 1`) receive
+`403 geo denied`. The policy file is read during config compile (max 1 MiB /
+4096 rules) and reloaded atomically with the module generation; invalid
+CIDRs/labels fail validation. The module has no third-party dependency and is
+separate from auth/ACL modules (combine with `ip` allowlists or `gateway` as
+needed).
+
+### `log_http` — HTTP webhook log sink
+
+```nginx
+module log_http {
+    endpoint https://logs.example.com/ingest
+    timeout_ms 2000          # blocking HTTP timeout on the module thread
+    queue_size 256           # bounded ring queue
+    header "X-Log-Token: abc123"  # optional custom header, repeatable (max 4)
+}
+```
+
+`log_http` observes the `LOG` phase and forwards one JSON event per request
+(`module`, `method`, `path`, `host`, `client`, `status`, `bytes`,
+`latency_us`) via the host blocking HTTP client from a module-owned background
+thread. The loop thread never blocks: events are copied into a bounded ring
+queue (drops under overload) and flushed asynchronously. `shutdown` stops and
+joins the worker after draining queued events. `endpoint` is required and must
+be `http://` or `https://`; custom headers are limited to 4. Combine with
+`audit_log` for local JSONL or `otel` for OTLP metrics.
 
 ### `wt_echo` — WebTransport handler
 

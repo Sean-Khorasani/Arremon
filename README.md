@@ -721,7 +721,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (886 checks with the optional wasmtime/Proxy-Wasm helper built; 860 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (901 checks with the optional wasmtime/Proxy-Wasm helper built; 875 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including WASM components/Proxy-Wasm |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -934,7 +934,7 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 Minnow supports optional hot-pluggable modules loaded from `module_dir`:
 `modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
-`pkcs11`, `otel`, `regex`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
+`pkcs11`, `otel`, `regex`, `geoip`, `log_http`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
 (interpreter plus optional wasmtime component/Proxy-Wasm backend) and test
 fixtures (`test_headers`, `test_async`, `test_kv`, `test_stream`,
 `test_tls_hello`, `test_request_body`). Build them with `make modules` and
@@ -952,7 +952,7 @@ can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
 `docs/MODULARITY_PLAN.md` for the architecture and remaining roadmap items
-(additional ecosystem modules and further admin hot-plug verbs).
+(additional ecosystem modules and further admin hot-plug verbs are scoped in ADR 0007).
 
 ## Limitations and Scope
 
