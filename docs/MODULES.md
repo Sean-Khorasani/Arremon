@@ -268,7 +268,7 @@ module auth_basic {
 Wrong/missing credentials return `401` with `WWW-Authenticate: Basic
 realm="..."`; valid credentials inject `header` (default `X-Auth-User`).
 
-### `oidc` — OIDC/JWT bearer validation
+### `oidc` — OIDC/JWT bearer validation and browser login
 
 ```nginx
 module oidc {
@@ -291,11 +291,69 @@ module oidc {
   `aud`, and `required_claim` values; maps claims to upstream headers.
 * `allow_path` bypasses auth for a prefix. Cookies and Authorization headers
   are compared without logging token contents.
-* Scope: this module validates OIDC/JWT tokens; a full browser authorization-
-  code flow (login redirect/callback/session refresh) is not implemented in
-  this version — use `extproc`/forward-auth to an OIDC proxy (Authelia,
-  oauth2-proxy, Keycloak) for browser SSO. Token validation via JWKS works for
-  API bearer tokens today.
+
+**Browser Authorization Code + PKCE login flow** (enabled automatically when
+`authorize_url`/`token_url` are configured, or with `browser 1`):
+
+```nginx
+module session_redis {
+    host 127.0.0.1
+    port 6379
+    prefix minnow:sess:
+}
+module oidc {
+    issuer https://sso.example.com/realms/main
+    audience minnow-web
+    jwks_file /etc/minnow/jwks.json   # or jwks_url
+    authorize_url https://sso.example.com/realms/main/protocol/openid-connect/auth
+    token_url https://sso.example.com/realms/main/protocol/openid-connect/token
+    client_id minnow-web
+    client_secret "client-secret"      # optional for public PKCE clients
+    redirect_uri https://app.example.com/oauth2/callback
+    cookie_secret "at-least-16-byte-random-secret"
+    scopes "openid profile email"      # default
+    login_path /oauth2/login           # default
+    callback_path /oauth2/callback     # default
+    logout_path /oauth2/logout         # default
+    session_cookie minnow_session      # default
+    state_cookie minnow_oidc_state     # default
+    default_redirect /                 # default post-login/logout target
+    session_ttl 3600                   # seconds (60..2592000)
+    user_claim sub
+    header_map email X-Auth-Email
+    required_claim role admin
+    allow_path /health
+}
+session_store redis
+```
+
+* Protected browser requests without a valid session receive a `302` to the
+  IdP `authorize_url` with `response_type=code`, `client_id`, `redirect_uri`,
+  `scope`, random `state`/`nonce`, and S256 PKCE `code_challenge`. State
+  (nonce, PKCE verifier, sanitized same-origin return path, expiry) is stored
+  server-side through the host session-store API (`session_store`, e.g.
+  `session_redis`) under `oidc:state:<id>` with a 300s TTL and bound to an
+  AEAD-encrypted `state_cookie`.
+* The callback validates the state cookie against the query `state`, loads
+  and deletes the one-time state record, exchanges the code at `token_url`
+  from the host offload pool (blocking HTTP client, never the event loop),
+  and requires a matching S256 `code_verifier`. The returned `id_token` is
+  verified with the configured JWKS and must match `iss`, `aud`, `nonce`,
+  `exp`/`nbf`, required claims and a non-empty `sub`.
+* Sessions are stored server-side under `oidc:sess:<random>` with
+  `session_ttl`; the `session_cookie` is authenticated/encrypted with
+  AES-256-GCM (key derived from SHA-256 of `cookie_secret`) and set with
+  `HttpOnly; SameSite=Lax; Path=/` plus `Secure` on TLS requests. Subsequent
+  requests load the session record asynchronously, apply
+  `header_map`/`user_claim` headers (`X-Auth-User` defaults to `sub`), and
+  continue to the proxy/static pipeline.
+* `logout_path` deletes the server session and clears the cookie; state
+  replay, tampered/mismatched cookies and bad nonce/signature/audience claims
+  are rejected. Tokens and secrets are never logged. `cookie_secret` (at
+  least 16 bytes) is required; use separate random values per deployment.
+* Browser mode requires a configured session store provider (`session_store`,
+  e.g. `session_redis`); bearer-only mode needs none. The existing bearer JWT
+  mode remains active when browser options are not configured.
 
 ### `auth_ldap` — LDAP / Active Directory HTTP Basic auth
 

@@ -721,7 +721,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (955 checks with the optional wasmtime/Proxy-Wasm helper built; 929 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including LB/cache/session/upstream-provider modules, WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (965 checks with the optional wasmtime/Proxy-Wasm helper built; 939 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, WASM components/Proxy-Wasm |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |

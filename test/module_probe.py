@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'minnow')
@@ -211,6 +212,31 @@ def request(port, path='/', method='GET', headers=None, body=None, tls=False, ti
         return r.status, hdrs, data
     finally:
         conn.close()
+
+
+def raw_http(port, path, method='GET', headers=None, body=None, timeout=5):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        r = conn.getresponse()
+        data = r.read()
+        return r.status, r.getheaders(), data
+    finally:
+        conn.close()
+
+
+def header_values(hdrs, name):
+    return [v for k, v in hdrs if k.lower() == name.lower()]
+
+
+def cookie_pairs(set_cookies):
+    out = []
+    for sc in set_cookies:
+        first = sc.split(';', 1)[0]
+        if '=' in first:
+            k, v = first.split('=', 1)
+            out.append((k.strip(), v.strip(), sc))
+    return out
 
 
 def echo_handler(method, path, headers, body):
@@ -454,6 +480,150 @@ class ProtoMock:
         self.stop_flag = True
         try:
             self.sock.close()
+        except Exception:
+            pass
+        try:
+            self.thread.join(timeout=1)
+        except Exception:
+            pass
+
+
+class MockIdP:
+    """Minimal OIDC Provider mock (authorize, token, JWKS)."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.pem = self.key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption())
+        pub = self.key.public_key().public_numbers()
+
+        def b64u(i):
+            n = (i.bit_length() + 7) // 8
+            return base64.urlsafe_b64encode(i.to_bytes(n, 'big')).decode().rstrip('=')
+
+        self.jwks = {'keys': [{'kty': 'RSA', 'kid': 'k1', 'use': 'sig',
+                               'alg': 'RS256', 'n': b64u(pub.n),
+                               'e': b64u(pub.e)}]}
+        self.codes = {}
+        self.authorize_requests = []
+        self.token_requests = []
+        self.pkce_ok = True
+        self.bad_nonce = False
+        self.issuer = ''
+        self.client_id = 'minnow-web'
+        self.redirect_uri = ''
+        self.client_secret = 's3cret-client'
+        self.lock = threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def _json(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(b)))
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                q = urllib.parse.parse_qs(u.query)
+                if u.path == '/jwks':
+                    self._json(200, outer.jwks)
+                    return
+                if u.path == '/authorize':
+                    rec = {k: (v[0] if v else '') for k, v in q.items()}
+                    with outer.lock:
+                        outer.authorize_requests.append(rec)
+                    if rec.get('response_type') != 'code' or \
+                            rec.get('client_id') != outer.client_id or \
+                            rec.get('redirect_uri') != outer.redirect_uri or \
+                            rec.get('code_challenge_method') != 'S256' or \
+                            not rec.get('code_challenge') or \
+                            not rec.get('state') or not rec.get('nonce'):
+                        self._json(400, {'error': 'invalid_request'})
+                        return
+                    code = 'code-' + base64.urlsafe_b64encode(
+                        os.urandom(12)).decode().rstrip('=')
+                    with outer.lock:
+                        outer.codes[code] = dict(rec)
+                    loc = outer.redirect_uri + '?' + urllib.parse.urlencode({
+                        'code': code, 'state': rec['state']})
+                    self.send_response(302)
+                    self.send_header('Location', loc)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    return
+                self._json(404, {'error': 'not_found'})
+
+            def do_POST(self):
+                u = urllib.parse.urlsplit(self.path)
+                if u.path != '/token':
+                    self._json(404, {'error': 'not_found'})
+                    return
+                try:
+                    ln = int(self.headers.get('Content-Length', '0'))
+                except ValueError:
+                    ln = 0
+                raw = self.rfile.read(ln).decode()
+                form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+                f = {k: (v[0] if v else '') for k, v in form.items()}
+                with outer.lock:
+                    outer.token_requests.append(f)
+                if f.get('grant_type') != 'authorization_code' or \
+                        f.get('client_id') != outer.client_id or \
+                        f.get('client_secret') != outer.client_secret:
+                    self._json(400, {'error': 'invalid_client'})
+                    return
+                with outer.lock:
+                    rec = outer.codes.pop(f.get('code', ''), None)
+                if not rec or rec.get('redirect_uri') != f.get('redirect_uri'):
+                    self._json(400, {'error': 'invalid_grant'})
+                    return
+                verifier = f.get('code_verifier', '')
+                chal = base64.urlsafe_b64encode(
+                    hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+                if not verifier or chal != rec.get('code_challenge'):
+                    outer.pkce_ok = False
+                    self._json(400, {'error': 'invalid_grant_pkce'})
+                    return
+                import jwt
+                now = int(time.time())
+                claims = {
+                    'iss': outer.issuer, 'aud': outer.client_id,
+                    'sub': 'alice', 'email': 'alice@example.test',
+                    'name': 'Alice Example', 'role': 'admin',
+                    'iat': now, 'exp': now + 600,
+                    'nonce': 'wrong-nonce' if outer.bad_nonce else rec['nonce'],
+                }
+                tok = jwt.encode(claims, outer.pem, algorithm='RS256',
+                                 headers={'kid': 'k1'})
+                self._json(200, {'access_token': 'access-token',
+                                 'token_type': 'Bearer', 'expires_in': 600,
+                                 'id_token': tok})
+
+        self.httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.issuer = 'http://127.0.0.1:%d' % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
         except Exception:
             pass
         try:
@@ -1724,6 +1894,193 @@ def test_oidc():
         st, h, b = request(p, '/api/echo', headers={'Authorization': 'Bearer ' + t})
         check('oidc: rejects ' + name, st == 401, (st, b))
     srv.stop()
+
+def test_oidc_browser_flow():
+    try:
+        from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: F401
+        import jwt  # noqa: F401
+    except Exception as e:
+        skip('oidc browser', 'python cryptography/PyJWT missing: %s' % e)
+        return
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_session_redis.so')):
+        skip('oidc browser', 'session_redis module not built')
+        return
+    idp = MockIdP()
+    store = RespStore()
+    srv = None
+    try:
+        jwks_path = os.path.join(TMP, 'browser-jwks.json')
+        with open(jwks_path, 'w') as f:
+            json.dump(idp.jwks, f)
+        bp = free_port()
+        start_http_backend(bp, echo_handler)
+        p = free_port()
+        idp.redirect_uri = 'http://127.0.0.1:%d/oauth2/callback' % p
+        mod = '''module session_redis {
+    host 127.0.0.1
+    port %d
+    timeout_ms 1500
+    prefix test:sess:
+}
+module oidc {
+    issuer %s
+    audience minnow-web
+    jwks_file %s
+    authorize_url %s/authorize
+    token_url %s/token
+    client_id minnow-web
+    client_secret s3cret-client
+    redirect_uri %s
+    cookie_secret 0123456789abcdef0123456789abcdef
+    user_claim sub
+    header_map email X-Auth-Email
+    required_claim role admin
+    allow_path /health
+}
+session_store redis
+''' % (store.port, idp.issuer, jwks_path, idp.issuer, idp.issuer,
+       idp.redirect_uri)
+        p, conf = base_conf(extra_global=mod,
+                            server_extra='    proxy /api 127.0.0.1:%d\n' % bp,
+                            port=p)
+        srv = Server(conf, name='oidc-browser')
+        if not wait_port(p):
+            check('oidc browser: server started', False, srv.output()[-400:])
+            return
+
+        st, hdrs, _b = raw_http(p, '/api/echo')
+        locs = header_values(hdrs, 'Location')
+        cookies = cookie_pairs(header_values(hdrs, 'Set-Cookie'))
+        loc = locs[0] if locs else ''
+        state_cookie = next(((k, v) for k, v, _raw in cookies
+                             if k == 'minnow_oidc_state'), None)
+        aq = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
+        check('oidc browser: unauthenticated request redirects to IdP with PKCE',
+              st == 302 and loc.startswith(idp.issuer + '/authorize') and
+              aq.get('response_type') == ['code'] and
+              aq.get('client_id') == ['minnow-web'] and
+              aq.get('redirect_uri') == [idp.redirect_uri] and
+              aq.get('code_challenge_method') == ['S256'] and
+              bool(aq.get('code_challenge')) and bool(aq.get('state')) and
+              bool(aq.get('nonce')) and state_cookie is not None,
+              (st, hdrs, loc))
+        state = aq['state'][0]
+        nonce = aq['nonce'][0]
+        challenge = aq['code_challenge'][0]
+
+        ast, ahdrs, _ab = raw_http(idp.port, urllib.parse.urlsplit(loc).path +
+                                   '?' + urllib.parse.urlsplit(loc).query)
+        aloc = (header_values(ahdrs, 'Location') or [''])[0]
+        cq = urllib.parse.parse_qs(urllib.parse.urlsplit(aloc).query)
+        code = (cq.get('code') or [''])[0]
+        check('oidc browser: mock IdP issues code bound to PKCE challenge',
+              ast == 302 and aloc.startswith(idp.redirect_uri) and
+              cq.get('state') == [state] and bool(code) and
+              idp.authorize_requests and
+              idp.authorize_requests[-1].get('nonce') == nonce and
+              idp.authorize_requests[-1].get('code_challenge') == challenge,
+              (ast, ahdrs, idp.authorize_requests))
+
+        cbp = '/oauth2/callback?' + urllib.parse.urlencode(
+            {'code': code, 'state': state})
+        cst, chdrs, _cb = raw_http(
+            p, cbp, headers={'Cookie': '%s=%s' % state_cookie})
+        clocs = header_values(chdrs, 'Location')
+        ccookies = cookie_pairs(header_values(chdrs, 'Set-Cookie'))
+        sess = next(((k, v) for k, v, _raw in ccookies
+                     if k == 'minnow_session' and v), None)
+        with store.lock:
+            skey = next((k for k in store.data
+                         if k.startswith(b'test:sess:oidc:sess:')), None)
+            state_gone = b'test:sess:oidc:state:' + state.encode() not in store.data
+            stored = store.data.get(skey, (b'',))[0] if skey else b''
+        check('oidc browser: callback exchanges code and creates session',
+              cst == 302 and clocs == ['/api/echo'] and sess is not None and
+              skey is not None and b'alice@example.test' in stored and
+              state_gone and idp.pkce_ok and idp.token_requests and
+              idp.token_requests[-1].get('code_verifier'),
+              (cst, chdrs, stored, idp.token_requests[-1:]))
+        session_cookie = sess
+
+        st, _hdrs, b = request(p, '/api/echo', headers={
+            'Cookie': '%s=%s' % session_cookie})
+        check('oidc browser: session cookie maps claims to upstream headers',
+              st == 200 and b'user=alice' in b and
+              b'email=alice@example.test' in b, (st, b))
+
+        rst, rhdrs, _rb = raw_http(
+            p, cbp, headers={'Cookie': '%s=%s' % state_cookie})
+        check('oidc browser: callback state replay rejected',
+              rst == 400 and not any(k == 'minnow_session' and v
+                                     for k, v, _r in cookie_pairs(
+                                         header_values(rhdrs, 'Set-Cookie'))),
+              (rst, rhdrs))
+
+        tst, thdrs, _tb = raw_http(
+            p, '/api/echo', headers={'Cookie': 'minnow_session=AAAA'})
+        tloc = (header_values(thdrs, 'Location') or [''])[0]
+        check('oidc browser: tampered session cookie triggers fresh login',
+              tst == 302 and tloc.startswith(idp.issuer + '/authorize'),
+              (tst, thdrs, tloc))
+
+        tq = urllib.parse.parse_qs(urllib.parse.urlsplit(tloc).query)
+        tstate = (tq.get('state') or [''])[0]
+        tcb = '/oauth2/callback?' + urllib.parse.urlencode(
+            {'code': 'bogus', 'state': tstate})
+        xst, xhdrs, _xb = raw_http(
+            p, tcb, headers={'Cookie': 'minnow_oidc_state=AAAA'})
+        check('oidc browser: tampered state cookie rejected',
+              xst == 400, (xst, xhdrs))
+
+        lst, lhdrs, _lb = raw_http(
+            p, '/oauth2/logout',
+            headers={'Cookie': '%s=%s' % session_cookie})
+        lloc = (header_values(lhdrs, 'Location') or [''])[0]
+        lcookies = cookie_pairs(header_values(lhdrs, 'Set-Cookie'))
+        with store.lock:
+            any_sess = any(k.startswith(b'test:sess:oidc:sess:')
+                           for k in store.data)
+        check('oidc browser: logout removes session and clears cookie',
+              lst == 302 and lloc == '/' and any_sess is False and
+              any(k == 'minnow_session' and v == '' for k, v, _r in lcookies),
+              (lst, lhdrs, any_sess))
+        ast2, ah2, _ab2 = raw_http(
+            p, '/api/echo', headers={'Cookie': '%s=%s' % session_cookie})
+        aloc2 = (header_values(ah2, 'Location') or [''])[0]
+        check('oidc browser: logged-out session cookie no longer authenticates',
+              ast2 == 302 and aloc2.startswith(idp.issuer + '/authorize'),
+              (ast2, ah2))
+
+        idp.bad_nonce = True
+        st, hdrs, _b = raw_http(p, '/api/echo')
+        loc = (header_values(hdrs, 'Location') or [''])[0]
+        sc = next(((k, v) for k, v, _r in cookie_pairs(
+            header_values(hdrs, 'Set-Cookie')) if k == 'minnow_oidc_state'), None)
+        aq = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
+        ast, ahdrs, _ab = raw_http(
+            idp.port, urllib.parse.urlsplit(loc).path + '?' +
+            urllib.parse.urlsplit(loc).query)
+        aloc = (header_values(ahdrs, 'Location') or [''])[0]
+        cq = urllib.parse.parse_qs(urllib.parse.urlsplit(aloc).query)
+        cbp2 = '/oauth2/callback?' + urllib.parse.urlencode({
+            'code': (cq.get('code') or [''])[0],
+            'state': (aq.get('state') or [''])[0]})
+        hdrsc = {'Cookie': '%s=%s' % sc} if sc else {}
+        bst, bhdrs, _bb = raw_http(p, cbp2, headers=hdrsc)
+        check('oidc browser: ID token nonce mismatch rejected (401)',
+              bst == 401, (bst, bhdrs))
+        idp.bad_nonce = False
+        srv.stop()
+        srv = None
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+        store.stop()
+        idp.stop()
+
 
 
 def test_extproc():
@@ -4608,7 +4965,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

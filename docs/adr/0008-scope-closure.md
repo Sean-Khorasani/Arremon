@@ -6,11 +6,11 @@ Status: Accepted (0.6 module-system release scope).
 
 The P5/P6/P7 checklists in `docs/MODULARITY_PLAN.md` name optional
 third-party integrations that are not required to make the extension system
-complete: a C++ `libmodsecurity3` bridge, a full browser OIDC Authorization
-Code/PKCE login flow, load-balancer/cache/session/upstream-protocol provider
-hooks, and long-running hardening artifacts. The shipped modules already cover
-the security/functionality paths with tested, dependency-isolated
-implementations:
+complete: a C++ `libmodsecurity3` bridge, an optional browser OIDC flow,
+load-balancer/cache/session/upstream-protocol provider hooks, and long-running
+hardening artifacts. The shipped modules cover the security/functionality
+paths with tested, dependency-isolated implementations; the browser OIDC
+Authorization Code/PKCE flow and all P6 provider hooks are now implemented:
 
 * `modules/waf` is a native request/response/body/stream inspection engine
   (detection/block modes, presets, PCRE rules, response rewrite) and can act
@@ -19,8 +19,11 @@ implementations:
   (`examples/sidecars`/any HTTP policy service such as OPA/Coraza) using the
   host HTTP/1.1+HTTP/2 client.
 * `modules/auth_oidc` validates bearer JWTs with JWKS files/URLs and claim
-  enforcement; `modules/extproc` + an IdP/reverse-proxy covers browser SSO
-  without embedding a full OIDC client in the default module set.
+  enforcement, and implements browser Authorization Code + PKCE login with
+  state/nonce/PKCE validation, AEAD session/state cookies and server-side
+  sessions through the host session-store API (tested against a mock IdP and
+  `session_redis`); `modules/extproc` + an IdP/reverse-proxy remains an
+  alternative browser SSO path.
 * `modules/pkcs11` is intentionally only a generic external crypto provider
   (no ACME/consumer coupling); ACME/OIDC/TLS use the generic host crypto
   provider interface.
@@ -29,12 +32,15 @@ implementations:
 
 Close the release scope explicitly:
 
-1. **WAF/OIDC:** Keep the native WAF rule engine + `extproc` sidecar path and
-   OIDC bearer validation + `extproc` browser SSO delegation as the supported
-   0.6 stack. A `libmodsecurity3` C++ bridge and full browser OIDC login flow
-   remain optional future modules; they must stay isolated in modules with
-   `dlopen`/external libraries and never become core dependencies. This
-   supersedes the unchecked P5-06/P5-03 stretch items for this release.
+1. **WAF/OIDC:** `modules/auth_oidc` implements both bearer JWT validation and
+   the browser Authorization Code + PKCE flow (P5-03) using the ABI v1.11
+   session-store API with AEAD cookies; integration tests cover redirect,
+   PKCE exchange, ID-token validation, session mapping, replay/tamper
+   rejection, logout and nonce failure. A native `libmodsecurity3` C++
+   bridge (P5-06 stretch) remains an optional future module: the native WAF
+   rule engine and `extproc`/Coraza sidecar path remain the supported 0.6
+   stack, and any future bridge must stay isolated with `dlopen`/external
+   libraries and never become a core dependency.
 2. **P6 provider hooks:** all implemented — LB policy (ABI v1.9 + `lb_policy`),
    cache store/policy (ABI v1.10 + `cache_disk`/`cache_policy`), session store
    (ABI v1.11 + `session_redis`) and upstream protocols (ABI v1.12 + `scgi`/
@@ -65,9 +71,10 @@ Close the release scope explicitly:
 * The P0–P7 module-system program is complete for the implemented catalog;
   remaining stretch items are explicitly accepted/deferred above and in ADR
   0007, not hidden as unfinished core work.
-* Any future native ModSecurity bridge or full browser OIDC module must add
-  its own manifest, tests, docs, isolated dependencies and CI lane per the
-  module acceptance checklist.
+* Any future native ModSecurity bridge must add its own manifest, tests,
+  docs, isolated dependencies and CI lane per the module acceptance
+  checklist. Browser OIDC is already shipped in `modules/auth_oidc` with
+  `-lcrypto` only (AES-256-GCM from libcrypto).
 * TSan/valgrind/fuzz scripts remain optional CI hardening gates because their
   runtime support and wall-clock cost vary by host; the scripts skip/report
   clearly when a tool is unavailable.
