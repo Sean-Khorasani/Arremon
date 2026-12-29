@@ -154,6 +154,8 @@ void config_defaults(Config *cfg) {
     cfg->allow_unsigned_modules = 0;
     cfg->require_signed_modules = 0;
     cfg->module_timeout_ms = 5000;
+    cfg->module_shm_size = 8u * 1024u * 1024u;
+    cfg->audit_log[0] = 0;
     cfg->tls_handshake_offload = 2; /* auto: offload external-key handshakes */
     cfg->tls_ktls = 0;
     cfg->offload_threads = 0;       /* auto (2 threads when needed) */
@@ -701,8 +703,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
             "module_dir", "module_trust_dir", "allow_unsigned_modules",
-            "require_signed_modules", "module_timeout",
-            "tls_handshake_offload", "tls_ktls", "offload_threads",
+            "require_signed_modules", "module_timeout", "module_shm_size",
+            "audit_log", "tls_handshake_offload", "tls_ktls", "offload_threads",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -781,6 +783,17 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (parse_uint(words[1], 600000, &cfg->module_timeout_ms) ||
             cfg->module_timeout_ms < 100)
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "module_shm_size")) {
+        size_t v;
+        REQUIRE(2);
+        if (parse_size(words[1], &v) || v < 4096 || v > (256u * 1024u * 1024u))
+            BAD_VALUE();
+        cfg->module_shm_size = v;
+    } else if (!strcmp(words[0], "audit_log")) {
+        REQUIRE(2);
+        if (!words[1][0] ||
+            copy_string(cfg->audit_log, sizeof(cfg->audit_log), words[1]))
             BAD_VALUE();
     } else if (!strcmp(words[0], "tls_handshake_offload")) {
         REQUIRE(2);
@@ -2548,6 +2561,12 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
             resolve_relative(cfg->log_file, sizeof(cfg->log_file),
                              resolve_path)) {
             snprintf(error, error_len, "log_file path is too long");
+            return -1;
+        }
+        if (cfg->audit_log[0] &&
+            resolve_relative(cfg->audit_log, sizeof(cfg->audit_log),
+                             resolve_path)) {
+            snprintf(error, error_len, "audit_log path is too long");
             return -1;
         }
         if (cfg->proxy_tls_ca[0] &&
