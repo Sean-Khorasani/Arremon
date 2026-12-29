@@ -17,6 +17,38 @@ make module-wasmtime      # optional wasmtime component/Proxy-Wasm helper + fixt
 make test                 # builds modules, runs core + module probes
 ```
 
+## Core-only vs modular examples
+
+The core binary works by itself with no modules, and the same binary loads
+native modules at runtime when a config contains `module` blocks. Three small,
+runnable examples under [`examples/`](../examples/README.md) show the boundary:
+
+| Example | Config | What it demonstrates |
+|---|---|---|
+| [`examples/core-only/`](../examples/core-only/README.md) | no `module` blocks | Minnow alone: static site, cache/ETag, `/healthz`, `/metrics`, admin socket and graceful stop on `:8099` |
+| [`examples/with-modules/`](../examples/with-modules/README.md) | `auth_basic`, `waf`, `ratelimit_shared` | Three native modules without rebuilding core: `401` Basic auth, `403` WAF block, cross-worker `429` rate limit on `:8097` |
+| [`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md) | `lb_policy`, `cache_disk`, `cache_policy` | Provider hooks in the proxy path: `least_conn` pool over two Python upstreams, disk-backed response cache and Cache-Control/Set-Cookie/Vary policy on `:8093` |
+
+```sh
+make                                   # stripped core binary (~1.24 MB, mbedTLS default)
+sh examples/core-only/start.sh         # no modules required
+sh examples/core-only/stop.sh
+
+make modules                           # optional first-party shared libraries
+sh examples/with-modules/start.sh      # script exports MF_MODULE_DIR for you
+sh examples/with-modules/stop.sh
+
+sh examples/proxy-pool-cache/start.sh  # starts two small backends too
+sh examples/proxy-pool-cache/stop.sh
+
+python3 test/examples_probe.py ./minnow  # automated smoke test of all three
+```
+
+The example scripts honor `MINNOW_BIN=/path/to/minnow` (default
+`<repo>/minnow`) and only free the ports they own. Release bundles mirror the
+first two examples as `core-only` and `modular-static`; the other release
+bundles are `static-site`, `web-app`, `api-gateway` and `reverse-proxy`.
+
 ## Build artifacts
 
 Each module is a shared library plus a hash manifest:
@@ -303,7 +335,8 @@ module auth_basic {
 ```
 
 Wrong/missing credentials return `401` with `WWW-Authenticate: Basic
-realm="..."`; valid credentials inject `header` (default `X-Auth-User`).
+realm="..."`; valid credentials inject `header` (default `X-Auth-User`) into
+the request passed to upstreams.
 
 ### `oidc` — OIDC/JWT bearer validation and browser login
 

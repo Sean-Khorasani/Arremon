@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Minnow with modules — protected</title>
+<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:760px;margin:3rem auto;padding:0 1rem;line-height:1.55;color:#e6edf7;background:#0b1220}code{color:#9bd1ff}pre{background:#08101d;border:1px solid #20304a;padding:.9rem;border-radius:8px;overflow:auto}a{color:#7cc4ff}</style>
+</head><body>
+<h1>Protected landing page</h1>
+<p>You reached this page with HTTP Basic credentials (<code>alice:secret</code>).
+Three first-party modules are active around this static core:</p>
+<ul>
+  <li><strong>auth_basic</strong> — blocks unauthenticated requests with <code>401</code>; sets <code>X-Auth-User: alice</code> on the upstream request</li>
+  <li><strong>waf</strong> — blocks <code>/blocked</code> with <code>403</code> and matches request paths before static lookup</li>
+  <li><strong>ratelimit_shared</strong> — allows 10 protected requests per 60 s per client IP across workers, then returns <code>429</code></li>
+</ul>
+<p>Open the <a href="/public/">public page</a> (no auth, no rate limit).</p>
+<pre>curl -s http://127.0.0.1:8097/public/
+curl -i http://127.0.0.1:8097/
+curl -i -u alice:secret http://127.0.0.1:8097/
+curl -i -u alice:secret http://127.0.0.1:8097/blocked</pre>
+</body></html>

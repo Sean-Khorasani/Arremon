@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Minnow proxy pool + disk cache</title>
+<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:780px;margin:3rem auto;padding:0 1rem;line-height:1.55;color:#e6edf7;background:#0b1220}code{color:#9bd1ff}pre{background:#08101d;border:1px solid #20304a;padding:.9rem;border-radius:8px;overflow:auto}</style>
+</head><body>
+<h1>Proxy pool + disk response cache</h1>
+<p>This site combines three provider-hook modules:</p>
+<ul>
+<li><code>lb_policy</code> with <code>least_conn</code> across two HTTP backends</li>
+<li><code>cache_disk</code> persisting cached GET responses in <code>/tmp/minnow-proxy-pool-cache/disk-cache</code></li>
+<li><code>cache_policy</code> with <code>respect_headers</code> for Cache-Control/Set-Cookie/Vary</li>
+</ul>
+<pre>curl -s http://127.0.0.1:8093/api/hello
+curl -s http://127.0.0.1:8093/api/hello        # served from disk cache
+for i in 1 2; do curl -s "http://127.0.0.1:8093/api/slow?slow=1&n=$i" & done; wait</pre>
+</body></html>

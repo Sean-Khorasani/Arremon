@@ -12,6 +12,7 @@
 CC      ?= gcc
 CROSS_COMPILE ?=
 CC      := $(CROSS_COMPILE)$(CC)
+STRIP   ?= strip
 CFLAGS  ?= -O2 -Wall -Wextra -g0 -ffunction-sections -fdata-sections -ffile-prefix-map=$(CURDIR)=. $(if $(SOURCE_DATE_EPOCH),-D__SOURCE_DATE_EPOCH__=$(SOURCE_DATE_EPOCH),)
 LDFLAGS ?=
 PREFIX  ?= /usr/local
@@ -98,6 +99,9 @@ FORCE:
 
 $(TARGET): $(OBJS) $(TLS_DEPS) $(TLS_STAMP)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--gc-sections -o $@ $(LINK_OBJS) $(TLS_LIBS) $(LDFLAGS) -ldl
+	@if [ "$(KEEP_SYMBOLS)" != "1" ] && [ -z "$(findstring -fsanitize,$(CFLAGS))" ] && command -v $(STRIP) >/dev/null 2>&1; then \
+		$(STRIP) --strip-all $@; \
+	fi
 
 MBEDTLS_PATCHES := $(wildcard $(MBEDTLS_DIR)/patches/*.patch)
 $(MBEDTLS_A): $(MBEDTLS_DIR)/Makefile $(MBEDTLS_PATCHES) $(MBEDTLS_DIR)/entropy_alt.c $(wildcard $(MBEDTLS_DIR)/library/*.c $(MBEDTLS_DIR)/library/*.h $(MBEDTLS_DIR)/include/mbedtls/*.h)

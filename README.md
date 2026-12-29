@@ -22,7 +22,7 @@ the C library and the selected TLS implementation.
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
 | **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression and ACME HTTP-01 challenge serving |
 | **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads, certificate-change reloads with renewal hooks, HTTP/2 server push and graceful shutdown |
-| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF (inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01, OIDC/JWT, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto provider, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers |
+| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF + optional ModSecurity bridge (inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01, OIDC/JWT + browser PKCE login, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto provider, Vault secrets, Redis sessions, upstream protocols (SCGI/uWSGI/AJP), LB policies, disk cache, shared rate limiter, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers/proxy |
 | **Reliability** | Strict request and header bounds, fail-closed configuration validation, graceful timeout handling and predictable resource usage |
 
 ## Quick Start
@@ -37,15 +37,26 @@ the C library and the selected TLS implementation.
 
 ```sh
 # Default: vendored mbedTLS 3.6.5 linked statically (TLS only; `make release`
-# builds fully static Linux executables)
+# builds fully static Linux executables). `make` strips the binary by default
+# (~1.24 MB on x86_64); use KEEP_SYMBOLS=1 to keep the symbol table.
 make
 
-# OpenSSL backend (system libssl/libcrypto)
+# Optional first-party modules (shared libraries under build/modules/)
+make modules
+
+# OpenSSL backend (system libssl/libcrypto) — dynamically linked release is
+# about 0.72–0.75 MB stripped
 make TLS_BACKEND=openssl
 
 # OpenSSL from a custom prefix (adds include/library paths and RUNPATH)
 make TLS_BACKEND=openssl OPENSSL_PREFIX=/path/to/openssl
 ```
+
+The core binary works standalone with no modules. The three quickest
+examples are `examples/core-only/` (Minnow alone), `examples/with-modules/`
+(core + Basic auth/WAF/shared rate limiter) and
+`examples/proxy-pool-cache/` (core + least-conn pool/disk cache/cache policy);
+all three are smoke-tested by `python3 test/examples_probe.py ./minnow`.
 
 `./minnow --tls-features` prints the selected backend and capability flags:
 
@@ -721,7 +732,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (993 checks with the optional wasmtime/Proxy-Wasm helper built; 967 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity dlopen bridge, shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (1,009 checks with the optional wasmtime/Proxy-Wasm helper built; 983 without it, including 16 example-project smoke checks): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation, standalone/modular examples, and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity dlopen bridge, shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -733,10 +744,11 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 | `make fuzz`, `make fuzz-libfuzzer FUZZ_SECONDS=30`, `make fuzz-afl` | Deterministic parser stress, libFuzzer and AFL++ targets |
 | `make check` | Build, `make test`, static analysis and ASan/UBSan |
 
-`make test` needs `python3`, `node` and the `openssl` CLI, and uses fixed
-loopback ports starting at `18080` (plus `3000`/`9000` for the demo
-backends). The QA runner skips steps whose tools are not installed and
-reports `QA-PASS`/`QA-SKIP`/`QA-FAIL` per step. See
+`make test` needs `python3`, `node`, `curl`, `fuser` and the `openssl` CLI,
+and uses fixed loopback ports starting at `18080` (plus `3000`/`9000` for the
+demo backends and `8093`/`8097`/`8099`/`9111`/`9112` for the example smoke
+tests). The QA runner skips steps whose tools are not installed and reports
+`QA-PASS`/`QA-SKIP`/`QA-FAIL` per step. See
 [`docs/TESTING.md`](docs/TESTING.md) for every probe, its requirements and
 runner environment variables.
 
@@ -781,7 +793,10 @@ Additional Minnow measurements:
 | HTTP/3 vs Caddy (four workers, 8 connections) | 3.20x / 1.44x / 1.51x |
 | Compression sidecar `.br` vs dynamic gzip (64 KiB) | 252,080 vs 170,753 req/s (1.48x) |
 | wrk closed-loop, static 1 KiB c=20 | 298,458 req/s; p50 33 µs, p99 236 µs |
-| Binary size (LTO stripped OpenSSL 4.1.1 zlib release) | 477,424 B |
+| Binary size (LTO stripped OpenSSL 4.1.1 zlib release) | 752,280 B |
+| Binary size (LTO stripped OpenSSL 3.0.13 release) | 715,416 B |
+| Binary size (default `make` mbedTLS, dynamic libc, stripped) | 1,235,608 B |
+| Binary size (fully static mbedTLS release) | 2,170,704 B |
 | Idle RSS (full TLS/QUIC configuration) | 9,800 KiB |
 
 `wrk` and `ab` are closed-loop load generators; tail numbers are observed
@@ -806,9 +821,10 @@ builds and `make modules` stay dependency-free. See `docs/MODULES.md`,
 
 ## Releases and Example Bundles
 
-Release verification covers four Linux variants, four self-contained example
-bundles, and `.deb`/`.rpm` packages containing the binary, modules, manifests
-and public module headers.
+Release verification covers four Linux variants, six self-contained example
+bundles, and full + minimal `.deb`/`.rpm` packages. The full package includes
+the binary, modules, manifests and public module headers; the minimal package
+installs only the core binary, default config and man page.
 
 `make release` (or `scripts/build_releases.sh`) builds every release available
 on the current host, strips each binary, creates self-contained example bundles
@@ -826,10 +842,13 @@ release/
 │   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-dynamic/
 │   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-zlib-dynamic/
 │   └── packages/
-│       ├── minnow_0.6_amd64.deb
-│       └── minnow-0.6-1.x86_64.rpm
+│       ├── minnow_0.6_amd64.deb          # full (modules + headers)
+│       ├── minnow-minimal_0.6_amd64.deb  # core only
+│       └── minnow*.rpm
 ├── bundles/
 │   ├── minnow-0.6-static-site-linux-x86_64/
+│   ├── minnow-0.6-core-only-linux-x86_64/
+│   ├── minnow-0.6-modular-static-linux-x86_64/
 │   ├── minnow-0.6-web-app-linux-x86_64/
 │   ├── minnow-0.6-api-gateway-linux-x86_64/
 │   └── minnow-0.6-reverse-proxy-linux-x86_64/
@@ -844,20 +863,27 @@ release/
   libraries discovered on the host.
 - Each example bundle includes its own `minnow` binary, preconfigured
   `minnow.conf`, `start.sh`, `stop.sh`, README and required application files.
-- The example bundles cover a **static website**, a **web app** (React UI +
-  Node.js backend), an **API gateway** (TLS SNI + API keys/rate limits/header
-  transforms) and a **reverse proxy** with live SSE streaming.
+- The six example bundles cover a **core-only static site**, a **modular
+  static site** (`auth_basic`/`waf`/`ratelimit_shared`), a **static showcase
+  website**, a **web app** (React UI + Node.js backend), an **API gateway**
+  (TLS SNI + API keys/rate limits/header transforms) and a **reverse proxy**
+  with live SSE streaming.
 - Set `RELEASE_DIR=/path`, `EXTRA_OPENSSL_PREFIXES="/opt/ssl ..."` or `JOBS=N`
   to customize a release build.
 - `bash scripts/build_deb.sh [TLS_BACKEND] [VERSION]` and
   `bash scripts/build_rpm.sh [TLS_BACKEND] [VERSION]` build distribution
   packages (default version from `src/common.h`) that install
   `/usr/bin/minnow`, `/etc/minnow/minnow.conf` (marked as a configuration
-  file) and `man/minnow.8`. They are written to
-  `release/<platform>/packages/`; `make release` builds them automatically
-  when `dpkg-deb`/`rpmbuild` are installed and includes them in
+  file) and `man/minnow.8`. By default they are the full `minnow` packages
+  including modules/manifests/headers; set `MINNOW_VARIANT=minimal` to build
+  the core-only `minnow-minimal` packages. They are written to
+  `release/<platform>/packages/`; `make release` builds both variants
+  automatically when `dpkg-deb`/`rpmbuild` are installed and includes them in
   `release/SHA256SUMS`. A systemd unit is provided in
-  `scripts/minnow.service`, and a minimal container image in `Dockerfile`.
+  `scripts/minnow.service`, a minimal/core-only container image in
+  `Dockerfile` (`docker build -t minnow:minimal .`), and a full
+  modules+headers image in `Dockerfile.full`
+  (`docker build -f Dockerfile.full -t minnow:full .`).
 
 ## Architecture
 
@@ -907,11 +933,15 @@ third-party/    vendored mbedTLS and ACME test/reference tooling
 
 ## Examples
 
-Fifteen runnable examples live under [`examples/`](examples/README.md), each
-with its own README and start scripts.
+Eighteen runnable examples live under [`examples/`](examples/README.md), each
+with its own README and start scripts. Start with the three standalone/module
+stepping stones:
 
 | Port | Example | Shows |
 |---:|---|---|
+| 8099 | `examples/core-only/` | **Minnow alone**: core binary, static site, `/healthz`, `/metrics`, no modules |
+| 8097 | `examples/with-modules/` | **Core + few modules**: `auth_basic`, `waf`, `ratelimit_shared` |
+| 8093 | `examples/proxy-pool-cache/` | `lb_policy least_conn`, `cache_disk`, `cache_policy` with two backends |
 | 8080 | `examples/webui/` | React UI + Node backend, SSE streaming chat |
 | 8081 | `examples/php-guestbook/` | PHP-FPM over FastCGI |
 | 8082 | `examples/cgi-retro/` | CGI/1.1 via `fcgiwrap` |
@@ -951,9 +981,9 @@ pool by default (memory-BIO handshake, bounded by `header_timeout`) and kTLS
 can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
-`docs/MODULARITY_PLAN.md` for the architecture and explicit scope/deferrals
-(ADR 0007 for remaining P6 provider hooks and ADR 0008 for accepted
-WAF/OIDC boundary scope and hardening evidence).
+`docs/MODULARITY_PLAN.md` for the architecture and verification snapshot.
+All P5–P7 catalog modules and provider hooks are implemented (ADR 0007 and
+ADR 0008 record the implemented scope and hardening evidence).
 
 ## Limitations and Scope
 

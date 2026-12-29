@@ -225,14 +225,19 @@ model with `.dcb`/`.dcz` files.
 ### Footprint
 
 Release builds use `-O2 -flto -ffunction-sections -fdata-sections
--Wl,--gc-sections` and are stripped:
+-Wl,--gc-sections` and are stripped. Current measured sizes on x86_64:
 
 | Variant | Stripped size |
 |---|---:|
-| mbedTLS 3.6.5, fully static ELF | 1,813,840 B |
-| OpenSSL 3.0.13, dynamic | 444,656 B |
-| OpenSSL 4.1.1, dynamic | 477,424 B |
-| OpenSSL 4.1.1 + zlib, dynamic | 477,424 B |
+| mbedTLS 3.6.5, fully static ELF | 2,170,704 B |
+| OpenSSL 3.0.13, dynamic | 715,416 B |
+| OpenSSL 4.1.1, dynamic | 752,280 B |
+| OpenSSL 4.1.1 + zlib, dynamic | 752,280 B |
+| Default `make` mbedTLS (dynamic libc, stripped by default) | 1,235,608 B |
+
+The default `make` build is stripped (~1.24 MB) unless `KEEP_SYMBOLS=1` is set.
+The fully static mbedTLS release embeds all of mbedTLS plus a static C runtime,
+which is why it is larger than the dynamically linked OpenSSL variants.
 
 Idle RSS for the full TLS/HTTP2/QUIC configuration is about 9,800 KiB;
 active RSS after the mixed benchmark matrix is about 10,688 KiB.
@@ -243,7 +248,7 @@ The small end-to-end probe (`bench_probe.py`) reports:
 
 | Metric | Result |
 |---|---:|
-| Binary size | 477,424 B |
+| Binary size | 752,280 B |
 | Idle RSS (TLS/HTTP2/QUIC configuration) | 9,800 KiB |
 | HTTP/1.1 keep-alive probe | ~17,721 req/s |
 | TLS 1.3 keep-alive probe | ~14,918 req/s |

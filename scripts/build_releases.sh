@@ -449,6 +449,9 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SLUG="@SLUG@"
 BIN="$HERE/minnow"
 CONF="$HERE/minnow.conf"
+if [ -d "$HERE/modules" ]; then
+    export MF_MODULE_DIR="$HERE/modules"
+fi
 ADMIN="/tmp/minnow-bundle-${SLUG}-admin.sock"
 PIDFILE="/tmp/minnow-bundle-${SLUG}-minnow.pid"
 LOGFILE="/tmp/minnow-bundle-${SLUG}.log"
@@ -600,6 +603,156 @@ sh stop.sh           # graceful shutdown
 Runtime log: \`/tmp/minnow-bundle-static-site.log\`. Stop uses the admin socket
 \`/tmp/minnow-bundle-static-site-admin.sock\` for a graceful shutdown.
 Edit \`minnow.conf\` to change the port, bind address, cache or logging.
+EOF
+    finalize_bundle "$dir" "$name"
+}
+
+# --- 1b. core-only quickstart bundle ----------------------------------------
+make_core_only_bundle() {
+    local slug="core-only"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir; dir=$(init_bundle_dir "$slug")
+    cp -a "$ROOT/examples/core-only/public" "$dir/public"
+    cat > "$dir/minnow.conf" <<EOF
+# Minnow — core-only standalone static bundle (no modules, no backend).
+workers 2
+max_connections 256
+admin_listen /tmp/minnow-bundle-${slug}-admin.sock
+log_level info
+server {
+    listen 127.0.0.1:8084
+    server_name localhost
+    root public
+    index index.html
+    cache_size 8m
+    cache_file_max 256k
+    cache_entries 128
+    cache_revalidate 1
+    cache_max_age 60
+    health_path /healthz
+    metrics_path /metrics
+}
+EOF
+    write_bundle_scripts "$dir" "$slug" "core-only" \
+        "http://127.0.0.1:8084/healthz" "" "http://127.0.0.1:8084/" \
+        'echo "  Endpoints: /, /healthz, /metrics (no modules, no backend)"'
+    cat > "$dir/README.md" <<EOF
+# Minnow ${VERSION} — Core-Only Quickstart Bundle
+
+A self-contained standalone static website served by the core Minnow
+binary alone: no modules directory, no backend, no external runtime.
+
+## Run
+
+\`\`\`sh
+sh start.sh          # starts Minnow on http://127.0.0.1:8084/
+curl -i http://127.0.0.1:8084/
+curl -i http://127.0.0.1:8084/healthz
+curl -s http://127.0.0.1:8084/metrics | head
+sh stop.sh           # graceful shutdown
+\`\`\`
+
+Edit \`minnow.conf\` to change the port, root or cache settings. The same
+binary also supports modules when they are installed separately; see the
+modular-static bundle and \`docs/MODULES.md\`.
+EOF
+    finalize_bundle "$dir" "$name"
+}
+
+# --- 1c. modular static bundle (auth_basic + waf + ratelimit_shared) ---------
+make_modular_static_bundle() {
+    local slug="modular-static"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir; dir=$(init_bundle_dir "$slug")
+    cp -a "$ROOT/examples/with-modules/public" "$dir/public"
+    mkdir -p "$dir/modules"
+    local m
+    for m in auth_basic waf ratelimit_shared; do
+        [ -f "$ROOT/build/modules/libminnow_mod_${m}.so" ] || die "missing module $m for modular-static bundle"
+        cp "$ROOT/build/modules/libminnow_mod_${m}.so" "$dir/modules/"
+        if [ -f "$ROOT/build/modules/libminnow_mod_${m}.so.manifest" ]; then
+            cp "$ROOT/build/modules/libminnow_mod_${m}.so.manifest" "$dir/modules/"
+        fi
+    done
+    cat > "$dir/minnow.conf" <<EOF
+# Minnow — modular static bundle (core + auth_basic + waf + ratelimit_shared).
+workers 2
+max_connections 256
+admin_listen /tmp/minnow-bundle-${slug}-admin.sock
+log_level info
+module auth_basic {
+    realm "Minnow Modules Demo"
+    allow_path /public
+    allow_path /healthz
+    header X-Auth-User
+    user alice secret
+}
+module waf {
+    mode block
+    preset on
+    allow_path /healthz
+    block_regex "^/blocked"
+}
+module ratelimit_shared {
+    limit 10
+    window 60
+    scope ip
+    action block
+    allow_path /public
+    allow_path /healthz
+}
+server {
+    listen 127.0.0.1:8085
+    server_name localhost
+    root public
+    index index.html
+    cache_size 8m
+    cache_file_max 256k
+    cache_entries 128
+    cache_revalidate 1
+    cache_max_age 0
+    health_path /healthz
+    metrics_path /metrics
+}
+EOF
+    write_bundle_scripts "$dir" "$slug" "modular-static" \
+        "http://127.0.0.1:8085/healthz" "" "http://127.0.0.1:8085/" \
+        'echo "  Public:    http://127.0.0.1:8085/public/"\necho "  Protected: http://127.0.0.1:8085/ (alice / secret)"\necho "  WAF block: http://127.0.0.1:8085/blocked (403)"'
+    cat > "$dir/README.md" <<EOF
+# Minnow ${VERSION} — Modular Static Bundle
+
+Demonstrates the core binary plus three optional native modules loaded from
+the bundled \`modules/\` directory:
+
+- \`auth_basic\` — 401 challenge unless authenticated (\`alice\` / \`secret\`);
+  \`/public/\` and \`/healthz\` are exempt via \`allow_path\`
+- \`waf\` — request inspection blocks \`/blocked\` with 403
+- \`ratelimit_shared\` — 10 protected requests per 60 seconds per client IP,
+  shared across both workers via the SHM KV store
+
+The bundle start script exports \`MF_MODULE_DIR\` pointing at the bundled
+\`modules/\` directory so the config works from any directory.
+
+## Run
+
+\`\`\`sh
+sh start.sh
+curl -s http://127.0.0.1:8085/public/                 # 200 without auth
+curl -i http://127.0.0.1:8085/                        # 401 challenge
+curl -i -u alice:secret http://127.0.0.1:8085/        # 200
+curl -i -u alice:secret http://127.0.0.1:8085/blocked # 403 WAF
+sh stop.sh
+\`\`\`
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| \`minnow\` | Stripped, fully static core binary (mbedTLS 3.6.5) |
+| \`modules/\` | \`auth_basic\`, \`waf\`, \`ratelimit_shared\` libraries + manifests |
+| \`minnow.conf\` | Module blocks, document root and cache settings |
+| \`public/\` | Protected landing page, public page and blocked path |
+| \`start.sh\` / \`stop.sh\` | Lifecycle helpers |
 EOF
     finalize_bundle "$dir" "$name"
 }
@@ -1020,6 +1173,48 @@ test_static_site_bundle() {
     say "Tested bundle static-site: start, static pages, wasm asset, graceful stop"
 }
 
+test_core_only_bundle() {
+    local slug="core-only"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    local body
+    body=$(curl -fsS "http://127.0.0.1:8084/")
+    printf '%s' "$body" | grep -q 'Minnow without modules' || { echo "core-only landing page bad"; return 1; }
+    curl -fsS "http://127.0.0.1:8084/healthz" | grep -q '"ok"' || { echo "core-only healthz bad"; return 1; }
+    curl -fsS "http://127.0.0.1:8084/metrics" | grep -q 'minnow_up' || { echo "core-only metrics bad"; return 1; }
+    local code
+    code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8084/missing")
+    [ "$code" = "404" ] || { echo "core-only missing expected 404 got $code"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    bundle_was_stopped "$slug" || { echo "core-only left pidfiles"; return 1; }
+    assert_port_closed 8084 || { echo "core-only port still open"; return 1; }
+    say "Tested bundle core-only: static page, /healthz, /metrics, 404, graceful stop"
+}
+
+test_modular_static_bundle() {
+    local slug="modular-static"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    local code
+    curl -fsS "http://127.0.0.1:8085/healthz" >/dev/null || { echo "modular healthz failed"; return 1; }
+    curl -fsS "http://127.0.0.1:8085/public/" | grep -q 'Public page' || { echo "modular public page bad"; return 1; }
+    code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8085/")
+    [ "$code" = "401" ] || { echo "modular anon expected 401 got $code"; return 1; }
+    curl -fsS -u alice:secret "http://127.0.0.1:8085/" | grep -q 'Protected landing page' || { echo "modular auth page bad"; return 1; }
+    code=$(curl -sS -u alice:secret -o /dev/null -w '%{http_code}' "http://127.0.0.1:8085/blocked")
+    [ "$code" = "403" ] || { echo "modular WAF expected 403 got $code"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    bundle_was_stopped "$slug" || { echo "modular-static left pidfiles"; return 1; }
+    assert_port_closed 8085 || { echo "modular-static port still open"; return 1; }
+    say "Tested bundle modular-static: auth 401/200, WAF 403, public allow_path, stop"
+}
+
 test_web_app_bundle() {
     local slug="web-app"
     local name="minnow-${VERSION}-${slug}-${PLATFORM}"
@@ -1100,11 +1295,15 @@ test_reverse_proxy_bundle() {
 if [ "$SKIP_BUNDLES" != "1" ]; then
     say "Creating example bundles (binary: $MBEDTLS_BIN)"
     make_static_site_bundle
+    make_core_only_bundle
+    make_modular_static_bundle
     make_web_app_bundle
     make_api_gateway_bundle
     make_reverse_proxy_bundle
     if [ "$SKIP_SMOKE" != "1" ]; then
         test_static_site_bundle || die "bundle test failed: static-site"
+        test_core_only_bundle || die "bundle test failed: core-only"
+        test_modular_static_bundle || die "bundle test failed: modular-static"
         test_web_app_bundle || die "bundle test failed: web-app"
         test_api_gateway_bundle || die "bundle test failed: api-gateway"
         test_reverse_proxy_bundle || die "bundle test failed: reverse-proxy"
@@ -1116,8 +1315,10 @@ if [ "$SKIP_PACKAGES" != "1" ]; then
     mkdir -p "$OUT/.build-logs"
     if command -v dpkg-deb >/dev/null 2>&1; then
         say "Building Debian package"
-        if ! RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
-                bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION" \
+        if ! { RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
+                bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION" && \
+               RELEASE_DIR="$OUT" MINNOW_VARIANT=minimal \
+                bash "$ROOT/scripts/build_deb.sh" mbedtls "$VERSION"; } \
                 >"$OUT/.build-logs/packages-deb.log" 2>&1; then
             tail -20 "$OUT/.build-logs/packages-deb.log"
             die "Debian package build failed"
@@ -1127,8 +1328,10 @@ if [ "$SKIP_PACKAGES" != "1" ]; then
     fi
     if command -v rpmbuild >/dev/null 2>&1; then
         say "Building RPM package"
-        if ! RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
-                bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION" \
+        if ! { RELEASE_DIR="$OUT" MINNOW_MODULES_DIR="$(dirname "$MBEDTLS_BIN")/modules" \
+                bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION" && \
+               RELEASE_DIR="$OUT" MINNOW_VARIANT=minimal \
+                bash "$ROOT/scripts/build_rpm.sh" mbedtls "$VERSION"; } \
                 >"$OUT/.build-logs/packages-rpm.log" 2>&1; then
             tail -20 "$OUT/.build-logs/packages-rpm.log"
             die "RPM package build failed"
@@ -1185,7 +1388,7 @@ fi
     if [ -d "$OUT/$PLATFORM/packages" ] && ls "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm >/dev/null 2>&1; then
         echo "## Platform packages"
         echo
-        echo "Distribution packages (mbedTLS build) install \`/usr/bin/minnow\`, \`/etc/minnow/minnow.conf\` and \`man/minnow.8\`:"
+        echo "Distribution packages (mbedTLS build) install \`/usr/bin/minnow\`, \`/etc/minnow/minnow.conf\` and \`man/minnow.8\`; \`minnow\` includes bundled modules and headers while \`minnow-minimal\` installs only the core binary/config/man page:"
         echo
         for p in "$OUT/$PLATFORM/packages/"*.deb "$OUT/$PLATFORM/packages/"*.rpm; do
             [ -f "$p" ] && echo "- \`$PLATFORM/packages/$(basename "$p")\`"

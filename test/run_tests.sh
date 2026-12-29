@@ -2926,6 +2926,27 @@ else
     bad "module system: module build artifacts missing (run make modules)"
 fi
 
+# --- Standalone / modular / proxy-pool examples ---------------------------
+echo
+echo "--- Example projects ---"
+EX_RC=0
+EX_OUT=$(python3 test/examples_probe.py "$WS" 2>$TMP/examples.err) || EX_RC=$?
+while IFS= read -r qline; do
+    case "$qline" in
+        EX-PASS\ *)
+            ok "examples: ${qline#EX-PASS }"
+            ;;
+        EX-FAIL\ *)
+            bad "examples: ${qline#EX-FAIL }"
+            ;;
+    esac
+done <<EOF
+$EX_OUT
+EOF
+if [ "$EX_RC" -ne 0 ]; then
+    bad "examples_probe exited rc=$EX_RC ($(head -2 $TMP/examples.err))"
+fi
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

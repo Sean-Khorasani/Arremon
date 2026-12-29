@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minnow core-only quickstart</title>
+<style>
+  :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; }
+  body { margin: 0; background: #0b1220; color: #e6edf7; line-height: 1.55; }
+  main { max-width: 820px; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  h1 { font-size: 2.2rem; margin: 0 0 .25rem; letter-spacing: -.03em; }
+  .tag { display: inline-block; background: #17351f; color: #8ff0a4; border: 1px solid #2f6b3d;
+         padding: .2rem .55rem; border-radius: 999px; font-size: .78rem; }
+  .card { background: #111a2b; border: 1px solid #26344c; border-radius: 12px; padding: 1rem 1.2rem; margin: 1rem 0; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  code { color: #9bd1ff; }
+  pre { background: #08101d; border: 1px solid #20304a; border-radius: 8px; padding: .9rem; overflow: auto; }
+  a { color: #7cc4ff; }
+  ul { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">core-only · no modules</span>
+  <h1>Minnow without modules</h1>
+  <p>This page is served by the Minnow core binary alone. There are no
+  <code>module</code> blocks in <code>minnow.conf</code>, no module directory
+  needed, and no backend processes.</p>
+  <div class="card">
+    <strong>What is active here</strong>
+    <ul>
+      <li>Static file serving with the bounded in-memory/LRU cache</li>
+      <li>ETag / <code>If-None-Match</code> revalidation and <code>Cache-Control</code></li>
+      <li><code>/healthz</code> health endpoint and <code>/metrics</code> Prometheus endpoint</li>
+      <li>Two worker processes, admin control socket and graceful shutdown</li>
+      <li>HTTP/2 prior-knowledge support is also compiled into this same core binary</li>
+    </ul>
+  </div>
+  <h2>Try it</h2>
+<pre>curl -i http://127.0.0.1:8099/
+curl -i http://127.0.0.1:8099/healthz
+curl -s http://127.0.0.1:8099/metrics | head
+curl -i -H 'If-None-Match: "$ETAG"' http://127.0.0.1:8099/</pre>
+  <p>Next, compare with <code>examples/with-modules/</code> in the repository
+  to add authentication, WAF inspection and shared rate limiting without
+  changing the core binary.</p>
+</main>
+</body>
+</html>

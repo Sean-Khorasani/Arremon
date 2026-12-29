@@ -11,19 +11,21 @@ if ! command -v rpmbuild >/dev/null 2>&1; then
 fi
 TOPDIR=/tmp/minnow-rpmbuild
 MOD_DIR="${MINNOW_MODULES_DIR:-$ROOT/build/modules}"
+VARIANT="${MINNOW_VARIANT:-full}"
+if [ "$VARIANT" = "minimal" ]; then PKG_NAME=minnow-minimal; else PKG_NAME=minnow; fi
 rm -rf "$TOPDIR"; mkdir -p "$TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 cd "$ROOT"
 make TLS_BACKEND="$TLS" -j"$(nproc)"
 mkdir -p "$TOPDIR/SOURCES/minnow-$VER/man"
 cp minnow minnow.conf "$TOPDIR/SOURCES/minnow-$VER/"
 cp man/minnow.8 "$TOPDIR/SOURCES/minnow-$VER/man/"
-if [ -d "$MOD_DIR" ] && ls "$MOD_DIR"/*.so >/dev/null 2>&1; then
+if [ "$VARIANT" != "minimal" ] && [ -d "$MOD_DIR" ] && ls "$MOD_DIR"/*.so >/dev/null 2>&1; then
     mkdir -p "$TOPDIR/SOURCES/minnow-$VER/modules" "$TOPDIR/SOURCES/minnow-$VER/include/minnow"
     cp "$MOD_DIR"/*.so "$MOD_DIR"/*.manifest "$TOPDIR/SOURCES/minnow-$VER/modules/"
     cp include/minnow/*.h "$TOPDIR/SOURCES/minnow-$VER/include/minnow/"
 fi
 cat > "$TOPDIR/SPECS/minnow.spec" <<SPEC
-Name: minnow
+Name: $PKG_NAME
 Version: $VER
 Release: 1%{?dist}
 Summary: Fast compact web server for modern protocols
@@ -49,12 +51,14 @@ fi
 /usr/bin/minnow
 %config(noreplace) /etc/minnow/minnow.conf
 /usr/share/man/man8/minnow.8*
-/usr/lib/minnow/modules
-/usr/include/minnow
+%{?with_modules:/usr/lib/minnow/modules}
+%{?with_modules:/usr/include/minnow}
 SPEC
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 OUT="${RELEASE_DIR:-$ROOT/release}/$PLATFORM/packages"
 mkdir -p "$OUT"
-rpmbuild --define "_topdir $TOPDIR" -bb "$TOPDIR/SPECS/minnow.spec"
+RPM_DEFS=()
+if [ "$VARIANT" != "minimal" ]; then RPM_DEFS+=(--define "with_modules 1"); fi
+rpmbuild --define "_topdir $TOPDIR" "${RPM_DEFS[@]}" -bb "$TOPDIR/SPECS/minnow.spec"
 cp "$TOPDIR"/RPMS/*/*.rpm "$OUT/" 2>/dev/null || true
 echo "rpm build done: $(ls -1 "$OUT"/*.rpm 2>/dev/null | tail -1)"

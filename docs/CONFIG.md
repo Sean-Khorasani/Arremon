@@ -95,6 +95,12 @@ trust keys in `module_trust_dir` (invalid signatures are always rejected).
 Set `require_signed_modules 1` to require signatures; sign manifests with
 `scripts/sign_module_manifest.sh`.
 
+Runnable configurations showing the core-only baseline and optional modules
+live in [`examples/core-only/`](../examples/core-only/README.md),
+[`examples/with-modules/`](../examples/with-modules/README.md) and
+[`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md); see
+[`docs/MODULES.md`](MODULES.md) for every module directive.
+
 `minnow reload` stages config/modules per worker, then commits or aborts the
 transaction across all workers as a unit; failed module compiles keep the
 previous config active everywhere. `minnow module list [--json]`, `module

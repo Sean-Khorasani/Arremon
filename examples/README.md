@@ -1,31 +1,64 @@
 # Examples
 
-Fifteen self-contained sample projects that exercise `Minnow`: seven
-backend-driven web apps, one static multi-page showcase, two HTTPS/SNI demos
-(classical and post-quantum TLS), an HTTP/2 multiplexing demo, an RFC 9842
-dictionary-delta demo, a microservices API gateway, a zero-downtime reload demo,
-and one all-in-one config that hosts the app front doors from a single process. Each folder has its own README, config and run scripts; nothing
-depends on npm packages being installed (prebuilt frontend assets are
-included).
+Eighteen self-contained sample projects that exercise `Minnow` from a
+core-only static server up to full multi-module deployments. Each folder has
+its own README, config and run scripts; nothing depends on npm packages being
+installed (prebuilt frontend assets are included where needed).
 
-Build the C server once from the repository root, then run an example's
-scripts:
+## Start here: standalone vs modules
+
+| Goal | Example | Modules | Front door | Backend |
+|---|---|---|---|---|
+| **Minnow alone** (core binary, no modules) | [`core-only/`](core-only/README.md) | none | `:8099` | none |
+| **Minnow + a few modules** (static site) | [`with-modules/`](with-modules/README.md) | `auth_basic`, `waf`, `ratelimit_shared` | `:8097` | none |
+| **Minnow + provider modules** (proxy pool + disk cache) | [`proxy-pool-cache/`](proxy-pool-cache/README.md) | `lb_policy`, `cache_disk`, `cache_policy` | `:8093` | two Python backends `:9111`, `:9112` |
+
+These three are the recommended first examples because they show the core
+boundary explicitly:
+
+- **Core-only** (`core-only/`): `make` builds the stripped `./minnow` binary
+  (about 1.24 MB on x86_64 with vendored mbedTLS); no `module` blocks exist in
+  the config and `make modules` is not required. Static caching, range/ETag
+  requests, `/healthz`, `/metrics` and the admin socket all work out of the
+  box.
+- **Few modules** (`with-modules/`): the same core binary loads three native
+  libraries from `build/modules/` via `MF_MODULE_DIR` (or `module_dir
+  build/modules`): Basic auth protects the site, the WAF blocks `/blocked`,
+  and the shared-memory fixed-window limiter returns `429` over quota across
+  workers.
+- **Provider modules** (`proxy-pool-cache/`): `lb_policy least_conn` spreads
+  concurrent slow requests over two upstreams, `cache_disk` persists GET
+  responses under `/tmp/minnow-proxy-pool-cache/disk-cache`, and
+  `cache_policy respect_headers` applies Cache-Control/Set-Cookie/Vary rules.
 
 ```sh
-make
-sh examples/<example>/start-backend.sh   # web apps only
-sh examples/<example>/start-frontend.sh  # web apps only
-sh examples/static-gallery/start.sh      # static site (single script)
-sh examples/tls_demo/start.sh            # HTTPS + SNI demo on :8443
-sh examples/tls_pq_demo/start.sh         # redirect + classical TLS/PQC on :8094/:8444
-sh examples/http2_demo/start.sh          # HTTP/2 multiplexing on :8096 / :8446
-sh examples/microservices_gateway/start.sh  # gateway + two microservices
-sh examples/zero_downtime_reload/start.sh   # reload demo on :8092
-sh examples/all-in-one/start.sh          # app front doors, one process
+# From the repository root:
+make                       # core binary (stripped ~1.2 MB with mbedTLS)
+sh examples/core-only/start.sh
+sh examples/core-only/stop.sh
+
+sh examples/with-modules/start.sh          # builds modules on demand
+sh examples/with-modules/stop.sh
+
+sh examples/proxy-pool-cache/start.sh     # starts two Python backends too
+sh examples/proxy-pool-cache/stop.sh
+
+# Automated smoke test for all three:
+python3 test/examples_probe.py ./minnow
 ```
+
+Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
+starts its process detached with `setsid nohup`, waits until the port answers,
+and is safe to re-run. Runtime logs go to `/tmp/minnow/`. `stop.sh` asks
+Minnow to quit through its admin socket before falling back to `fuser`.
+
+## Full example catalog
 
 | Example | Type | Front door | Backend | Scripts |
 |---|---|---|---|---|
+| [`core-only/`](core-only/README.md) | Core-only static quickstart | C server `:8099` | none | `start.sh`, `stop.sh` |
+| [`with-modules/`](with-modules/README.md) | Static + 3 modules | C server `:8097` | none | `start.sh`, `stop.sh` |
+| [`proxy-pool-cache/`](proxy-pool-cache/README.md) | Proxy pool + disk cache | C server `:8093` | two Python `:9111`, `:9112` | `start.sh`, `stop.sh` |
 | [`webui/`](webui/README.md) | Web app | C server `:8080` | Node.js LLM proxy `:3999` | `start-backend.sh`, `start-frontend.sh` |
 | [`php-guestbook/`](php-guestbook/README.md) | Web app | C server `:8081` | PHP 8.3 via php-fpm/FastCGI `:9001` | `start-backend.sh`, `start-frontend.sh` |
 | [`cgi-retro/`](cgi-retro/README.md) | Web app | C server `:8082` | C CGI/1.1 via fcgiwrap `:9003` | `start-backend.sh`, `start-frontend.sh` |
@@ -33,7 +66,7 @@ sh examples/all-in-one/start.sh          # app front doors, one process
 | [`sse-dashboard/`](sse-dashboard/README.md) | Web app | C server `:8084` | Node.js SSE source `:4001` | `start-backend.sh`, `start-frontend.sh` |
 | [`fastapi-inventory/`](fastapi-inventory/README.md) | Web app | C server `:8086` | Python 3.12 FastAPI + Uvicorn (SQLite) `:4002` | `start-backend.sh`, `start-frontend.sh` |
 | [`sinatra-linkloom/`](sinatra-linkloom/README.md) | Web app | C server `:8087` | Ruby 3.2 Sinatra + WEBrick (SQLite) `:4003` | `start-backend.sh`, `start-frontend.sh` |
-| [`static-gallery/`](static-gallery/README.md) | Static site | C server `:8085` | none | `start.sh` |
+| [`static-gallery/`](static-gallery/README.md) | Static multi-page showcase | C server `:8085` | none | `start.sh` |
 | [`tls_demo/`](tls_demo/README.md) | HTTPS + SNI demo | C server `:8443` (TLS) | none | `start.sh` |
 | [`tls_pq_demo/`](tls_pq_demo/README.md) | HTTP→HTTPS + classical/PQC TLS | C server `:8094` → redirect, `:8444` (TLS) | none | `start.sh`, `probe.sh`, `gen-certs.sh` |
 | [`http2_demo/`](http2_demo/README.md) | HTTP/2 multiplexing demo | C server `:8096` (h2c) / `:8446` (TLS ALPN h2) | none | `start.sh` |
@@ -42,19 +75,34 @@ sh examples/all-in-one/start.sh          # app front doors, one process
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |
 | [`all-in-one/`](all-in-one/README.md) | Multi-site demo | C server `:8080`-`:8087`, `:8090`, `:8091` | all app backends above | `start.sh` |
 
-Each script frees only the ports it owns (via `fuser -k <port>/tcp`), starts
-its process detached with `setsid nohup`, waits until the port answers, and is
-safe to re-run. Runtime logs go to `/tmp/minnow/`.
+`examples/run_all.sh` starts the front doors from every example directory in
+the background (best-effort; see each README for its exact ports and
+dependencies).
 
-Logging is inspectable in every example, both from config and at runtime:
+## Using modules from an example
+
+Modules are shared libraries built by `make modules` into `build/modules/`.
+A config enables them with `module <name> { ... }` blocks; the loader searches
+`module_dir` directories, `$MF_MODULE_DIR` (colon-separated), `build/modules`,
+`modules` and `/usr/lib/minnow/modules`. The `with-modules` and
+`proxy-pool-cache` start scripts export `MF_MODULE_DIR` automatically so they
+work from any directory. When launching `minnow` yourself from the repository
+root, `build/modules` is already on the default search path.
+
+The complete module catalog (WAF, ModSecurity bridge, OIDC login, LDAP, PKCS#11
+crypto, Vault secrets, Redis sessions, upstream protocols, rate limiter,
+WebTransport proxy, codecs, WASM host, etc.) and every directive are
+documented in [`../docs/MODULES.md`](../docs/MODULES.md).
+
+## Logging in examples
 
 - `tls_pq_demo` and `microservices_gateway` configure per-site logging
   (`log_format json` on one vhost, `common` on the rest); edit `log_level` /
   `log_format` globally or inside a `server { }` block and restart or `reload`.
   `common` lines have no `-` placeholder columns; absent headers log as `""`.
-- `microservices_gateway`, `tls_pq_demo` and `zero_downtime_reload` expose an
-  admin socket; target it explicitly with
-  `./minnow --admin <socket> log_level ...` / `log_format ...` (or set
+- `with-modules`, `proxy-pool-cache`, `microservices_gateway`, `tls_pq_demo`
+  and `zero_downtime_reload` expose an admin socket; target it explicitly
+  with `./minnow --admin <socket> log_level ...` / `log_format ...` (or set
   `MFWS_ADMIN=<socket>` first — without either, CLI verbs try the default
   `/tmp/mfws-admin-<uid>.sock`, which can be stale or another server's socket).
   Commands override per-site config across all workers until restart.
@@ -69,9 +117,12 @@ classical certificates and works on either TLS backend. `tls_pq_demo` and
 `microservices_gateway` generate or ship self-signed certificates for local
 demos; use `--cacert` or `-k` with curl.
 
-Stop one example by its ports, for example:
+Stop an example by its ports, for example:
 
 ```sh
+sh examples/core-only/stop.sh                                  # :8099
+sh examples/with-modules/stop.sh                               # :8097
+sh examples/proxy-pool-cache/stop.sh                           # :8093, :9111, :9112
 fuser -k 8083/tcp 4000/tcp                  # ws-chat frontend + backend
 fuser -k 8095/tcp 8445/tcp 9101/tcp 9102/tcp # gateway + microservices
 fuser -k 8094/tcp 8444/tcp                  # tls_pq_demo
