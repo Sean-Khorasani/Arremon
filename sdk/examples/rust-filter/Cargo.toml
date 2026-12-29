@@ -1,0 +1,21 @@
+[package]
+name = "minnow-rust-filter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+variant-b = []
+
+[dependencies]
+wit-bindgen = "0.57.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -2636,6 +2636,447 @@ def test_wasm_module():
               (srvx.p.returncode, out[-200:]))
 
 
+def test_wasmtime_backend():
+    """Optional wasmtime/WASI 0.3 component + Proxy-Wasm backend tests."""
+    helper = os.path.join(MOD_DIR, 'libminnow_wasmtime.so')
+    comp = os.path.join(ROOT, 'build', 'wasm', 'rust-filter.wasm')
+    comp_b = os.path.join(ROOT, 'build', 'wasm', 'rust-filter-b.wasm')
+    proxy = os.path.join(ROOT, 'build', 'wasm', 'proxy-filter.wasm')
+    if not os.path.exists(helper) or not os.path.exists(comp):
+        skip('wasmtime component backend',
+             'optional helper/fixtures not built (run make module-wasmtime)')
+        return
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wasm.so')):
+        skip('wasmtime component backend', 'libminnow_mod_wasm.so not built')
+        return
+    try:
+        import h2.config as h2config
+        import h2.connection as h2conn
+        import h2.events as h2events
+        h2_ok = True
+    except ImportError:
+        h2_ok = False
+    d = os.path.join(TMP, 'wasmtime')
+    os.makedirs(d, exist_ok=True)
+    cache = os.path.join(d, 'cache')
+
+    backend_hits = [0]
+
+    def echo(method, path, headers, body):
+        backend_hits[0] += 1
+        hdrs = {k.lower(): v for k, v in headers.items()}
+        out = json.dumps({
+            'method': method, 'path': path,
+            'body': body.decode('utf-8', 'replace'), 'headers': hdrs,
+        }).encode()
+        return 200, {'Content-Type': 'application/json',
+                     'Content-Length': str(len(out))}, out
+
+    bp = free_port()
+    start_http_backend(bp, echo)
+
+    class SSEHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            for chunk in (b'data: hello ', b'data: world\n\n'):
+                self.wfile.write(('%x\r\n' % len(chunk)).encode() + chunk + b'\r\n')
+                self.wfile.flush()
+                time.sleep(0.01)
+            self.wfile.write(b'0\r\n\r\n')
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    sp = free_port()
+    be = http.server.ThreadingHTTPServer(('127.0.0.1', sp), SSEHandler)
+    threading.Thread(target=be.serve_forever, daemon=True).start()
+    SERVERS.append(be)
+
+    def h2_post(port, path, parts, timeout=4.0):
+        c = h2conn.H2Connection(
+            config=h2config.H2Configuration(client_side=True,
+                                             header_encoding='utf-8'))
+        sk = socket.create_connection(('127.0.0.1', port), timeout)
+        sk.settimeout(timeout)
+        c.initiate_connection()
+        sk.sendall(c.data_to_send())
+        time.sleep(0.03)
+        try:
+            c.receive_data(sk.recv(4096))
+        except Exception:
+            pass
+        body = b''.join(parts)
+        c.send_headers(1, [
+            (':method', 'POST'), (':scheme', 'http'),
+            (':authority', '127.0.0.1'), (':path', path),
+            ('content-type', 'application/octet-stream'),
+            ('content-length', str(len(body))),
+        ], end_stream=False)
+        sk.sendall(c.data_to_send())
+        for part in parts:
+            c.send_data(1, part, end_stream=False)
+            sk.sendall(c.data_to_send())
+            time.sleep(0.01)
+        c.send_data(1, b'', end_stream=True)
+        sk.sendall(c.data_to_send())
+        status = None
+        data = b''
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                raw = sk.recv(65536)
+            except OSError:
+                break
+            if not raw:
+                break
+            done = False
+            for ev in c.receive_data(raw):
+                if isinstance(ev, h2events.ResponseReceived):
+                    for k, v in ev.headers:
+                        if k == ':status':
+                            status = int(v)
+                elif isinstance(ev, h2events.DataReceived):
+                    data += ev.data
+                    c.acknowledge_received_data(ev.flow_controlled_length,
+                                                ev.stream_id)
+                elif isinstance(ev, h2events.StreamEnded):
+                    done = True
+            out = c.data_to_send()
+            if out:
+                sk.sendall(out)
+            if done:
+                break
+        sk.close()
+        return status, data
+
+    base_allow = ('request_headers request_body respond response_headers '
+                  'response_body kv log time metrics async')
+    mod = ('module wasm {\n'
+           '    wasm_path %s\n'
+           '    backend auto\n'
+           '    fuel 50000000\n'
+           '    timeout_ms 1500\n'
+           '    max_instances 4\n'
+           '    cache_dir %s\n'
+           '    allow %s\n'
+           '}\n' % (comp, cache, base_allow))
+    srv_extra = ('    http2 1\n'
+                 '    http2_prior_knowledge 1\n'
+                 '    proxy /api 127.0.0.1:%d\n'
+                 '    proxy /sse 127.0.0.1:%d\n' % (bp, sp))
+    p, conf = base_conf(extra_global=mod, server_extra=srv_extra)
+    srv = Server(conf, name='wasmcomp')
+    if not wait_port(p, timeout=15):
+        check('wasmtime: component server started', False, srv.output()[-500:])
+        srv.stop()
+        return
+    check('wasmtime: component server started', True)
+
+    st, h, b = request(p, '/api/echo', method='POST',
+                       headers={'X-Wasm-Greet': 'hello-component'},
+                       body=b'component-payload')
+    try:
+        data = json.loads(b.decode())
+    except Exception:
+        data = {}
+    hdrs = data.get('headers', {})
+    check('wasmtime: component request hook and response header work',
+          st == 200 and h.get('x-wasm-resp') == 'rust-component' and
+          hdrs.get('x-wasm-component') == 'rust',
+          (st, h, b[:200]))
+    check('wasmtime: component header/path/body hostcalls reach upstream',
+          hdrs.get('x-wasm-seen') == 'hello-component' and
+          hdrs.get('x-wasm-path') == '/api/echo' and
+          hdrs.get('x-wasm-body') == 'component-payload',
+          hdrs)
+    check('wasmtime: component KV/time/metric host calls work',
+          hdrs.get('x-wasm-kv') == 'yes' and
+          hdrs.get('x-wasm-time') == 'yes', hdrs)
+
+    st, h, b = request(p, '/api/plain', headers={'X-Wasm-Upper-Resp': '1'})
+    check('wasmtime: component buffered response body replacement works',
+          st == 200 and h.get('x-wasm-body-upper') == 'yes' and
+          b == b.upper() and b'"PATH": "/API/PLAIN"' in b, (st, h, b[:200]))
+
+    before = backend_hits[0]
+    st, h, b = request(p, '/api/echo', headers={'X-Wasm-Deny': '1'})
+    check('wasmtime: component req_respond denies without reaching backend',
+          st == 403 and b == b'blocked by component\n' and
+          backend_hits[0] == before, (st, b, backend_hits[0] - before))
+
+    log = srv.output()
+    check('wasmtime: component log hostcall reaches worker log',
+          'minnow rust component request filter' in log, log[-300:])
+
+    # Async guest future (host wait-ms) runs off the event loop.
+    slow = {}
+
+    def slow_req():
+        t0 = time.time()
+        slow['res'] = request(p, '/api/echo',
+                              headers={'X-Wasm-Async-Ms': '300',
+                                       'X-Wasm-Greet': 'async'})
+        slow['elapsed'] = time.time() - t0
+
+    th = threading.Thread(target=slow_req)
+    th.start()
+    time.sleep(0.02)
+    t0 = time.time()
+    st2, h2, b2 = request(p, '/api/echo')
+    fast = time.time() - t0
+    th.join()
+    st, h, b = slow['res']
+    try:
+        data = json.loads(b.decode())
+    except Exception:
+        data = {}
+    check('wasmtime: async guest wait completes and sets header',
+          st == 200 and slow['elapsed'] >= 0.25 and
+          data.get('headers', {}).get('x-wasm-async') == 'waited-300',
+          (st, slow.get('elapsed'), b[:200]))
+    check('wasmtime: async guest does not block unrelated requests',
+          st2 == 200 and fast < 0.20, (st2, fast))
+
+    st, h, b = request(p, '/api/plain', headers={'X-Wasm-Trap': '1'})
+    st2, h2, b2 = request(p, '/api/echo')
+    check('wasmtime: guest trap becomes HTTP 500 and worker survives',
+          st == 500 and st2 == 200 and srv.p.poll() is None,
+          (st, st2, srv.p.poll()))
+
+    if h2_ok:
+        st, body = h2_post(p, '/api/echo', [b'hello ', b'component body'])
+        try:
+            data = json.loads(body.decode())
+        except Exception:
+            data = {}
+        check('wasmtime: component streaming request-body chunk hook transforms H2 upload',
+              st == 200 and data.get('body') == 'HELLO COMPONENT BODY',
+              (st, body[:300]))
+        st, body = h2_post(p, '/api/echo', [b'has ', b'DENY', b' body'])
+        check('wasmtime: component streaming request-body chunk hook can deny',
+              st == 403, (st, body[:120]))
+    else:
+        skip('wasmtime: H2 streaming guest body hooks', 'python h2 not installed')
+
+    st, h, b = request(p, '/sse')
+    check('wasmtime: component streaming response-body chunk hook transforms SSE',
+          st == 200 and b'DATA: HELLO' in b and b'DATA: WORLD' in b,
+          (st, b[:200]))
+
+    import glob as _glob
+    cached = _glob.glob(os.path.join(cache, '*.cwasm'))
+    check('wasmtime: component .wasm compile writes .cwasm AOT cache',
+          len(cached) == 1 and os.path.getsize(cached[0]) > 1000,
+          cached)
+    srv.stop()
+
+    # Capability allowlist: only log allowed; all request/response host calls denied.
+    mod_cap = ('module wasm {\n'
+               '    wasm_path %s\n'
+               '    fuel 50000000\n'
+               '    timeout_ms 2000\n'
+               '    allow log\n'
+               '}\n' % comp)
+    pc, confc = base_conf(extra_global=mod_cap,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srvc = Server(confc, name='wasmcompcap')
+    if wait_port(pc, timeout=15):
+        st, h, b = request(pc, '/api/echo', method='POST',
+                           headers={'X-Wasm-Greet': 'cap'},
+                           body=b'hidden')
+        try:
+            data = json.loads(b.decode())
+        except Exception:
+            data = {}
+        hdrs = data.get('headers', {})
+        check('wasmtime: component capability allowlist denies hostcalls cleanly',
+              st == 200 and 'x-wasm-component' not in hdrs and
+              'x-wasm-resp' not in h and 'x-wasm-body' not in hdrs,
+              (st, hdrs, h))
+        check('wasmtime: component allow log still permits logging',
+              'minnow rust component request filter' in srvc.output(),
+              srvc.output()[-300:])
+    else:
+        check('wasmtime: capability server started', False, srvc.output()[-400:])
+    srvc.stop()
+
+    # Guest wall timeout from timeout_ms becomes HTTP 500, worker survives.
+    mod_to = ('module wasm {\n'
+              '    wasm_path %s\n'
+              '    fuel 50000000\n'
+              '    timeout_ms 100\n'
+              '    allow %s\n'
+              '}\n' % (comp, base_allow))
+    pt, conft = base_conf(extra_global=mod_to,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srvt = Server(conft, name='wasmcomptimeout')
+    if wait_port(pt, timeout=15):
+        t0 = time.time()
+        st, h, b = request(pt, '/api/echo',
+                           headers={'X-Wasm-Async-Ms': '800'})
+        el = time.time() - t0
+        st2, h2, b2 = request(pt, '/api/echo')
+        check('wasmtime: guest timeout answers 500 quickly and server stays healthy',
+              st == 500 and el < 0.8 and st2 == 200 and srvt.p.poll() is None,
+              (st, el, st2, srvt.p.poll()))
+    else:
+        check('wasmtime: timeout server started', False, srvt.output()[-400:])
+    srvt.stop()
+
+    # Precompiled .cwasm direct load and corrupt artifact rejection.
+    if cached:
+        direct = os.path.join(d, 'direct.cwasm')
+        shutil.copyfile(cached[0], direct)
+        mod_c = ('module wasm {\n    wasm_path %s\n    fuel 50000000\n'
+                 '    timeout_ms 2000\n    allow %s\n}\n' %
+                 (direct, base_allow))
+        pd, confd = base_conf(extra_global=mod_c,
+                              server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        srvd = Server(confd, name='wasmcompcwasm')
+        if wait_port(pd, timeout=15):
+            st, h, b = request(pd, '/api/echo',
+                               headers={'X-Wasm-Greet': 'cwasm'})
+            try:
+                data = json.loads(b.decode())
+            except Exception:
+                data = {}
+            check('wasmtime: precompiled .cwasm loads directly',
+                  st == 200 and data.get('headers', {}).get('x-wasm-component') == 'rust',
+                  (st, b[:200]))
+        else:
+            check('wasmtime: .cwasm server started', False, srvd.output()[-400:])
+        srvd.stop()
+        bad = os.path.join(d, 'bad.cwasm')
+        with open(bad, 'wb') as f:
+            f.write(b'not a valid precompiled component artifact')
+        mod_bad = ('module wasm {\n    wasm_path %s\n    allow %s\n}\n' %
+                   (bad, base_allow))
+        pb, confb = base_conf(extra_global=mod_bad)
+        srvb = Server(confb, name='wasmcompbad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srvb.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        if srvb.p.poll() is None:
+            srvb.stop()
+        out = srvb.output()
+        check('wasmtime: corrupt .cwasm rejected at config compile',
+              srvb.p.returncode not in (None, 0) and 'wasm' in out,
+              (srvb.p.returncode, out[-300:]))
+
+    # Component hot reload to a different component binary and rollback on failure.
+    if os.path.exists(comp_b):
+        mod_r = ('module wasm {\n    wasm_path %s\n    fuel 50000000\n'
+                 '    timeout_ms 2000\n    allow %s\n}\n' %
+                 (comp, base_allow))
+        pr, confr = base_conf(extra_global=mod_r,
+                              server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        srvr = Server(confr, name='wasmcompreload')
+        if wait_port(pr, timeout=15):
+            st, h, b = request(pr, '/api/echo')
+            try:
+                tag1 = json.loads(b.decode()).get('headers', {}).get('x-wasm-component')
+            except Exception:
+                tag1 = None
+            confr2 = base_conf(extra_global=mod_r.replace(comp, comp_b),
+                               port=pr,
+                               server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+            with open(srvr.conf, 'w') as f:
+                f.write(confr2.replace('@ADMIN@', srvr.sock))
+            r = admin_cmd(srvr.sock, 'reload ' + srvr.conf)
+            time.sleep(0.4)
+            st, h, b = request(pr, '/api/echo')
+            try:
+                tag2 = json.loads(b.decode()).get('headers', {}).get('x-wasm-component')
+            except Exception:
+                tag2 = None
+            check('wasmtime: component hot reload switches generation',
+                  st == 200 and tag1 == 'rust' and tag2 == 'rust-b',
+                  (r, tag1, tag2, b[:160]))
+            if cached:
+                badfile = os.path.join(d, 'bad-reload.cwasm')
+                with open(badfile, 'wb') as f:
+                    f.write(b'broken')
+                bad_conf = base_conf(
+                    extra_global=('module wasm {\n    wasm_path %s\n'
+                                  '    allow %s\n}\n' % (badfile, base_allow)),
+                    port=pr,
+                    server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+                bad_path = os.path.join(TMP, 'wasm-comp-bad-reload.conf')
+                with open(bad_path, 'w') as f:
+                    f.write(bad_conf.replace('@ADMIN@', srvr.sock))
+                admin_cmd(srvr.sock, 'reload ' + bad_path)
+                time.sleep(0.3)
+                st, h, b = request(pr, '/api/echo')
+                try:
+                    tag3 = json.loads(b.decode()).get('headers', {}).get('x-wasm-component')
+                except Exception:
+                    tag3 = None
+                check('wasmtime: failed component reload keeps old generation',
+                      st == 200 and tag3 == 'rust-b', (st, tag3, b[:160]))
+        else:
+            check('wasmtime: reload server started', False, srvr.output()[-400:])
+        srvr.stop()
+    else:
+        skip('wasmtime: component hot reload generation switch',
+             'variant-b fixture not built')
+
+    # Proxy-Wasm compatibility adapter tests.
+    if os.path.exists(proxy):
+        mod_p = ('module wasm {\n'
+                 '    wasm_path %s\n'
+                 '    backend auto\n'
+                 '    fuel 50000000\n'
+                 '    timeout_ms 2000\n'
+                 '    allow %s\n'
+                 '}\n' % (proxy, base_allow))
+        pp, confp = base_conf(extra_global=mod_p, server_extra=srv_extra)
+        srvp = Server(confp, name='proxywasm')
+        if wait_port(pp, timeout=15):
+            st, h, b = request(pp, '/api/echo',
+                               headers={'X-Proxy-Greet': 'proxy-hi'})
+            try:
+                data = json.loads(b.decode())
+            except Exception:
+                data = {}
+            hdrs = data.get('headers', {})
+            check('wasmtime: Proxy-Wasm adapter request/response headers and map get',
+                  st == 200 and h.get('x-proxy-resp') == 'proxy-wasm' and
+                  hdrs.get('x-proxy-wasm') == 'yes' and
+                  hdrs.get('x-proxy-seen') == 'proxy-hi',
+                  (st, h, hdrs))
+            st, h, b = request(pp, '/api/echo',
+                               headers={'X-Proxy-Deny': '1'})
+            check('wasmtime: Proxy-Wasm send_local_response denies with 403',
+                  st == 403 and b == b'blocked by proxy-wasm\n', (st, b))
+            if h2_ok:
+                st, body = h2_post(pp, '/api/echo', [b'hello ', b'proxy body'])
+                try:
+                    pdata = json.loads(body.decode()).get('body')
+                except Exception:
+                    pdata = None
+                check('wasmtime: Proxy-Wasm streaming H2 request-body hook uppercases',
+                      st == 200 and pdata == 'HELLO PROXY BODY', (st, body[:200]))
+            st, h, b = request(pp, '/sse', headers={'X-Proxy-Upper': '1'})
+            check('wasmtime: Proxy-Wasm streaming response-body hook uppercases SSE',
+                  st == 200 and b'DATA: HELLO' in b and b'DATA: WORLD' in b,
+                  (st, b[:200]))
+            check('wasmtime: Proxy-Wasm proxy_log reaches worker log',
+                  'proxy-wasm fixture request' in srvp.output(),
+                  srvp.output()[-300:])
+        else:
+            check('wasmtime: Proxy-Wasm server started', False, srvp.output()[-500:])
+        srvp.stop()
+    else:
+        skip('wasmtime: Proxy-Wasm adapter', 'proxy fixture not built')
+
+
 def test_request_body_streaming():
     """H2 streamed request-body relay to proxy/FastCGI without core buffering."""
     try:
@@ -2915,7 +3356,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:

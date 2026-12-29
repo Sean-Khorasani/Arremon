@@ -1,0 +1,98 @@
+// Minnow sandboxed WASM filter world (WASI 0.3 / Component Model).
+//
+// Components compiled against this world run inside the optional `wasm`
+// native module's wasmtime backend. The host provides only the imports below
+// plus an empty, capability-gated WASI context (no filesystem preopens,
+// network addresses or environment variables). Every host import is gated by
+// the `allow` capability list in the `module wasm { ... }` config block.
+package minnow:filter@1.0.0;
+
+interface host {
+    enum log-level {
+        error,
+        warn,
+        info,
+        debug,
+    }
+
+    // Observability (requires `log`, `metrics`, `kv`, `time` capabilities).
+    log: func(level: log-level, msg: string);
+    metric-add: func(name: string, value: f64) -> bool;
+    metric-set: func(name: string, value: f64) -> bool;
+    metric-observe: func(name: string, value: f64) -> bool;
+    kv-get: func(namespace: string, key: string) -> option<list<u8>>;
+    kv-set: func(namespace: string, key: string, value: list<u8>, ttl-ms: u32) -> bool;
+    kv-delete: func(namespace: string, key: string) -> bool;
+    kv-incr: func(namespace: string, key: string, delta: s64) -> option<s64>;
+    mono-ms: func() -> u64;
+    // Async host import: suspends the guest future for `ms` milliseconds.
+    // Runs on the host worker pool when invoked from an async hook and is
+    // bounded by the configured guest timeout (requires `async`).
+    wait-ms: async func(ms: u32);
+
+    // Request access (requires `request_headers` / `request_body` / `respond`).
+    req-method: func() -> string;
+    req-target: func() -> string;
+    req-path: func() -> string;
+    req-query: func() -> string;
+    req-host: func() -> string;
+    req-client-ip: func() -> string;
+    req-protocol: func() -> string;
+    req-sni: func() -> string;
+    req-is-tls: func() -> bool;
+    req-header: func(name: string) -> option<string>;
+    req-header-count: func() -> u32;
+    req-header-at: func(index: u32) -> option<tuple<string, string>>;
+    req-header-set: func(name: string, value: string) -> bool;
+    req-header-add: func(name: string, value: string) -> bool;
+    req-header-remove: func(name: string) -> bool;
+    req-set-path: func(path: string) -> bool;
+    req-body: func() -> list<u8>;
+    req-respond: func(status: u16, content-type: string, body: list<u8>) -> bool;
+    req-response-header: func(name: string, value: string) -> bool;
+
+    // Response access (requires `response_headers` / `response_body`).
+    resp-status: func() -> u16;
+    resp-set-status: func(status: u16) -> bool;
+    resp-header: func(name: string) -> option<string>;
+    resp-header-set: func(name: string, value: string) -> bool;
+    resp-header-add: func(name: string, value: string) -> bool;
+    resp-header-remove: func(name: string) -> bool;
+    resp-body: func() -> list<u8>;
+    resp-body-set: func(body: list<u8>) -> bool;
+}
+
+interface api {
+    enum flow {
+        continue-flow,
+        modified,
+        deny,
+        error,
+    }
+
+    record chunk-decision {
+        flow: flow,
+        // Replacement bytes for streaming body hooks. When absent the chunk
+        // is unchanged; streaming replacements must preserve chunk length.
+        data: option<list<u8>>,
+    }
+
+    // Request phases. Async hooks are executed on the worker offload pool
+    // while the request is paused, so host waits and futures never block the
+    // event loop.
+    on-request-headers: async func() -> result<flow, string>;
+    on-request-body-chunk: async func(data: list<u8>, end-of-stream: bool) ->
+        result<chunk-decision, string>;
+
+    // Response phases and completion notification.
+    on-response-headers: async func() -> result<flow, string>;
+    on-response-body-chunk: async func(data: list<u8>, end-of-stream: bool) ->
+        result<chunk-decision, string>;
+    on-response-end: async func(status: u16, bytes: u64, latency-us: u64) ->
+        result<flow, string>;
+}
+
+world minnow-filter {
+    import host;
+    export api;
+}
