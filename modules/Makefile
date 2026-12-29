@@ -29,6 +29,8 @@ MODULES := \
   geoip:geoip \
   log_http:log_http \
   lb_policy:lb_policy \
+  cache_policy:cache_policy \
+  cache_disk:cache_disk \
   wasm:wasm \
   test_crypto:test_crypto \
   test_http_client:test_http_client \
@@ -56,6 +58,8 @@ LIBS_regex := -lpcre2-8
 LIBS_geoip :=
 LIBS_log_http := -lpthread
 LIBS_lb_policy :=
+LIBS_cache_policy :=
+LIBS_cache_disk := -lpthread
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
 LIBS_test_http_client := -lpthread

@@ -130,6 +130,23 @@ int mf_modules_lb_policy_available(const char *name);
 int mf_modules_lb_select(const char *name, const mf_lb_request *req,
                          const mf_lb_candidate *cands, uint32_t count,
                          uint32_t *selected_index);
+int mf_modules_cache_store_available(const char *name);
+int mf_modules_cache_store_get(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len,
+                               unsigned char **data, size_t *len);
+int mf_modules_cache_store_put(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len,
+                               const unsigned char *data, size_t len,
+                               uint32_t ttl_sec);
+int mf_modules_cache_store_del(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len);
+void mf_modules_cache_store_purge(const char *name, uint32_t site_index);
+void mf_modules_cache_store_release(const char *name, unsigned char *data);
+int mf_modules_cache_policy_available(const char *name);
+int mf_modules_cache_policy_decide(const char *name,
+                                   const mf_cache_policy_request *req,
+                                   const mf_cache_policy_response *resp,
+                                   mf_cache_decision *out);
 
 /* Codecs. */
 int mf_modules_codec_available(const char *name);

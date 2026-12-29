@@ -48,6 +48,8 @@ libraries are dependencies of individual modules, never core:
 | `geoip` | `modules/geoip` | none (static CIDR/geo policy file) |
 | `log_http` | `modules/log_http` | `-lpthread` (host blocking HTTP client in background thread) |
 | `lb_policy` | `modules/lb_policy` | none (least_conn and hash proxy-pool policies) |
+| `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
+| `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
 | `wt_echo` | `modules/wt_echo` | none |
 | `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
@@ -537,6 +539,54 @@ active count and reserved weight; if a module policy errors or returns an
 invalid/down candidate the core logs a warning and falls back to healthy
 round-robin. Unknown policy names fail config compile. The policy callback is
 synchronous on the event loop and must not block.
+
+### `cache_disk` — disk-backed proxy response cache store
+
+```nginx
+module cache_disk {
+    dir /var/cache/minnow/proxy
+    max_bytes 64M
+    max_entry 2M
+}
+cache_store disk
+server {
+    proxy_cache 30
+    proxy_cache_max 1M
+    proxy /api 127.0.0.1:9001
+}
+```
+
+`cache_disk` registers the ABI v1.10 `disk` cache store selected by the
+global `cache_store` directive. Cached proxy responses are kept in a bounded
+in-worker memory index for O(1) lookups and persisted as atomically renamed
+files (`s<site>-<hash>.mfc`, header carries expiry/site/key) by a module
+background writer thread; request-path callbacks never wait on disk writes.
+`dir` (absolute path, created with mode 0700) is required; `max_bytes`
+(64K..1G, default 16M) bounds the in-memory/active entry set and `max_entry`
+(1K..64M, <= max_bytes, default 1M) rejects oversized responses. Existing
+unexpired files are loaded at worker startup/config reload, so cache entries
+survive restarts and worker replacement. `cache flush` and `cache flush
+<site>` clear memory immediately and queued purge operations remove matching
+disk files in order. Under sustained write pressure the bounded write queue
+drops stale persistence jobs while keeping the in-memory cache authoritative.
+
+### `cache_policy` — response cache policies
+
+```nginx
+module cache_policy {
+}
+cache_policy respect_headers   # | no_set_cookie
+```
+
+`cache_policy` registers ABI v1.10 cache policies. `respect_headers` refuses
+responses with `Set-Cookie`, `Vary: *`, `Cache-Control: no-store/no-cache/
+private`, `Pragma: no-cache` or `max-age=0`, and caps the cache TTL by
+`Cache-Control: max-age`/`s-maxage` (never exceeding the site
+`proxy_cache` value). `no_set_cookie` only refuses `Set-Cookie`/`Vary: *` and
+otherwise caches with the site TTL. Policies run synchronously on the event
+loop before storage; returning an error falls back to the core default (cache
+HTTP 200 with the site TTL). Both modules use only public `include/minnow`
+headers plus the shared module config helper.
 
 ### `wt_echo` — WebTransport handler
 

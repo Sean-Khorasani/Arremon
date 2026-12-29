@@ -42,6 +42,8 @@
 #define MF_MOD_MAX_CODECS 8
 #define MF_MOD_MAX_CRYPTO 8
 #define MF_MOD_MAX_LB 8
+#define MF_MOD_MAX_CACHE_STORES 4
+#define MF_MOD_MAX_CACHE_POLICIES 4
 
 typedef struct { char *name; char *value; } ModHeader;
 typedef struct {
@@ -87,6 +89,10 @@ struct Module {
     unsigned ncryptos;
     mf_lb_policy_ops lb_policies[MF_MOD_MAX_LB];
     unsigned nlb_policies;
+    mf_cache_store_ops cache_stores[MF_MOD_MAX_CACHE_STORES];
+    unsigned ncache_stores;
+    mf_cache_policy_ops cache_policies[MF_MOD_MAX_CACHE_POLICIES];
+    unsigned ncache_policies;
     mf_wt_ops wt;
     int has_wt;
     int has_block;
@@ -185,7 +191,7 @@ static unsigned g_req_pool_count;
 static MfModSet *g_retired;
 static MfModSet *g_building;
 static Module *g_loading_mod;
-static Module *g_current_mod;
+static __thread Module *g_current_mod;
 static MfWtAdapter g_wt_adapter;
 static int g_wt_adapter_set;
 static const mf_host_api g_host_api;
@@ -724,6 +730,86 @@ static mf_status host_register_lb_policy(mf_module *m,
     memcpy(&mod->lb_policies[mod->nlb_policies], ops,
            ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
     mod->nlb_policies++;
+    return MF_STATUS_OK;
+}
+
+static int registration_name_valid(const char *name) {
+    size_t i, n;
+    if (!name) return 0;
+    n = strlen(name);
+    if (!n || n > 63) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+static mf_status host_register_cache_store(mf_module *m,
+                                           const mf_cache_store_ops *ops,
+                                           mf_error *err) {
+    Module *mod = g_loading_mod;
+    unsigned i;
+    (void)m;
+    if (!mod || !ops || !registration_name_valid(ops->name) ||
+        !ops->get || !ops->put ||
+        ops->size < offsetof(mf_cache_store_ops, put) + sizeof(ops->put) ||
+        mod->ncache_stores >= MF_MOD_MAX_CACHE_STORES) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid cache store registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    for (i = 0; i < mod->ncache_stores; i++) {
+        if (!strcmp(mod->cache_stores[i].name, ops->name)) {
+            if (err) {
+                err->code = -1;
+                snprintf(err->message, sizeof(err->message),
+                         "duplicate cache store '%s'", ops->name);
+            }
+            return MF_STATUS_ERR;
+        }
+    }
+    memcpy(&mod->cache_stores[mod->ncache_stores], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->ncache_stores++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_cache_policy(mf_module *m,
+                                            const mf_cache_policy_ops *ops,
+                                            mf_error *err) {
+    Module *mod = g_loading_mod;
+    unsigned i;
+    (void)m;
+    if (!mod || !ops || !registration_name_valid(ops->name) || !ops->decide ||
+        ops->size < offsetof(mf_cache_policy_ops, decide) +
+                        sizeof(ops->decide) ||
+        mod->ncache_policies >= MF_MOD_MAX_CACHE_POLICIES) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid cache policy registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    for (i = 0; i < mod->ncache_policies; i++) {
+        if (!strcmp(mod->cache_policies[i].name, ops->name)) {
+            if (err) {
+                err->code = -1;
+                snprintf(err->message, sizeof(err->message),
+                         "duplicate cache policy '%s'", ops->name);
+            }
+            return MF_STATUS_ERR;
+        }
+    }
+    memcpy(&mod->cache_policies[mod->ncache_policies], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->ncache_policies++;
     return MF_STATUS_OK;
 }
 
@@ -2001,7 +2087,9 @@ static const mf_host_api g_host_api = {
     .trace_span_count = host_trace_span_count,
     .trace_span_get = host_trace_span_get,
     .audit_event = host_audit_event,
-    .register_lb_policy = host_register_lb_policy
+    .register_lb_policy = host_register_lb_policy,
+    .register_cache_store = host_register_cache_store,
+    .register_cache_policy = host_register_cache_policy
 };
 
 /* ---------------- module loading ---------------- */
@@ -2571,6 +2659,16 @@ static int lb_policy_is_builtin(const char *name) {
            !strcmp(name, "rr") || !strcmp(name, "builtin");
 }
 
+static int cache_store_is_builtin(const char *name) {
+    return !name || !name[0] || !strcmp(name, "memory") ||
+           !strcmp(name, "mem") || !strcmp(name, "builtin");
+}
+
+static int cache_policy_is_builtin(const char *name) {
+    return !name || !name[0] || !strcmp(name, "none") ||
+           !strcmp(name, "builtin") || !strcmp(name, "default");
+}
+
 static const Module *lb_policy_find_in_set(const MfModSet *set,
                                            const char *name,
                                            const mf_lb_policy_ops **ops_out) {
@@ -2589,6 +2687,42 @@ static const Module *lb_policy_find_in_set(const MfModSet *set,
     return NULL;
 }
 
+static const Module *cache_store_find_in_set(const MfModSet *set,
+                                             const char *name,
+                                             const mf_cache_store_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->ncache_stores; j++) {
+            if (!strcmp(m->cache_stores[j].name, name)) {
+                if (ops_out) *ops_out = &m->cache_stores[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+static const Module *cache_policy_find_in_set(const MfModSet *set,
+                                              const char *name,
+                                              const mf_cache_policy_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->ncache_policies; j++) {
+            if (!strcmp(m->cache_policies[j].name, name)) {
+                if (ops_out) *ops_out = &m->cache_policies[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
 int mf_modules_lb_policy_available(const char *name) {
     if (lb_policy_is_builtin(name)) return 1;
     return lb_policy_find_in_set(g_active, name, NULL) != NULL;
@@ -2598,19 +2732,180 @@ int mf_modules_lb_select(const char *name, const mf_lb_request *req,
                          const mf_lb_candidate *cands, uint32_t count,
                          uint32_t *selected_index) {
     const mf_lb_policy_ops *ops = NULL;
+    MfModSet *set;
     Module *m;
+    Module *prev;
     uint32_t sel = 0;
     int rc;
     if (lb_policy_is_builtin(name)) return 0;
     if (!req || !cands || !count || !selected_index) return 0;
-    m = (Module *)lb_policy_find_in_set(g_active, name, &ops);
-    if (!m || !ops || !ops->select) return 0;
+    set = modset_acquire();
+    if (!set) return 0;
+    m = (Module *)lb_policy_find_in_set(set, name, &ops);
+    if (!m || !ops || !ops->select) {
+        modset_release(set);
+        return 0;
+    }
+    prev = g_current_mod;
     g_current_mod = m;
     rc = ops->select(m->ctx, req, cands, count, &sel);
-    g_current_mod = NULL;
+    g_current_mod = prev;
+    modset_release(set);
     if (rc != 0 || sel >= count) return -1;
     *selected_index = sel;
     return 1;
+}
+
+int mf_modules_cache_store_available(const char *name) {
+    if (cache_store_is_builtin(name)) return 1;
+    return cache_store_find_in_set(g_active, name, NULL) != NULL;
+}
+
+int mf_modules_cache_store_get(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len,
+                               unsigned char **data, size_t *len) {
+    const mf_cache_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    int rc;
+    if (!name || !key || !data || !len) return -1;
+    *data = NULL;
+    *len = 0;
+    set = modset_acquire();
+    if (!set) return -1;
+    m = (Module *)cache_store_find_in_set(set, name, &ops);
+    if (!m || !ops || !ops->get) {
+        modset_release(set);
+        return -1;
+    }
+    prev = g_current_mod;
+    g_current_mod = m;
+    rc = ops->get(m->ctx, site_index, key, key_len, data, len);
+    g_current_mod = prev;
+    modset_release(set);
+    return rc;
+}
+
+int mf_modules_cache_store_put(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len,
+                               const unsigned char *data, size_t len,
+                               uint32_t ttl_sec) {
+    const mf_cache_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    int rc;
+    if (!name || !key || !data) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    m = (Module *)cache_store_find_in_set(set, name, &ops);
+    if (!m || !ops || !ops->put) {
+        modset_release(set);
+        return -1;
+    }
+    prev = g_current_mod;
+    g_current_mod = m;
+    rc = ops->put(m->ctx, site_index, key, key_len, data, len, ttl_sec);
+    g_current_mod = prev;
+    modset_release(set);
+    return rc;
+}
+
+int mf_modules_cache_store_del(const char *name, uint32_t site_index,
+                               const char *key, size_t key_len) {
+    const mf_cache_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    int rc = 0;
+    if (!name || !key) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    m = (Module *)cache_store_find_in_set(set, name, &ops);
+    if (!m || !ops) {
+        modset_release(set);
+        return -1;
+    }
+    if (ops->del) {
+        prev = g_current_mod;
+        g_current_mod = m;
+        rc = ops->del(m->ctx, site_index, key, key_len);
+        g_current_mod = prev;
+    }
+    modset_release(set);
+    return rc;
+}
+
+void mf_modules_cache_store_purge(const char *name, uint32_t site_index) {
+    const mf_cache_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    if (!name) return;
+    set = modset_acquire();
+    if (!set) return;
+    m = (Module *)cache_store_find_in_set(set, name, &ops);
+    if (m && ops && ops->purge) {
+        prev = g_current_mod;
+        g_current_mod = m;
+        ops->purge(m->ctx, site_index);
+        g_current_mod = prev;
+    }
+    modset_release(set);
+}
+
+void mf_modules_cache_store_release(const char *name, unsigned char *data) {
+    const mf_cache_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    if (!name || !data) return;
+    set = modset_acquire();
+    if (!set) {
+        free(data);
+        return;
+    }
+    m = (Module *)cache_store_find_in_set(set, name, &ops);
+    if (m && ops && ops->release) {
+        prev = g_current_mod;
+        g_current_mod = m;
+        ops->release(m->ctx, data);
+        g_current_mod = prev;
+    } else {
+        free(data);
+    }
+    modset_release(set);
+}
+
+int mf_modules_cache_policy_available(const char *name) {
+    if (cache_policy_is_builtin(name)) return 1;
+    return cache_policy_find_in_set(g_active, name, NULL) != NULL;
+}
+
+int mf_modules_cache_policy_decide(const char *name,
+                                   const mf_cache_policy_request *req,
+                                   const mf_cache_policy_response *resp,
+                                   mf_cache_decision *out) {
+    const mf_cache_policy_ops *ops = NULL;
+    MfModSet *set;
+    Module *m;
+    Module *prev;
+    int rc;
+    if (!name || !req || !resp || !out) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    m = (Module *)cache_policy_find_in_set(set, name, &ops);
+    if (!m || !ops || !ops->decide) {
+        modset_release(set);
+        return -1;
+    }
+    prev = g_current_mod;
+    g_current_mod = m;
+    rc = ops->decide(m->ctx, req, resp, out);
+    g_current_mod = prev;
+    modset_release(set);
+    return rc;
 }
 
 static int build_modset(const Config *cfg, MfModSet **out, char *err,
@@ -2753,6 +3048,20 @@ static int build_modset(const Config *cfg, MfModSet **out, char *err,
         snprintf(err, errlen,
                  "unknown load-balancing policy '%s' (configure a module providing it)",
                  cfg->lb_policy);
+        goto fail;
+    }
+    if (!cache_store_is_builtin(cfg->cache_store) &&
+        !cache_store_find_in_set(set, cfg->cache_store, NULL)) {
+        snprintf(err, errlen,
+                 "unknown cache store '%s' (configure a module providing it)",
+                 cfg->cache_store);
+        goto fail;
+    }
+    if (!cache_policy_is_builtin(cfg->cache_policy) &&
+        !cache_policy_find_in_set(set, cfg->cache_policy, NULL)) {
+        snprintf(err, errlen,
+                 "unknown cache policy '%s' (configure a module providing it)",
+                 cfg->cache_policy);
         goto fail;
     }
     for (i = 0; i < cfg->site_count && i < MF_MAX_SITES; i++)
@@ -3474,7 +3783,10 @@ int mf_modules_validate_fork(const Config *cfg, char *err, size_t errlen) {
     int status = 0;
     char cbuf[512];
     ssize_t n;
-    if (!cfg || cfg->mod_block_count == 0) return 0;
+    if (!cfg) {
+        snprintf(err, errlen, "module validation requires config");
+        return -1;
+    }
     if (pipe2(pfd, O_CLOEXEC) != 0) {
         snprintf(err, errlen, "module validation pipe failed");
         return -1;
@@ -3616,6 +3928,12 @@ int mf_modules_admin_list(Buffer *out) {
         for (j = 0; j < m->nlb_policies; j++)
             buffer_printf(out, "  lb_policy %s\n",
                           m->lb_policies[j].name ? m->lb_policies[j].name : "?");
+        for (j = 0; j < m->ncache_stores; j++)
+            buffer_printf(out, "  cache_store %s\n",
+                          m->cache_stores[j].name ? m->cache_stores[j].name : "?");
+        for (j = 0; j < m->ncache_policies; j++)
+            buffer_printf(out, "  cache_policy %s\n",
+                          m->cache_policies[j].name ? m->cache_policies[j].name : "?");
     }
     return 0;
 }
@@ -3697,6 +4015,12 @@ static void admin_format_module_info(Buffer *out, const Module *m) {
     for (j = 0; j < m->nlb_policies; j++)
         buffer_printf(out, "  lb_policy %s\n",
                       m->lb_policies[j].name ? m->lb_policies[j].name : "?");
+    for (j = 0; j < m->ncache_stores; j++)
+        buffer_printf(out, "  cache_store %s\n",
+                      m->cache_stores[j].name ? m->cache_stores[j].name : "?");
+    for (j = 0; j < m->ncache_policies; j++)
+        buffer_printf(out, "  cache_policy %s\n",
+                      m->cache_policies[j].name ? m->cache_policies[j].name : "?");
     if (m->has_wt)
         buffer_printf(out, "  wt %s\n", m->wt.name ? m->wt.name : "handler");
 }
@@ -3768,6 +4092,16 @@ int mf_modules_admin_list_json(Buffer *out) {
             for (j = 0; j < m->nlb_policies; j++) {
                 if (j) buffer_puts(out, ",");
                 json_escape_buf(out, m->lb_policies[j].name);
+            }
+            buffer_puts(out, "],\"cache_stores\":[");
+            for (j = 0; j < m->ncache_stores; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->cache_stores[j].name);
+            }
+            buffer_puts(out, "],\"cache_policies\":[");
+            for (j = 0; j < m->ncache_policies; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->cache_policies[j].name);
             }
             buffer_puts(out, "]}");
         }

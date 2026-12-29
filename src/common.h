@@ -338,6 +338,10 @@ typedef struct {
     /* Proxy route-pool load-balancer policy name (global; "" = builtin
      * round_robin). A module registers named policies via register_lb_policy. */
     char lb_policy[64];
+    /* Proxy response cache provider/policy names (global; "memory"/""
+     * = built-in in-process cache). Providers register via ABI v1.10. */
+    char cache_store[64];
+    char cache_policy[64];
     char run_user[MF_NAME_LEN];   /* optional worker uid/name */
     char run_group[MF_NAME_LEN];  /* optional worker gid/name */
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */

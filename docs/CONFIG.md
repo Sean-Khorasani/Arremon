@@ -44,6 +44,8 @@ directory.
 | `health_check_failures N` | `8` | Consecutive connect failures before an upstream is marked down (`1..100`) |
 | `health_check_cooldown S` | `10` | Seconds a failed upstream stays marked down (`1..3600`) |
 | `lb_policy <name>` | `round_robin` | Load-balancer policy for multi-upstream proxy route pools (built-in `round_robin`/`rr`, or a module policy registered via ABI v1.9 such as `least_conn`/`hash`) |
+| `cache_store <name>` | `memory` | Proxy response cache store (built-in `memory`, or a module store registered via ABI v1.10 such as `disk` from `cache_disk`) |
+| `cache_policy <name>` | unset | Proxy response cache policy (unset = core default; module policies via ABI v1.10 such as `respect_headers`/`no_set_cookie` from `cache_policy`) |
 | `proxy_tls_verify 0|1` | `1` | Verify peer certificates and hostnames for `https://` proxy upstreams |
 | `proxy_tls_ca path` | system store | PEM CA bundle used for upstream TLS verification |
 | `module_dir path` | search defaults | Directory searched for module libraries (repeatable, up to 8). Default search also includes `$MF_MODULE_DIR`, `build/modules`, `modules` and `/usr/lib/minnow/modules` |

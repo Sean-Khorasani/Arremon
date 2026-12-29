@@ -470,6 +470,195 @@ def test_lb_policy_module():
           'unknown load-balancing policy' in out,
           (srv3.p.returncode, out[-250:]))
 
+def test_cache_store_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_cache_disk.so')):
+        skip('cache_disk module', 'libminnow_mod_cache_disk.so not built')
+        return
+    cache_dir = os.path.join(TMP, 'cache-disk-store')
+    bp = free_port()
+    hits = {'n': 0}
+
+    def handler(method, path, headers, body):
+        hits['n'] += 1
+        return 200, {'Content-Type': 'text/plain'}, ('hit%d' % hits['n']).encode()
+
+    start_http_backend(bp, handler)
+    mod = ('module cache_disk {\n'
+           '    dir %s\n'
+           '    max_bytes 256K\n'
+           '    max_entry 64K\n'
+           '}\n'
+           'cache_store disk\n' % cache_dir)
+
+    def mkconf(port):
+        return base_conf(extra_global=mod,
+                         server_extra=('    proxy_cache 30\n'
+                                       '    proxy_cache_max 32768\n'
+                                       '    proxy /api 127.0.0.1:%d\n' % bp),
+                         port=port)
+
+    p, conf = mkconf(free_port())
+    srv = Server(conf, name='cachestore')
+    if not wait_port(p):
+        check('cache_store: disk server started', False, srv.output()[-300:])
+        return
+    r1 = request(p, '/api/item')[2]
+    r2 = request(p, '/api/item')[2]
+    check('cache_store: disk store serves repeated GET from cache',
+          r1 == b'hit1' and r2 == b'hit1', (r1, r2))
+    files = []
+    for _ in range(100):
+        files = [f for f in os.listdir(cache_dir) if f.endswith('.mfc')]
+        if files:
+            break
+        time.sleep(0.02)
+    check('cache_store: disk store persists entries asynchronously',
+          len(files) >= 1, files)
+    lj = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm = {m.get('name'): m for m in json.loads(lj)}
+    except Exception:
+        lm = {}
+    check('cache_store: module list exposes registered cache stores',
+          'disk' in lm.get('cache_disk', {}).get('cache_stores', []),
+          lj[:400])
+    srv.stop()
+
+    p2, conf2 = mkconf(free_port())
+    srv2 = Server(conf2, name='cachestore2')
+    if wait_port(p2):
+        r3 = request(p2, '/api/item')[2]
+        check('cache_store: persisted disk entry reloads across restart',
+              r3 == b'hit1' and hits['n'] == 1, (r3, hits['n']))
+        fl = admin_cmd(srv2.sock, 'cache flush')
+        r4 = request(p2, '/api/item')[2]
+        check('cache_store: admin cache flush purges disk store',
+              'OK' in fl and r4 == b'hit2' and hits['n'] == 2,
+              (fl, r4, hits['n']))
+    else:
+        check('cache_store: restarted disk server started', False,
+              srv2.output()[-300:])
+    srv2.stop()
+
+    p3, conf3 = base_conf(extra_global='cache_store nope\n',
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv3 = Server(conf3, name='cachebad', wait=True, expect_fail=True)
+    for _ in range(100):
+        if srv3.p.poll() is not None:
+            break
+        time.sleep(0.03)
+    out = srv3.output()
+    if srv3.p.poll() is None:
+        srv3.stop()
+    check('cache_store: unknown store rejected at config compile',
+          srv3.p.returncode not in (None, 0) and 'unknown cache store' in out,
+          (srv3.p.returncode, out[-250:]))
+
+
+def test_cache_policy_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_cache_policy.so')):
+        skip('cache_policy module', 'libminnow_mod_cache_policy.so not built')
+        return
+    bp = free_port()
+    counter = {'n': 0}
+
+    def handler(method, path, headers, body):
+        counter['n'] += 1
+        hdrs = {'Content-Type': 'text/plain'}
+        if '/nocache' in path:
+            hdrs['Cache-Control'] = 'no-store'
+        elif '/private' in path:
+            hdrs['Cache-Control'] = 'private, max-age=60'
+        elif '/cookie' in path:
+            hdrs['Set-Cookie'] = 'sid=1; Path=/'
+        elif '/vary' in path:
+            hdrs['Vary'] = '*'
+        elif '/short' in path:
+            hdrs['Cache-Control'] = 'max-age=1'
+        return 200, hdrs, ('%s-%d' % (path.rsplit('/', 1)[-1],
+                                      counter['n'])).encode()
+
+    start_http_backend(bp, handler)
+    mod = 'module cache_policy {\n}\ncache_policy respect_headers\n'
+    p, conf = base_conf(extra_global=mod,
+                        server_extra=('    proxy_cache 30\n'
+                                      '    proxy_cache_max 32768\n'
+                                      '    proxy /api 127.0.0.1:%d\n' % bp))
+    srv = Server(conf, name='cachepol')
+    if not wait_port(p):
+        check('cache_policy: server started', False, srv.output()[-300:])
+        return
+
+    def twice(path):
+        a = request(p, path)[2]
+        b = request(p, path)[2]
+        return a, b
+
+    a, b = twice('/api/ok')
+    check('cache_policy: respect_headers caches ordinary 200 response',
+          a == b, (a, b))
+    a, b = twice('/api/nocache')
+    check('cache_policy: respect_headers honors Cache-Control no-store',
+          a != b, (a, b))
+    a, b = twice('/api/private')
+    check('cache_policy: respect_headers honors Cache-Control private',
+          a != b, (a, b))
+    a, b = twice('/api/cookie')
+    check('cache_policy: respect_headers refuses Set-Cookie responses',
+          a != b, (a, b))
+    a, b = twice('/api/vary')
+    check('cache_policy: respect_headers refuses Vary: *',
+          a != b, (a, b))
+    a, b = twice('/api/short')
+    time.sleep(1.15)
+    c = request(p, '/api/short')[2]
+    check('cache_policy: respect_headers caps TTL with max-age and expires',
+          a == b and c != b, (a, b, c))
+    lj = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm = {m.get('name'): m for m in json.loads(lj)}
+    except Exception:
+        lm = {}
+    check('cache_policy: module list exposes registered policies',
+          'respect_headers' in lm.get('cache_policy', {}).get('cache_policies', [])
+          and 'no_set_cookie' in lm.get('cache_policy', {}).get('cache_policies', []),
+          lj[:400])
+    srv.stop()
+
+    mod2 = 'module cache_policy {\n}\ncache_policy no_set_cookie\n'
+    p2, conf2 = base_conf(extra_global=mod2,
+                          server_extra=('    proxy_cache 30\n'
+                                        '    proxy_cache_max 32768\n'
+                                        '    proxy /api 127.0.0.1:%d\n' % bp))
+    srv2 = Server(conf2, name='cachepol2')
+    if wait_port(p2):
+        a = request(p2, '/api/nocache')[2]
+        b = request(p2, '/api/nocache')[2]
+        check('cache_policy: no_set_cookie ignores Cache-Control no-store',
+              a == b, (a, b))
+        c = request(p2, '/api/cookie')[2]
+        d = request(p2, '/api/cookie')[2]
+        check('cache_policy: no_set_cookie refuses Set-Cookie responses',
+              c != d, (c, d))
+    else:
+        check('cache_policy: no_set_cookie server started', False,
+              srv2.output()[-300:])
+    srv2.stop()
+
+    p3, conf3 = base_conf(extra_global='cache_policy nope\n',
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv3 = Server(conf3, name='cachepolbad', wait=True, expect_fail=True)
+    for _ in range(100):
+        if srv3.p.poll() is not None:
+            break
+        time.sleep(0.03)
+    out = srv3.output()
+    if srv3.p.poll() is None:
+        srv3.stop()
+    check('cache_policy: unknown policy rejected at config compile',
+          srv3.p.returncode not in (None, 0) and 'unknown cache policy' in out,
+          (srv3.p.returncode, out[-250:]))
+
 
 def test_log_http_module():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_log_http.so')):
@@ -3767,7 +3956,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_waf_and_mitm, test_auth_basic, test_oidc,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

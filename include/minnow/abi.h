@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 9u
+#define MF_ABI_MINOR 10u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -253,6 +253,76 @@ typedef struct mf_lb_policy_ops {
                   uint32_t *selected_index);
 } mf_lb_policy_ops;
 
+/* Cache store provider interface (v1.10 addition).
+ *
+ * Backs proxy response cache entries when global `cache_store <name>` selects
+ * ops->name. Keys are opaque byte strings scoped by site_index; data is the
+ * complete cached HTTP/1 response head+body. Callbacks run on the event-loop
+ * thread (or an admin flush thread) and must not block on network I/O.
+ * get() returns 0 on hit with *data allocated by the provider (freed through
+ * release(), or host->free when release is NULL), 1 on miss, -1 on error.
+ * put() returns 0 on success, non-zero to decline/error. del() and purge()
+ * are optional invalidation hooks; purge(UINT32_MAX) clears all sites. */
+typedef struct mf_cache_store_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;      /* selected by `cache_store <name>` */
+    int (*get)(mf_module *m, uint32_t site_index,
+               const char *key, size_t key_len,
+               unsigned char **data, size_t *len);
+    int (*put)(mf_module *m, uint32_t site_index,
+               const char *key, size_t key_len,
+               const unsigned char *data, size_t len, uint32_t ttl_sec);
+    int (*del)(mf_module *m, uint32_t site_index,
+               const char *key, size_t key_len);
+    void (*purge)(mf_module *m, uint32_t site_index);
+    void (*release)(mf_module *m, unsigned char *data);
+} mf_cache_store_ops;
+
+/* Cache policy provider interface (v1.10 addition).
+ *
+ * Selected by global `cache_policy <name>`. decide() is invoked before a
+ * cacheable proxy response is stored. Return 0 and fill out->cacheable and
+ * optional out->ttl_sec override (0 keeps the configured site TTL), or
+ * non-zero to fall back to the core default policy (cache HTTP 200 responses
+ * with the site TTL). */
+typedef struct mf_cache_policy_request {
+    uint32_t size;
+    uint32_t version;
+    uint32_t site_index;
+    const char *method;
+    const char *target;
+    const char *host;
+    const char *path;
+    const char *client_ip;
+} mf_cache_policy_request;
+
+typedef struct mf_cache_policy_response {
+    uint32_t size;
+    uint32_t version;
+    int status;
+    const unsigned char *head; /* raw response headers incl. final CRLFCRLF */
+    size_t head_len;
+    size_t body_len;
+    uint32_t default_ttl;
+} mf_cache_policy_response;
+
+typedef struct mf_cache_decision {
+    uint32_t size;
+    uint32_t version;
+    int cacheable;
+    uint32_t ttl_sec;      /* 0 = keep default_ttl */
+} mf_cache_decision;
+
+typedef struct mf_cache_policy_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;      /* selected by `cache_policy <name>` */
+    int (*decide)(mf_module *m, const mf_cache_policy_request *req,
+                  const mf_cache_policy_response *resp,
+                  mf_cache_decision *out);
+} mf_cache_policy_ops;
+
 /* Registration functions (host API). */
 typedef mf_status (*mf_register_filter_fn)(mf_module *m,
                                            const mf_filter_ops *ops,
@@ -266,6 +336,12 @@ typedef mf_status (*mf_register_crypto_fn)(mf_module *m,
 typedef mf_status (*mf_register_lb_policy_fn)(mf_module *m,
                                               const mf_lb_policy_ops *ops,
                                               mf_error *err);
+typedef mf_status (*mf_register_cache_store_fn)(mf_module *m,
+                                                const mf_cache_store_ops *ops,
+                                                mf_error *err);
+typedef mf_status (*mf_register_cache_policy_fn)(mf_module *m,
+                                                 const mf_cache_policy_ops *ops,
+                                                 mf_error *err);
 
 
 /* WebTransport handler interface (draft-17 HTTP/3). */
@@ -577,6 +653,13 @@ struct mf_host_api {
      * Modules call register_lb_policy() during init() to register one or more
      * named selection policies for the global `lb_policy <name>` directive. */
     mf_register_lb_policy_fn register_lb_policy;
+
+    /* ---- cache store/policy registration (v1.10 addition) ----
+     * Modules call register_cache_store()/register_cache_policy() during init()
+     * to provide named backends/policies for global `cache_store <name>` and
+     * `cache_policy <name>` directives. */
+    mf_register_cache_store_fn register_cache_store;
+    mf_register_cache_policy_fn register_cache_policy;
 };
 
 #ifdef __cplusplus

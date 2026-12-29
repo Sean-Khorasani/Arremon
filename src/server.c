@@ -3060,6 +3060,49 @@ static char *proxy_cache_key(unsigned site_idx, const char *target) {
     return k;
 }
 
+static const char *proxy_cache_external_store(void) {
+    if (!cfg.cache_store[0] || !strcmp(cfg.cache_store, "memory") ||
+        !strcmp(cfg.cache_store, "mem") ||
+        !strcmp(cfg.cache_store, "builtin"))
+        return NULL;
+    return cfg.cache_store;
+}
+
+static const char *proxy_cache_external_policy(void) {
+    if (!cfg.cache_policy[0] || !strcmp(cfg.cache_policy, "none") ||
+        !strcmp(cfg.cache_policy, "default") ||
+        !strcmp(cfg.cache_policy, "builtin"))
+        return NULL;
+    return cfg.cache_policy;
+}
+
+static void proxy_cache_copy_slice(Slice s, char *out, size_t cap) {
+    size_t n = 0;
+    if (!out || !cap) return;
+    if (s.p && s.n) {
+        n = s.n;
+        if (n >= cap) n = cap - 1;
+        memcpy(out, s.p, n);
+    }
+    out[n] = 0;
+}
+
+static void proxy_cache_response_head(const Buffer *resp,
+                                      const unsigned char **head,
+                                      size_t *head_len) {
+    size_t i;
+    *head = (const unsigned char *)(resp ? resp->data : NULL);
+    *head_len = resp ? resp->len : 0;
+    if (!resp || !resp->data) return;
+    for (i = 0; i + 3 < resp->len; i++) {
+        if (resp->data[i] == '\r' && resp->data[i + 1] == '\n' &&
+            resp->data[i + 2] == '\r' && resp->data[i + 3] == '\n') {
+            *head_len = i + 4;
+            return;
+        }
+    }
+}
+
 static void proxy_cache_entry_clear(ProxyCacheEntry *e) {
     free(e->key);
     free(e->data);
@@ -3072,17 +3115,21 @@ static void proxy_cache_entry_clear(ProxyCacheEntry *e) {
 
 static void proxy_cache_flush_all(void) {
     unsigned i;
+    const char *ext = proxy_cache_external_store();
     for (i = 0; i < MF_PCACHE_MAX; i++) proxy_cache_entry_clear(&proxy_cache[i]);
+    if (ext) mf_modules_cache_store_purge(ext, UINT32_MAX);
 }
 
 static void proxy_cache_flush_site(unsigned site_idx) {
     unsigned i;
+    const char *ext = proxy_cache_external_store();
     for (i = 0; i < MF_PCACHE_MAX; i++) {
         ProxyCacheEntry *e = &proxy_cache[i];
         if (!e->key) continue;
         if ((unsigned)strtoul(e->key, NULL, 10) == site_idx)
             proxy_cache_entry_clear(e);
     }
+    if (ext) mf_modules_cache_store_purge(ext, site_idx);
 }
 
 static const ProxyCacheEntry *proxy_cache_lookup(unsigned site_idx,
@@ -3113,7 +3160,15 @@ static void proxy_cache_store(unsigned site_idx, const char *target,
     char *key;
     unsigned i, victim = UINT32_MAX;
     uint64_t oldest = UINT64_MAX;
+    const char *ext = proxy_cache_external_store();
     if (!ttl || !len) return;
+    if (ext) {
+        if (mf_modules_cache_store_put(ext, site_idx, target, strlen(target),
+                                       (const unsigned char *)data, len,
+                                       ttl) != 0)
+            mf_log(MF_LOG_WARN, "cache_store %s: put failed", ext);
+        return;
+    }
     key = proxy_cache_key(site_idx, target);
     if (!key) return;
     for (i = 0; i < MF_PCACHE_MAX; i++) {
@@ -3181,21 +3236,44 @@ static void response_insert_reqid(Buffer *out, const char *reqid) {
 static int proxy_cache_send(Conn *c) {
     unsigned site_idx = (unsigned)(c->site - cfg.sites);
     char target[MF_PATH_LEN + 512];
-    const ProxyCacheEntry *e;
+    const ProxyCacheEntry *e = NULL;
+    const char *ext = proxy_cache_external_store();
+    unsigned char *ext_data = NULL;
+    size_t ext_len = 0;
+    const char *cached_data = NULL;
+    size_t cached_len = 0;
     Buffer *out = &c->out;
     int status = 200;
     uint64_t body_bytes = 0;
     const char *sp;
     const char *hend;
     if (request_target_string(c, target, sizeof(target))) return 0;
-    e = proxy_cache_lookup(site_idx, target, now_ms());
-    if (!e) return 0;
+    if (ext) {
+        int grc = mf_modules_cache_store_get(ext, site_idx, target,
+                                             strlen(target), &ext_data,
+                                             &ext_len);
+        if (grc != 0 || !ext_data || !ext_len) {
+            if (grc < 0)
+                mf_log(MF_LOG_WARN, "cache_store %s: get failed", ext);
+            if (ext_data) mf_modules_cache_store_release(ext, ext_data);
+            return 0;
+        }
+        cached_data = (const char *)ext_data;
+        cached_len = ext_len;
+    } else {
+        e = proxy_cache_lookup(site_idx, target, now_ms());
+        if (!e) return 0;
+        cached_data = e->data;
+        cached_len = e->len;
+    }
     conn_out_reset(c);
-    if (buffer_append(out, e->data, e->len)) {
+    if (buffer_append(out, cached_data, cached_len)) {
+        if (ext) mf_modules_cache_store_release(ext, ext_data);
         send_error(c, 500);
         conn_update(c);
         return 1;
     }
+    if (ext) mf_modules_cache_store_release(ext, ext_data);
     if (out->len >= 12 && !memcmp(out->data, "HTTP/", 5)) {
         sp = memchr(out->data, ' ', out->len);
         if (sp && (size_t)(out->data + out->len - sp) >= 4 &&
@@ -7798,10 +7876,73 @@ static void handle_backend_done(Conn *c) {
             c->site->proxy_cache_ttl > 0 && c->out.data &&
             c->out.len > 0 && c->out.len <= c->site->proxy_cache_max) {
             char target[MF_PATH_LEN + 512];
-            if (request_target_string(c, target, sizeof(target)) == 0)
+            int cacheable = 1;
+            unsigned cache_ttl = c->site->proxy_cache_ttl;
+            const char *pol = proxy_cache_external_policy();
+            if (pol && request_target_string(c, target, sizeof(target)) == 0) {
+                mf_cache_policy_request preq;
+                mf_cache_policy_response presp;
+                mf_cache_decision dec;
+                char method_buf[32], host_buf[512], path_buf[MF_PATH_LEN];
+                char clin_buf[64];
+                const unsigned char *head = NULL;
+                size_t head_len = 0;
+                int drc;
+                memset(&preq, 0, sizeof(preq));
+                memset(&presp, 0, sizeof(presp));
+                memset(&dec, 0, sizeof(dec));
+                proxy_cache_copy_slice(c->req.method, method_buf,
+                                       sizeof(method_buf));
+                proxy_cache_copy_slice(c->req.host, host_buf,
+                                       sizeof(host_buf));
+                snprintf(path_buf, sizeof(path_buf), "%s", c->path);
+                proxy_cache_response_head(&c->out, &head, &head_len);
+                {
+                    size_t blen = 0;
+                    const unsigned char *bstart = NULL;
+                    if (c->out.data && c->out.len > head_len) {
+                        bstart = (const unsigned char *)c->out.data + head_len;
+                        (void)bstart;
+                        blen = c->out.len - head_len;
+                    }
+                    preq.size = sizeof(preq);
+                    preq.version = 1;
+                    preq.site_index = (uint32_t)(c->site - cfg.sites);
+                    preq.method = method_buf;
+                    preq.target = target;
+                    preq.host = host_buf;
+                    preq.path = path_buf;
+                    snprintf(clin_buf, sizeof(clin_buf), "%s", c->client);
+                    preq.client_ip = clin_buf;
+                    presp.size = sizeof(presp);
+                    presp.version = 1;
+                    presp.status = resp_status;
+                    presp.head = head;
+                    presp.head_len = head_len;
+                    presp.body_len = blen;
+                    presp.default_ttl = c->site->proxy_cache_ttl;
+                    dec.size = sizeof(dec);
+                    dec.version = 1;
+                    dec.cacheable = 1;
+                    dec.ttl_sec = 0;
+                    drc = mf_modules_cache_policy_decide(pol, &preq, &presp,
+                                                         &dec);
+                    if (drc == 0) {
+                        cacheable = dec.cacheable != 0;
+                        if (dec.ttl_sec > 0 && dec.ttl_sec <= 86400u)
+                            cache_ttl = dec.ttl_sec;
+                    } else if (drc < 0) {
+                        mf_log(MF_LOG_WARN,
+                               "cache_policy %s: decide failed; using core default",
+                               pol);
+                    }
+                }
+            }
+            if (cacheable && cache_ttl > 0 &&
+                request_target_string(c, target, sizeof(target)) == 0)
                 proxy_cache_store((unsigned)(c->site - cfg.sites), target,
-                                  c->out.data, c->out.len,
-                                  c->site->proxy_cache_ttl, now_ms());
+                                  c->out.data, c->out.len, cache_ttl,
+                                  now_ms());
         }
         maybe_gzip_upstream_response(c);
         gateway_filter_response(c);
@@ -14674,6 +14815,8 @@ static void cfg_commit_pending(PendingReload *p) {
     cfg.offload_threads = nc->offload_threads;
     cfg.module_shm_size = nc->module_shm_size;
     memcpy(cfg.lb_policy, nc->lb_policy, sizeof(cfg.lb_policy));
+    memcpy(cfg.cache_store, nc->cache_store, sizeof(cfg.cache_store));
+    memcpy(cfg.cache_policy, nc->cache_policy, sizeof(cfg.cache_policy));
     memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
@@ -15253,6 +15396,9 @@ static void dump_config(FILE *out, const Config *c) {
         fputc('\n', out);
     }
     if (c->lb_policy[0]) fprintf(out, "lb_policy %s\n", c->lb_policy);
+    if (c->cache_store[0] && strcmp(c->cache_store, "memory"))
+        fprintf(out, "cache_store %s\n", c->cache_store);
+    if (c->cache_policy[0]) fprintf(out, "cache_policy %s\n", c->cache_policy);
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);
@@ -15752,10 +15898,20 @@ int main(int argc, char **argv) {
     }
     if (!cfg.max_connections) cfg.max_connections = 10000;
     if (!cfg.shutdown_grace) cfg.shutdown_grace = 10;
-    if (cfg.mod_block_count &&
-        mf_modules_validate_fork(&cfg, err, sizeof(err))) {
-        fprintf(stderr, "module error: %s\n", err);
-        return 1;
+    {
+        int need_mod_validate = cfg.mod_block_count != 0 ||
+            (cfg.lb_policy[0] && strcmp(cfg.lb_policy, "round_robin") &&
+             strcmp(cfg.lb_policy, "rr") && strcmp(cfg.lb_policy, "builtin")) ||
+            (cfg.cache_store[0] && strcmp(cfg.cache_store, "memory") &&
+             strcmp(cfg.cache_store, "mem") && strcmp(cfg.cache_store, "builtin")) ||
+            (cfg.cache_policy[0] && strcmp(cfg.cache_policy, "none") &&
+             strcmp(cfg.cache_policy, "default") &&
+             strcmp(cfg.cache_policy, "builtin"));
+        if (need_mod_validate &&
+            mf_modules_validate_fork(&cfg, err, sizeof(err))) {
+            fprintf(stderr, "module error: %s\n", err);
+            return 1;
+        }
     }
 
     /* Initialize logging from config defaults (site 0 = implicit/global). */

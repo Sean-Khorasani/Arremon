@@ -150,6 +150,8 @@ void config_defaults(Config *cfg) {
     cfg->proxy_tls_verify = 1;
     cfg->proxy_tls_ca[0] = 0;
     cfg->lb_policy[0] = 0;
+    snprintf(cfg->cache_store, sizeof(cfg->cache_store), "memory");
+    cfg->cache_policy[0] = 0;
     cfg->module_dir_count = 0;
     cfg->module_trust_dir_count = 0;
     cfg->allow_unsigned_modules = 0;
@@ -703,7 +705,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
-            "lb_policy", "module_dir", "module_trust_dir", "allow_unsigned_modules",
+            "lb_policy", "cache_store", "cache_policy", "module_dir",
+            "module_trust_dir", "allow_unsigned_modules",
             "require_signed_modules", "module_timeout", "module_shm_size",
             "audit_log", "tls_handshake_offload", "tls_ktls", "offload_threads",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
@@ -766,6 +769,23 @@ static int apply_directive(Parser *ps, char **words, int n) {
                 BAD_VALUE();
         }
         snprintf(cfg->lb_policy, sizeof(cfg->lb_policy), "%s", words[1]);
+    } else if (!strcmp(words[0], "cache_store") ||
+               !strcmp(words[0], "cache_policy")) {
+        char *dst = !strcmp(words[0], "cache_store")
+                        ? cfg->cache_store : cfg->cache_policy;
+        size_t li, ln, cap = !strcmp(words[0], "cache_store")
+                                 ? sizeof(cfg->cache_store)
+                                 : sizeof(cfg->cache_policy);
+        REQUIRE(2);
+        ln = strlen(words[1]);
+        if (!ln || ln >= cap) BAD_VALUE();
+        for (li = 0; li < ln; li++) {
+            unsigned char c = (unsigned char)words[1][li];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-'))
+                BAD_VALUE();
+        }
+        snprintf(dst, cap, "%s", words[1]);
     } else if (!strcmp(words[0], "module_dir")) {
         REQUIRE(2);
         if (cfg->module_dir_count >= MF_MAX_MODULE_DIRS ||

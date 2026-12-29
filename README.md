@@ -934,7 +934,7 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 Minnow supports optional hot-pluggable modules loaded from `module_dir`:
 `modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
-`pkcs11`, `otel`, `regex`, `geoip`, `log_http`, `lb_policy`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
+`pkcs11`, `otel`, `regex`, `geoip`, `log_http`, `lb_policy`, `cache_disk`, `cache_policy`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
 (interpreter plus optional wasmtime component/Proxy-Wasm backend) and test
 fixtures (`test_headers`, `test_async`, `test_kv`, `test_stream`,
 `test_tls_hello`, `test_request_body`). Build them with `make modules` and
