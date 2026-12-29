@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 5u
+#define MF_ABI_MINOR 7u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -252,6 +252,77 @@ typedef struct mf_http_response {
     size_t headers_len;
 } mf_http_response;
 
+/* Extended blocking HTTP client options (v1.6 addition).
+ * URLs accept http://, https://, h2c:// (cleartext HTTP/2 prior knowledge)
+ * and h2:// (TLS with ALPN h2 required). MF_HTTP_FLAG_HTTP2 upgrades http://
+ * to h2c and https:// to ALPN h2. The client pools HTTP/2 connections per
+ * worker. Callbacks (all optional) are invoked synchronously on the calling
+ * module thread as response events arrive; returning non-zero from a
+ * callback, setting cancel_flag, or exceeding timeout_ms aborts the request
+ * and resets the stream where possible. When callbacks->on_body is set,
+ * resp->body is not accumulated (streamed chunks are delivered to the
+ * callback); headers are still returned in resp->headers. */
+#define MF_HTTP_FLAG_HTTP2     (1u << 0)
+#define MF_HTTP_FLAG_INSECURE  (1u << 1) /* skip TLS peer verification */
+#define MF_HTTP_FLAG_NO_POOL   (1u << 2) /* do not reuse pooled connections */
+
+typedef struct mf_http_callbacks {
+    uint32_t size;
+    uint32_t version;
+    void *arg;
+    int (*on_status)(void *arg, int status);
+    int (*on_header)(void *arg, const char *name, size_t name_len,
+                     const char *value, size_t value_len);
+    int (*on_body)(void *arg, const void *data, size_t len);
+    int (*on_trailer)(void *arg, const char *name, size_t name_len,
+                      const char *value, size_t value_len);
+} mf_http_callbacks;
+
+typedef struct mf_http_options {
+    uint32_t size;
+    uint32_t version;
+    uint32_t flags;          /* MF_HTTP_FLAG_* */
+    uint32_t timeout_ms;     /* 0 = 10000 ms */
+    const char *ca_file;     /* optional PEM CA bundle for TLS */
+    const volatile int *cancel_flag; /* optional cancellation flag */
+    const mf_http_callbacks *callbacks; /* optional streaming events */
+} mf_http_options;
+
+/* ---- module observability: metrics, trace, audit (v1.7 addition) ---- */
+typedef enum {
+    MF_METRIC_COUNTER = 1,
+    MF_METRIC_GAUGE = 2,
+    MF_METRIC_HISTOGRAM = 3
+} mf_metric_type;
+
+#define MF_TRACE_ID_LEN 32
+#define MF_TRACE_SPAN_LEN 16
+#define MF_TRACE_STATE_LEN 256
+
+typedef struct mf_trace_context {
+    uint32_t size;
+    uint32_t version;
+    char trace_id[MF_TRACE_ID_LEN + 1];
+    char span_id[MF_TRACE_SPAN_LEN + 1];
+    char parent_span_id[MF_TRACE_SPAN_LEN + 1];
+    char tracestate[MF_TRACE_STATE_LEN + 1];
+    uint32_t flags;          /* bit 0 = sampled */
+    int32_t valid;
+} mf_trace_context;
+
+typedef struct mf_trace_span {
+    uint32_t size;
+    uint32_t version;
+    char name[64];
+    char trace_id[MF_TRACE_ID_LEN + 1];
+    char span_id[MF_TRACE_SPAN_LEN + 1];
+    char parent_span_id[MF_TRACE_SPAN_LEN + 1];
+    uint64_t start_ms;
+    uint64_t end_ms;
+    int32_t status;
+    int32_t valid;
+} mf_trace_span;
+
 /* Host API v1. A module receives this pointer in init() and must only use
  * fields present within host->size for the host ABI version it negotiated.
  * All functions are safe from the event-loop thread unless documented. */
@@ -386,6 +457,71 @@ struct mf_host_api {
     mf_status (*kv_delete)(mf_module *m, const char *ns, const char *key);
     mf_status (*kv_incr)(mf_module *m, const char *ns, const char *key,
                          int64_t delta, int64_t *value);
+
+    /* ---- extended blocking HTTP/2 + streaming client (v1.6 addition) ----
+     * Same threading contract as http_request (background/offload worker
+     * threads only, never the event-loop/request hook thread). Supports
+     * h2c:// and h2:// (TLS ALPN h2), HPACK, flow control, per-worker
+     * connection pooling, GOAWAY retirement, streaming callbacks and
+     * cancellation via opts->cancel_flag. opts may be NULL for defaults. */
+    mf_status (*http_request_ex)(const char *method, const char *url,
+                                 const char **headers, size_t nheaders,
+                                 const void *body, size_t body_len,
+                                 const mf_http_options *opts,
+                                 mf_http_response *resp, mf_error *err);
+
+    /* ---- shared-memory arena (v1.7 addition) ----
+     * Allocations live in a per-instance SHM segment shared by all workers
+     * (sized by global module_shm_size, default 8 MiB) and persist across
+     * config reloads. shm_offset()/shm_ptr() convert between pointers and
+     * portable segment offsets; freed blocks coalesce. shm_lock/unlock are
+     * process-shared spinlock helpers for module-owned SHM state. */
+    void *(*shm_alloc)(size_t size);
+    int (*shm_free)(void *ptr);
+    long (*shm_offset)(const void *ptr);
+    void *(*shm_ptr)(long offset);
+    size_t (*shm_size)(void);
+    size_t (*shm_used)(void);
+    int (*shm_lock)(volatile uint32_t *lock);
+    void (*shm_unlock)(volatile uint32_t *lock);
+
+    /* ---- shared metrics (v1.7 addition) ----
+     * metric_register() registers or finds a series by name+type+static
+     * labels ("key=value,key2=value2") and returns its shared id. Counters
+     * and gauges update with metric_add/metric_set; histograms observe
+     * seconds with metric_observe. Registered series aggregate across all
+     * workers and render on the built-in Prometheus endpoint as
+     * minnow_module_<name> (including _bucket/_sum/_count for histograms). */
+    int (*metric_register)(const char *name, int type, const char *labels,
+                           const char *help);
+    int (*metric_add)(int id, double delta);
+    int (*metric_set)(int id, double value);
+    int (*metric_observe)(int id, double value);
+    int (*metric_get)(int id, double *value);
+
+    /* ---- trace context and spans (v1.7 addition) ----
+     * trace_context() extracts a valid incoming W3C traceparent/tracestate
+     * or generates a new trace/span id for this request. trace_format()
+     * formats a traceparent ("00-<trace_id>-<span_id>-<flags>"), and
+     * trace_inject_upstream() sets traceparent/tracestate on the upstream
+     * request headers for proxy/FastCGI routes. trace_span_start() creates a
+     * child span of the request span; trace_span_end() closes it; span
+     * records are queryable via trace_span_count/trace_span_get. */
+    int (*trace_context)(mf_request *req, mf_trace_context *out);
+    int (*trace_format)(const mf_trace_context *ctx, char *out, size_t cap);
+    int (*trace_inject_upstream)(mf_request *req, const mf_trace_context *ctx);
+    int (*trace_span_start)(mf_request *req, const char *name,
+                            mf_trace_span *out);
+    int (*trace_span_end)(mf_request *req, mf_trace_span *span, int status);
+    int (*trace_span_count)(mf_request *req);
+    int (*trace_span_get)(mf_request *req, unsigned idx, mf_trace_span *out);
+
+    /* ---- audit log (v1.7 addition) ----
+     * Writes one JSON line (timestamp, module, event, detail, and request
+     * client/method/path when req != NULL) to global audit_log when
+     * configured. Modules must not include secrets in event/detail. */
+    int (*audit_event)(mf_module *m, mf_request *req, const char *event,
+                       const char *detail);
 };
 
 #ifdef __cplusplus
