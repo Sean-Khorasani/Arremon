@@ -9,9 +9,9 @@ Process-wide directives are **global-only**: they are rejected inside
 `max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
 `log_file`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
 `pid_file`, `acme_renew_hook`, `module_dir`, `allow_unsigned_modules`,
-`module_timeout`, `tls_handshake_offload`, `offload_threads` and `tls_ktls`.
-Everything else may be set globally (as a default for every site) or inside a
-`server { }` block.
+`module_timeout`, `module_shm_size`, `audit_log`, `tls_handshake_offload`,
+`offload_threads` and `tls_ktls`. Everything else may be set globally (as a
+default for every site) or inside a `server { }` block.
 
 `include <path|glob>` loads another configuration file (or every match of a
 shell glob) at global or block scope; relative paths resolve against the
@@ -50,6 +50,8 @@ directory.
 | `require_signed_modules 0\|1` | `0` | Reject hash-only unsigned manifests (unless `allow_unsigned_modules 1`) |
 | `allow_unsigned_modules 0\|1` | `0` | Permit modules without a manifest/unsigned manifests (development only); signed manifests are still verified and invalid signatures rejected |
 | `module_timeout ms` | `5000` | Async module hook timeout for `MF_FLOW_PAUSE` requests; expired hooks answer 504 (`100..600000`) |
+| `module_shm_size size` | `8m` | Shared-memory arena mapped before fork and shared by all workers for module `shm_alloc`/`shm_offset` APIs (`4k..256m`); fixed until restart (reload changing it is rejected). Arena state persists across reloads |
+| `audit_log path` | unset | Append-only JSONL file for module `audit_event` records; paths resolve relative to the config file. Each line carries timestamp, module, event, detail and request client/method/path when available |
 | `tls_handshake_offload 0\|1\|auto` | `auto` | External-key TLS handshake offload. `auto` moves handshakes on listeners serving an external-key site to the per-worker offload pool using OpenSSL memory BIOs; `1`/`on` forces offload for every TLS handshake; `0`/`off` keeps synchronous inline handshakes. OpenSSL builds; mbedTLS accepts the option but uses inline TLS |
 | `offload_threads N` | `0` (auto: 2) | Shared per-worker offload pool threads (`0..32`), used by module async hooks and TLS handshake offload. Fixed at worker startup when the pool starts |
 | `tls_ktls 0\|1` | `0` | Enable Linux kernel TLS (kTLS) on OpenSSL builds where supported. Reports `ktls=1` in `--tls-features`; on unsupported builds/kernels or mbedTLS it falls back cleanly to userspace TLS. Large static files use `SSL_sendfile` when kTLS is active. Not available for QUIC or memory-BIO offloaded handshakes |
@@ -93,8 +95,11 @@ Set `require_signed_modules 1` to require signatures; sign manifests with
 transaction across all workers as a unit; failed module compiles keep the
 previous config active everywhere. `minnow module list` shows loaded modules,
 their filters and phases. Module host APIs include async request hooks, a
-cross-worker shared KV store, external crypto providers/codecs, STREAM phase
-SSE/WebSocket frame hooks and TLS_HELLO SNI/ALPN selection hooks. See
+cross-worker shared KV store, shared SHM arena, Prometheus module metrics,
+W3C trace context/span and audit-log APIs, an HTTP/1.1+HTTP/2 module client
+(h2c and TLS ALPN h2 with pooling/streaming/cancellation), external crypto
+providers/codecs, STREAM phase SSE/WebSocket frame hooks and TLS_HELLO
+SNI/ALPN selection hooks. See
 `docs/MODULES.md` for the module catalog, configuration directives, security
 model and the public module ABI. The optional `wasm` module hosts sandboxed
 WebAssembly filters configured with `wasm_path`, `fuel`, `memory_pages`,
