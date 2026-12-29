@@ -145,6 +145,12 @@ int mf_modules_admin_list_json(Buffer *out);
 int mf_modules_admin_info(Buffer *out, const char *name);
 int mf_modules_admin_validate(const Config *cfg, const char *path,
                               Buffer *out, char *err, size_t errlen);
+int mf_modules_admin_state(const char *name); /* 0 unknown, 1 extra, 2 configured */
+int mf_modules_admin_prepare_path(const Config *cfg, const char *path,
+                                  char *out_path, size_t path_cap,
+                                  char *name, size_t name_cap,
+                                  char *sha, size_t sha_cap,
+                                  char *err, size_t errlen);
 
 /* WebTransport handler adapter (implemented in server.c, bound once). */
 typedef struct {

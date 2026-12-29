@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
@@ -1775,6 +1776,7 @@ static int crypto_sign_with_set(MfModSet *set, const char *provider,
     }
     for (i = 0; i < set->nmods; i++) {
         Module *m = &set->mods[i];
+        if (!m->has_block) continue;
         for (j = 0; j < m->ncryptos; j++) {
             if (provider && provider[0] &&
                 strcmp(m->cryptos[j].name, provider) != 0) continue;
@@ -1818,6 +1820,7 @@ static int crypto_verify_with_set(MfModSet *set, const char *provider,
     }
     for (i = 0; i < set->nmods; i++) {
         Module *m = &set->mods[i];
+        if (!m->has_block) continue;
         for (j = 0; j < m->ncryptos; j++) {
             if (provider && provider[0] &&
                 strcmp(m->cryptos[j].name, provider) != 0) continue;
@@ -2422,9 +2425,29 @@ static int load_one_module_file(const Config *cfg, const char *path,
     return 0;
 }
 
+static int overlay_module_sha_ok(const char *path, const char *expected,
+                                 char *err, size_t errlen) {
+    char actual[65];
+    if (sha256_file_hex(path, actual)) {
+        snprintf(err, errlen, "cannot read module file %s", path);
+        return -1;
+    }
+    if (expected && expected[0] && strcasecmp(actual, expected) != 0) {
+        snprintf(err, errlen,
+                 "admin-loaded module file changed since load (%s)", path);
+        return -1;
+    }
+    return 0;
+}
+
 static int load_one_module(const Config *cfg, const char *name, Module *mod,
                            char *err, size_t errlen) {
-    char path[1024] = "";
+    char path[1024] = "", ov_path[MF_PATH_LEN], ov_sha[65];
+    if (mf_ctl_admin_module_find(name, ov_path, sizeof(ov_path), ov_sha,
+                                 sizeof(ov_sha))) {
+        if (overlay_module_sha_ok(ov_path, ov_sha, err, errlen)) return -1;
+        return load_one_module_file(cfg, ov_path, name, mod, err, errlen);
+    }
     if (resolve_module_path(cfg, name, path, sizeof(path))) {
         snprintf(err, errlen, "module '%s': library not found in module_dir", name);
         return -1;
@@ -2510,12 +2533,6 @@ static int build_modset(const Config *cfg, MfModSet **out, char *err,
     unsigned i, b;
     if (!out) return -1;
     *out = NULL;
-    if (cfg->mod_block_count == 0) {
-        set = calloc(1, sizeof(*set));
-        if (!set) { snprintf(err, errlen, "out of memory"); return -1; }
-        *out = set;
-        return 0;
-    }
     set = calloc(1, sizeof(*set));
     if (!set) { snprintf(err, errlen, "out of memory"); return -1; }
     g_building = set;
@@ -2535,6 +2552,38 @@ static int build_modset(const Config *cfg, MfModSet **out, char *err,
         if (load_one_module(cfg, name, &set->mods[set->nmods], err, errlen))
             goto fail;
         set->nmods++;
+    }
+    /* Append admin-loaded overlay modules not referenced by config blocks.
+     * They are loaded/initialized and visible to admin list/info but remain
+     * unconfigured (has_block=0 -> inactive hooks/providers) until a config
+     * block references the same module name. */
+    {
+        unsigned oi;
+        char oname[MF_CTL_ADMIN_MOD_NAME], opath[MF_PATH_LEN], osha[65];
+        for (oi = 0;
+             mf_ctl_admin_module_at(oi, oname, sizeof(oname), opath,
+                                    sizeof(opath), osha, sizeof(osha));
+             oi++) {
+            unsigned mi;
+            int found = 0;
+            for (mi = 0; mi < set->nmods; mi++) {
+                if (!strcmp(set->mods[mi].name, oname)) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (found) continue;
+            if (set->nmods >= MF_MOD_MAX_MODULES) {
+                snprintf(err, errlen, "too many modules loaded (max %d)",
+                         MF_MOD_MAX_MODULES);
+                goto fail;
+            }
+            if (overlay_module_sha_ok(opath, osha, err, errlen)) goto fail;
+            if (load_one_module_file(cfg, opath, oname,
+                                     &set->mods[set->nmods], err, errlen))
+                goto fail;
+            set->nmods++;
+        }
     }
     /* configure blocks, then compile filters per site */
     for (i = 0; i < set->nmods; i++) {
@@ -3298,7 +3347,7 @@ int mf_modules_codec_available(const char *name) {
     unsigned i, j;
     if (!set || !name) return 0;
     for (i = 0; i < set->nmods; i++)
-        for (j = 0; j < set->mods[i].ncodecs; j++)
+        for (j = 0; set->mods[i].has_block && j < set->mods[i].ncodecs; j++)
             if (!strcmp(set->mods[i].codecs[j].name, name)) return 1;
     return 0;
 }
@@ -3310,7 +3359,7 @@ int mf_modules_codec_encode(const char *name, const unsigned char *in,
     unsigned i, j;
     if (!set || !name || !out || !out_len) return -1;
     for (i = 0; i < set->nmods; i++)
-        for (j = 0; j < set->mods[i].ncodecs; j++)
+        for (j = 0; set->mods[i].has_block && j < set->mods[i].ncodecs; j++)
             if (!strcmp(set->mods[i].codecs[j].name, name))
                 return set->mods[i].codecs[j].encode(in, len, level, out,
                                                      out_len);
@@ -3455,9 +3504,10 @@ int mf_modules_admin_list(Buffer *out) {
     }
     for (i = 0; i < set->nmods; i++) {
         Module *m = &set->mods[i];
-        buffer_printf(out, "%s %s id=%s sha256=%.16s filters=%u codecs=%u crypto=%u\n",
+        buffer_printf(out,
+                      "%s %s id=%s sha256=%.16s filters=%u codecs=%u crypto=%u configured=%d\n",
                       m->name, m->version, m->id, m->sha256, m->nfilters,
-                      m->ncodecs, m->ncryptos);
+                      m->ncodecs, m->ncryptos, m->has_block ? 1 : 0);
         for (j = 0; j < m->nfilters; j++) {
             ModFilter *f = &m->filters[j];
             unsigned s, sites = 0;
@@ -3518,10 +3568,12 @@ static void format_phases(Buffer *out, uint32_t phases) {
 
 static void admin_format_module_info(Buffer *out, const Module *m) {
     size_t j;
-    buffer_printf(out, "module %s id=%s version=%s abi=%u.%u flags=%u\n",
+    buffer_printf(out,
+                  "module %s id=%s version=%s abi=%u.%u flags=%u configured=%d\n",
                   m->name, m->id, m->version, MF_ABI_MAJOR,
                   (unsigned)(m->desc ? m->desc->abi_minor : 0),
-                  (unsigned)(m->desc ? m->desc->flags : 0));
+                  (unsigned)(m->desc ? m->desc->flags : 0),
+                  m->has_block ? 1 : 0);
     buffer_printf(out, "path=%s sha256=%s\n", m->path, m->sha256);
     buffer_printf(out, "filters=%u codecs=%u crypto=%u wt=%d\n",
                   m->nfilters, m->ncodecs, m->ncryptos, m->has_wt);
@@ -3584,11 +3636,12 @@ int mf_modules_admin_list_json(Buffer *out) {
             json_escape_buf(out, m->sha256);
             buffer_printf(out,
                           ",\"abi_major\":%u,\"abi_minor\":%u,\"flags\":%u,"
-                          "\"wt\":%s,\"filters\":[",
+                          "\"wt\":%s,\"configured\":%s,\"filters\":[",
                           MF_ABI_MAJOR,
                           (unsigned)(m->desc ? m->desc->abi_minor : 0),
                           (unsigned)(m->desc ? m->desc->flags : 0),
-                          m->has_wt ? "true" : "false");
+                          m->has_wt ? "true" : "false",
+                          m->has_block ? "true" : "false");
             for (j = 0; j < m->nfilters; j++) {
                 ModFilter *f = &m->filters[j];
                 unsigned s, sites = 0;
@@ -3680,6 +3733,62 @@ int mf_modules_admin_validate(const Config *cfg, const char *path,
     return 0;
 }
 
+int mf_modules_admin_state(const char *name) {
+    MfModSet *set = g_active;
+    unsigned i;
+    if (!name || !*name) return 0;
+    if (!set) return 0;
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!strcmp(m->name, name) || !strcmp(m->id, name))
+            return m->has_block ? 2 : 1;
+    }
+    return 0;
+}
+
+int mf_modules_admin_prepare_path(const Config *cfg, const char *path,
+                                  char *out_path, size_t path_cap,
+                                  char *name, size_t name_cap,
+                                  char *sha, size_t sha_cap,
+                                  char *err, size_t errlen) {
+    char resolved[PATH_MAX];
+    char mname[MF_CTL_ADMIN_MOD_NAME];
+    char hex[65];
+    if (!cfg || !path || !*path) {
+        if (err && errlen) snprintf(err, errlen, "module path is required");
+        return -1;
+    }
+    if (!realpath(path, resolved)) {
+        if (err && errlen) snprintf(err, errlen, "module file not found: %s", path);
+        return -1;
+    }
+    if (strlen(resolved) >= MF_PATH_LEN || (out_path && path_cap &&
+                                            strlen(resolved) >= path_cap)) {
+        if (err && errlen) snprintf(err, errlen, "module path too long: %s", path);
+        return -1;
+    }
+    if (!file_exists_regular(resolved)) {
+        if (err && errlen) snprintf(err, errlen, "module file not found: %s", path);
+        return -1;
+    }
+    if (manifest_name_of(resolved, mname, sizeof(mname)) != 0)
+        infer_module_name(resolved, mname, sizeof(mname));
+    if (!mname[0] || strlen(mname) >= MF_CTL_ADMIN_MOD_NAME) {
+        if (err && errlen) snprintf(err, errlen, "invalid module name for %s", path);
+        return -1;
+    }
+    if (sha256_file_hex(resolved, hex)) {
+        if (err && errlen) snprintf(err, errlen, "cannot read module file: %s", path);
+        return -1;
+    }
+    if (verify_module_manifest(cfg, resolved, mname, hex, err, errlen))
+        return -1;
+    if (name && name_cap) snprintf(name, name_cap, "%s", mname);
+    if (sha && sha_cap) snprintf(sha, sha_cap, "%s", hex);
+    if (out_path && path_cap) snprintf(out_path, path_cap, "%s", resolved);
+    return 0;
+}
+
 
 /* ---------------- WebTransport handler bridge ---------------- */
 
@@ -3692,7 +3801,7 @@ int mf_modules_wt_active(void) {
     unsigned i;
     if (!set) return 0;
     for (i = 0; i < set->nmods; i++)
-        if (set->mods[i].has_wt) return 1;
+        if (set->mods[i].has_block && set->mods[i].has_wt) return 1;
     return 0;
 }
 
@@ -3704,7 +3813,7 @@ void mf_modules_wt_on_stream(uint64_t session_id, uint64_t stream_id,
     if (!set) return;
     for (i = 0; i < set->nmods; i++) {
         Module *m = &set->mods[i];
-        if (!m->has_wt || !m->wt.on_stream) continue;
+        if (!m->has_block || !m->has_wt || !m->wt.on_stream) continue;
         g_current_mod = m;
         m->wt.on_stream(m->ctx, session_id, stream_id, is_uni, data, len, fin);
         g_current_mod = NULL;
@@ -3718,7 +3827,7 @@ void mf_modules_wt_on_datagram(uint64_t session_id, const unsigned char *data,
     if (!set) return;
     for (i = 0; i < set->nmods; i++) {
         Module *m = &set->mods[i];
-        if (!m->has_wt || !m->wt.on_datagram) continue;
+        if (!m->has_block || !m->has_wt || !m->wt.on_datagram) continue;
         g_current_mod = m;
         m->wt.on_datagram(m->ctx, session_id, data, len);
         g_current_mod = NULL;

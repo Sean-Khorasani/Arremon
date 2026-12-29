@@ -29,7 +29,7 @@
  * available from the CLI (`minnow list`, `minnow pause 2`, ...), which sends
  * each verb over the admin socket. */
 
-#define MF_CTL_MAGIC 0x4d4643544c3031ULL /* "MFCTL01" */
+#define MF_CTL_MAGIC 0x4d4643544c3032ULL /* "MFCTL02" */
 #define MF_CTL_MAX_CONNS 4096
 #define MF_LAT_BUCKETS 12
 #define MF_CTL_MAX_WORKERS 256
@@ -43,6 +43,8 @@
 #define MF_CTL_METRIC_LABEL_LEN 256
 #define MF_CTL_METRIC_HELP_LEN 160
 #define MF_CTL_METRIC_BUCKETS 12
+#define MF_CTL_ADMIN_MODULES 8
+#define MF_CTL_ADMIN_MOD_NAME 64
 #define MF_LOG_OVERRIDE_LEVEL  1u
 #define MF_LOG_OVERRIDE_FORMAT 2u
 
@@ -97,6 +99,22 @@ typedef struct {
     uint8_t reload_ack[MF_CTL_MAX_WORKERS];  /* 0 pending, 1 staged, 2 failed */
     uint8_t reload_done[MF_CTL_MAX_WORKERS]; /* 1 commit/abort applied */
     char reload_error[512];
+    /* Admin-loaded module overlay (module load/unload/reload without a config
+     * block change). committed is the durable list shared across workers and
+     * restarts; pending is the staged list for the current STAGE transaction
+     * and is promoted to committed at STAGE->COMMIT. Entries whose name also
+     * appears in a config module block override that module's library path. */
+    volatile uint32_t admin_mods_lock;
+    struct {
+        char name[MF_CTL_ADMIN_MOD_NAME];
+        char path[MF_PATH_LEN];
+        char sha256[65];
+    } admin_mods[MF_CTL_ADMIN_MODULES];
+    struct {
+        char name[MF_CTL_ADMIN_MOD_NAME];
+        char path[MF_PATH_LEN];
+        char sha256[65];
+    } admin_mods_pending[MF_CTL_ADMIN_MODULES];
     /* Cross-worker small value store (module host kv_* APIs). */
     volatile uint32_t kv_lock;
     struct {
@@ -216,6 +234,21 @@ uint64_t mf_ctl_reload_txgen(void);
 void mf_ctl_reload_coordinate(void);
 int mf_ctl_reload_wait(uint64_t txgen, char *err, size_t err_cap,
                        uint32_t timeout_ms);
+
+/* Admin-loaded module overlay helpers (runtime.c). `find`/`at` read the
+ * effective list (pending while a STAGE transaction is active, committed
+ * otherwise). `begin_*` start a two-phase config+module transaction with
+ * the current config path; callers wait with mf_ctl_reload_wait(). */
+int mf_ctl_admin_module_find(const char *name, char *path, size_t path_cap,
+                             char *sha, size_t sha_cap);
+int mf_ctl_admin_module_at(unsigned idx, char *name, size_t name_cap,
+                           char *path, size_t path_cap, char *sha,
+                           size_t sha_cap);
+int mf_ctl_admin_module_begin_load(const char *name, const char *path,
+                                   const char *sha, uint64_t *txgen,
+                                   char *err, size_t errlen);
+int mf_ctl_admin_module_begin_unload(const char *name, uint64_t *txgen,
+                                     char *err, size_t errlen);
 
 /* Cross-worker key/value store helpers. Values are bounded to 256 bytes and
  * persisted in the shared control block across config reloads. Return 0 on

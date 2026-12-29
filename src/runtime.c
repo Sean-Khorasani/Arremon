@@ -101,8 +101,15 @@ int mf_ctl_init(void) {
         return -1;
     }
     memset(ctl, 0, len);
+    if (key && key[0]) {
+        size_t kn = strlen(key);
+        if (kn >= sizeof(ctl->config_path))
+            kn = sizeof(ctl->config_path) - 1;
+        memcpy(ctl->config_path, key, kn);
+        ctl->config_path[kn] = 0;
+    }
     __atomic_store_n(&ctl->magic, MF_CTL_MAGIC, __ATOMIC_RELEASE);
-    __atomic_store_n(&ctl->version, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&ctl->version, 2u, __ATOMIC_RELAXED);
     __atomic_store_n(&ctl->site_count, cfg.site_count, __ATOMIC_RELAXED);
     __atomic_store_n(&ctl->max_sites, (uint32_t)MF_MAX_SITES, __ATOMIC_RELAXED);
     __atomic_store_n(&ctl->boot_ms, mono_ms(), __ATOMIC_RELAXED);
@@ -574,11 +581,26 @@ void mf_admin_set_path(const char *path) {
     snprintf(admin_path_override, sizeof(admin_path_override), "%s", path);
 }
 
+static void admin_mods_copy_committed_to_pending_locked(MfCtl *ctl) {
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    memcpy(ctl->admin_mods_pending, ctl->admin_mods,
+           sizeof(ctl->admin_mods));
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+}
+
+static void admin_mods_promote_locked(MfCtl *ctl) {
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    memcpy(ctl->admin_mods, ctl->admin_mods_pending,
+           sizeof(ctl->admin_mods));
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+}
+
 void mf_ctl_set_config(const char *path) {
     MfCtl *ctl = mf_ctl;
     uint32_t i;
     if (!ctl || !path || !path[0]) return;
     ctl_spin_lock(&ctl->config_lock);
+    admin_mods_copy_committed_to_pending_locked(ctl);
     {
         size_t n = strlen(path);
         if (n >= sizeof(ctl->config_path)) n = sizeof(ctl->config_path) - 1;
@@ -682,6 +704,7 @@ void mf_ctl_reload_coordinate(void) {
             __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_ABORT,
                              __ATOMIC_RELEASE);
         } else if (staged == active) {
+            admin_mods_promote_locked(ctl);
             __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_COMMIT,
                              __ATOMIC_RELEASE);
         }
@@ -731,6 +754,195 @@ int mf_ctl_reload_wait(uint64_t txgen, char *err, size_t err_cap,
         }
         usleep(5000);
     }
+}
+
+static int admin_mods_effective_pending(MfCtl *ctl) {
+    uint32_t phase = __atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE);
+    return phase == (uint32_t)MF_RELOAD_STAGE;
+}
+
+int mf_ctl_admin_module_find(const char *name, char *path, size_t path_cap,
+                             char *sha, size_t sha_cap) {
+    MfCtl *ctl = mf_ctl;
+    uint32_t i;
+    int found = 0, use_pending;
+    if (!ctl || !name || !name[0]) return 0;
+    use_pending = admin_mods_effective_pending(ctl);
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    for (i = 0; i < MF_CTL_ADMIN_MODULES; i++) {
+        const char *en = use_pending ? ctl->admin_mods_pending[i].name
+                                     : ctl->admin_mods[i].name;
+        if (en[0] && !strcmp(en, name)) {
+            const char *ep = use_pending ? ctl->admin_mods_pending[i].path
+                                         : ctl->admin_mods[i].path;
+            const char *es = use_pending ? ctl->admin_mods_pending[i].sha256
+                                         : ctl->admin_mods[i].sha256;
+            if (path && path_cap) snprintf(path, path_cap, "%s", ep);
+            if (sha && sha_cap) snprintf(sha, sha_cap, "%s", es);
+            found = 1;
+            break;
+        }
+    }
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+    return found;
+}
+
+int mf_ctl_admin_module_at(unsigned idx, char *name, size_t name_cap,
+                           char *path, size_t path_cap, char *sha,
+                           size_t sha_cap) {
+    MfCtl *ctl = mf_ctl;
+    uint32_t i, seen = 0;
+    int found = 0, use_pending;
+    if (!ctl) return 0;
+    use_pending = admin_mods_effective_pending(ctl);
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    for (i = 0; i < MF_CTL_ADMIN_MODULES; i++) {
+        const char *en = use_pending ? ctl->admin_mods_pending[i].name
+                                     : ctl->admin_mods[i].name;
+        if (!en[0]) continue;
+        if (seen++ != idx) continue;
+        {
+            const char *ep = use_pending ? ctl->admin_mods_pending[i].path
+                                         : ctl->admin_mods[i].path;
+            const char *es = use_pending ? ctl->admin_mods_pending[i].sha256
+                                         : ctl->admin_mods[i].sha256;
+            if (name && name_cap) snprintf(name, name_cap, "%s", en);
+            if (path && path_cap) snprintf(path, path_cap, "%s", ep);
+            if (sha && sha_cap) snprintf(sha, sha_cap, "%s", es);
+        }
+        found = 1;
+        break;
+    }
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+    return found;
+}
+
+static void admin_mods_start_txn_locked(MfCtl *ctl) {
+    uint32_t i;
+    uint64_t g = __atomic_load_n(&ctl->config_gen, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&ctl->config_gen, g, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctl->reload_txgen, g, __ATOMIC_RELEASE);
+    for (i = 0; i < MF_CTL_MAX_WORKERS; i++) {
+        __atomic_store_n(&ctl->reload_ack[i], 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ctl->reload_done[i], 0u, __ATOMIC_RELEASE);
+    }
+    ctl->reload_error[0] = 0;
+    __atomic_store_n(&ctl->reload_phase, (uint32_t)MF_RELOAD_STAGE,
+                     __ATOMIC_RELEASE);
+}
+
+int mf_ctl_admin_module_begin_load(const char *name, const char *path,
+                                   const char *sha, uint64_t *txgen,
+                                   char *err, size_t errlen) {
+    MfCtl *ctl = mf_ctl;
+    uint32_t i;
+    int slot = -1, found = 0;
+    if (!ctl) {
+        if (err && errlen) snprintf(err, errlen, "runtime control unavailable");
+        return -1;
+    }
+    if (!name || !*name || strlen(name) >= MF_CTL_ADMIN_MOD_NAME ||
+        !path || !*path || strlen(path) >= MF_PATH_LEN ||
+        !sha || strlen(sha) >= 65) {
+        if (err && errlen) snprintf(err, errlen, "invalid module overlay entry");
+        return -1;
+    }
+    ctl_spin_lock(&ctl->config_lock);
+    if (__atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE) !=
+        (uint32_t)MF_RELOAD_IDLE) {
+        if (err && errlen) snprintf(err, errlen, "reload transaction in progress");
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    if (!ctl->config_path[0]) {
+        if (err && errlen) snprintf(err, errlen, "no config path recorded");
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    memcpy(ctl->admin_mods_pending, ctl->admin_mods, sizeof(ctl->admin_mods));
+    for (i = 0; i < MF_CTL_ADMIN_MODULES; i++) {
+        if (ctl->admin_mods_pending[i].name[0] &&
+            !strcmp(ctl->admin_mods_pending[i].name, name)) {
+            slot = (int)i;
+            found = 1;
+            break;
+        }
+        if (!ctl->admin_mods_pending[i].name[0] && slot < 0)
+            slot = (int)i;
+    }
+    if (slot < 0) {
+        if (err && errlen)
+            snprintf(err, errlen, "too many admin-loaded modules (max %u)",
+                     MF_CTL_ADMIN_MODULES);
+        ctl_spin_unlock(&ctl->admin_mods_lock);
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    if (!found) memset(&ctl->admin_mods_pending[slot], 0,
+                       sizeof(ctl->admin_mods_pending[slot]));
+    snprintf(ctl->admin_mods_pending[slot].name,
+             sizeof(ctl->admin_mods_pending[slot].name), "%s", name);
+    snprintf(ctl->admin_mods_pending[slot].path,
+             sizeof(ctl->admin_mods_pending[slot].path), "%s", path);
+    snprintf(ctl->admin_mods_pending[slot].sha256,
+             sizeof(ctl->admin_mods_pending[slot].sha256), "%s", sha);
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+    admin_mods_start_txn_locked(ctl);
+    if (txgen) *txgen = __atomic_load_n(&ctl->reload_txgen, __ATOMIC_ACQUIRE);
+    ctl_spin_unlock(&ctl->config_lock);
+    return 0;
+}
+
+int mf_ctl_admin_module_begin_unload(const char *name, uint64_t *txgen,
+                                     char *err, size_t errlen) {
+    MfCtl *ctl = mf_ctl;
+    uint32_t i, j;
+    int slot = -1;
+    if (!ctl) {
+        if (err && errlen) snprintf(err, errlen, "runtime control unavailable");
+        return -1;
+    }
+    if (!name || !*name || strlen(name) >= MF_CTL_ADMIN_MOD_NAME) {
+        if (err && errlen) snprintf(err, errlen, "invalid module name");
+        return -1;
+    }
+    ctl_spin_lock(&ctl->config_lock);
+    if (__atomic_load_n(&ctl->reload_phase, __ATOMIC_ACQUIRE) !=
+        (uint32_t)MF_RELOAD_IDLE) {
+        if (err && errlen) snprintf(err, errlen, "reload transaction in progress");
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    if (!ctl->config_path[0]) {
+        if (err && errlen) snprintf(err, errlen, "no config path recorded");
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    ctl_spin_lock(&ctl->admin_mods_lock);
+    memcpy(ctl->admin_mods_pending, ctl->admin_mods, sizeof(ctl->admin_mods));
+    for (i = 0; i < MF_CTL_ADMIN_MODULES; i++) {
+        if (ctl->admin_mods_pending[i].name[0] &&
+            !strcmp(ctl->admin_mods_pending[i].name, name)) {
+            slot = (int)i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        if (err && errlen) snprintf(err, errlen, "module '%s' is not admin-loaded", name);
+        ctl_spin_unlock(&ctl->admin_mods_lock);
+        ctl_spin_unlock(&ctl->config_lock);
+        return -1;
+    }
+    for (j = (uint32_t)slot; j + 1 < MF_CTL_ADMIN_MODULES; j++)
+        ctl->admin_mods_pending[j] = ctl->admin_mods_pending[j + 1];
+    memset(&ctl->admin_mods_pending[MF_CTL_ADMIN_MODULES - 1], 0,
+           sizeof(ctl->admin_mods_pending[0]));
+    ctl_spin_unlock(&ctl->admin_mods_lock);
+    admin_mods_start_txn_locked(ctl);
+    if (txgen) *txgen = __atomic_load_n(&ctl->reload_txgen, __ATOMIC_ACQUIRE);
+    ctl_spin_unlock(&ctl->config_lock);
+    return 0;
 }
 
 uint64_t mf_ctl_config_snapshot(char *out, size_t cap) {
@@ -881,6 +1093,22 @@ static void admin_do_reload(Buffer *out, const char *path) {
     } else {
         mf_notify("READY=1\nSTATUS=configuration reload failed");
         buffer_printf(out, "ERR %s\n", err);
+    }
+}
+
+static void admin_wait_module_txn(Buffer *out, uint64_t tx,
+                                  const char *ok_fmt, const char *name) {
+    char rerr[512] = "";
+    int rw = 0;
+    mf_cfg_unlock();
+    if (mf_ctl && tx && mf_ctl->worker_count)
+        rw = mf_ctl_reload_wait(tx, rerr, sizeof(rerr), 5000);
+    mf_cfg_lock();
+    if (rw != 0) {
+        buffer_printf(out, "ERR module transaction failed: %s\n",
+                      rerr[0] ? rerr : "aborted");
+    } else {
+        buffer_printf(out, ok_fmt, name ? name : "");
     }
 }
 
@@ -1221,17 +1449,80 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                     buffer_printf(out, "ERR %s",
                                   verr[0] ? verr : "module validation failed");
             }
-        } else if (!strcmp(args[0], "reload")) {
-            admin_do_reload(out, na >= 2 ? args[1] : NULL);
-        } else if (!strcmp(args[0], "unload")) {
-            buffer_puts(out,
-                        "ERR module unload requires removing its config block and reloading");
         } else if (!strcmp(args[0], "load")) {
-            buffer_puts(out,
-                        "ERR module load without config is not enabled; configure module <name> and reload");
+            char canon[MF_PATH_LEN], mname[MF_CTL_ADMIN_MOD_NAME], sha[65];
+            char verr[256] = "";
+            uint64_t tx = 0;
+            if (na != 2) {
+                buffer_puts(out, "ERR usage: module load <path>");
+            } else if (mf_modules_admin_prepare_path(&cfg, args[1], canon,
+                                                     sizeof(canon), mname,
+                                                     sizeof(mname), sha,
+                                                     sizeof(sha), verr,
+                                                     sizeof(verr)) != 0) {
+                buffer_printf(out, "ERR %s", verr[0] ? verr : "module validation failed");
+            } else if (mf_modules_admin_state(mname) == 2) {
+                buffer_printf(out,
+                              "ERR module '%s' is referenced by configuration; "
+                              "use module reload %s <path> or reload config",
+                              mname, mname);
+            } else if (mf_ctl_admin_module_begin_load(mname, canon, sha, &tx,
+                                                      verr, sizeof(verr)) != 0) {
+                buffer_printf(out, "ERR %s", verr[0] ? verr : "load failed");
+            } else {
+                admin_wait_module_txn(out, tx, "OK module %s loaded\n", mname);
+            }
+        } else if (!strcmp(args[0], "unload")) {
+            char verr[256] = "";
+            uint64_t tx = 0;
+            int st;
+            if (na != 2) {
+                buffer_puts(out, "ERR usage: module unload <name>");
+            } else if ((st = mf_modules_admin_state(args[1])) == 0) {
+                buffer_printf(out, "ERR unknown module: %s", args[1]);
+            } else if (st == 2) {
+                buffer_printf(out,
+                              "ERR module '%s' is referenced by configuration; "
+                              "remove its module block and reload", args[1]);
+            } else if (mf_ctl_admin_module_begin_unload(args[1], &tx, verr,
+                                                        sizeof(verr)) != 0) {
+                buffer_printf(out, "ERR %s", verr[0] ? verr : "unload failed");
+            } else {
+                admin_wait_module_txn(out, tx, "OK module %s unloaded\n", args[1]);
+            }
+        } else if (!strcmp(args[0], "reload")) {
+            if (na == 1) {
+                admin_do_reload(out, NULL);
+            } else if (na == 2) {
+                admin_do_reload(out, args[1]);
+            } else if (na == 3) {
+                char canon[MF_PATH_LEN], mname[MF_CTL_ADMIN_MOD_NAME], sha[65];
+                char verr[256] = "";
+                uint64_t tx = 0;
+                if (mf_modules_admin_prepare_path(&cfg, args[2], canon,
+                                                  sizeof(canon), mname,
+                                                  sizeof(mname), sha,
+                                                  sizeof(sha), verr,
+                                                  sizeof(verr)) != 0) {
+                    buffer_printf(out, "ERR %s", verr[0] ? verr : "module validation failed");
+                } else if (strcmp(mname, args[1]) != 0) {
+                    buffer_printf(out, "ERR module '%s' does not match descriptor name '%s'",
+                                  args[2], mname);
+                } else if (mf_modules_admin_state(mname) == 0) {
+                    buffer_printf(out, "ERR unknown module: %s", args[1]);
+                } else if (mf_ctl_admin_module_begin_load(mname, canon, sha, &tx,
+                                                          verr, sizeof(verr)) != 0) {
+                    buffer_printf(out, "ERR %s", verr[0] ? verr : "reload failed");
+                } else {
+                    admin_wait_module_txn(out, tx, "OK module %s reloaded\n", mname);
+                }
+            } else {
+                buffer_puts(out, "ERR usage: module reload [config] | module reload <name> <path>");
+            }
         } else {
             buffer_puts(out, "ERR usage: module list [--json]|info <name>|"
-                             "validate <path>|reload [config]");
+                             "validate <path>|load <path>|unload <name>|"
+                             "reload [config]|reload <name> <path>");
         }
     } else if (!strcmp(word, "crypto")) {
         /* crypto sign <provider> <key-uri> <alg> <data>
@@ -1291,7 +1582,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
         buffer_puts(out, "commands: ping list status <site> stats conns "
                         "pause <site> resume <site> enable <site> "
                         "drain <site> undrain <site> cache flush [site] acme [list|clear] quit "
-                        "module list [--json]|info <name>|validate <path>|reload [config] crypto sign|verify ... "
+                        "module list [--json]|info <name>|validate <path>|load <path>|unload <name>|reload [config]|reload <name> <path> crypto sign|verify ... "
                         "log_level [silent|error|warn|info|debug] "
                         "log_format [common|json] reload [path]");
     } else {
