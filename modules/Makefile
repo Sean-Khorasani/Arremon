@@ -35,6 +35,7 @@ MODULES := \
   scgi:scgi \
   uwsgi:uwsgi \
   ajp:ajp \
+  modsecurity:modsecurity \
   wasm:wasm \
   test_crypto:test_crypto \
   test_http_client:test_http_client \
@@ -69,6 +70,7 @@ LIBS_session_redis := -lssl -lcrypto -lpthread
 LIBS_scgi :=
 LIBS_uwsgi :=
 LIBS_ajp :=
+LIBS_modsecurity := -ldl
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
 LIBS_test_http_client := -lpthread

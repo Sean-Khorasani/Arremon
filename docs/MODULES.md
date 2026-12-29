@@ -50,6 +50,7 @@ libraries are dependencies of individual modules, never core:
 | `lb_policy` | `modules/lb_policy` | none (least_conn and hash proxy-pool policies) |
 | `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
 | `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
+| `modsecurity` | `modules/modsecurity` | optional `dlopen("libmodsecurity3.so.3")` at runtime; `-ldl` only |
 | `session_redis` | `modules/session_redis` | `-lssl -lcrypto -lpthread` (RESP session store over TCP/TLS on host offload pool) |
 | `scgi` | `modules/scgi` | none (SCGI upstream protocol provider) |
 | `uwsgi` | `modules/uwsgi` | none (uWSGI upstream protocol provider) |
@@ -226,6 +227,38 @@ module waf {
   rewritten; request bodies are buffered when a request filter is active.
   ModSecurity/CRS rule compatibility is not bundled — use the rule model above
   or place a Coraza/ModSecurity sidecar behind `extproc`.
+
+### `modsecurity` — optional native libmodsecurity3 bridge
+
+```nginx
+module modsecurity {
+    library /usr/local/lib/libmodsecurity3.so.3  # optional; default search names below
+    rules_file /etc/minnow/modsecurity/crs.conf  # required SecRule rules file
+    mode block                                   # block (default) | detect
+    allow_path /health                           # skip inspection (repeatable, max 8)
+}
+```
+
+`modsecurity` is an optional `dlopen` bridge to the ModSecurity v3 C API with
+no compile-time or core dependency. When `library` is omitted it searches
+`libmodsecurity3.so.3`, `libmodsecurity3.so`, and `libmodsecurity.so.3`.
+Rules are loaded per worker during config compile (`msc_rules_add_file`);
+config/module reload creates a fresh engine/ruleset atomically, while
+in-flight requests keep their pinned transaction. Request connection/URI/
+headers/body and buffered response status/body are processed through the
+public filter ABI; disruptive interventions block with the rule status
+(default 403) and rewrite the response to `Blocked by ModSecurity\n` in
+`block` mode, or are logged/audited/counted in `detect` mode. Redirect
+interventions with a rule URL set `Location`. `allow_path` skips inspection.
+Interventions emit `modsecurity` audit events and expose Prometheus counters
+`minnow_module_modsecurity_requests_total`,
+`minnow_module_modsecurity_interventions_total` and
+`minnow_module_modsecurity_blocked_total` when the host metrics API is
+available. Missing libraries or unreadable rules fail config compile with a
+clear module error. Integration tests use a deterministic mock
+`libmodsecurity3.so.3` fixture (`test/fixtures/mock_modsecurity.c`) to cover
+URI, request-body and response-body rules, detect mode, allow_path, metrics
+and error handling without requiring the third-party library.
 
 ### `acme` — ACME HTTP-01 issuance
 

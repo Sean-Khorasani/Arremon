@@ -5,12 +5,14 @@ Status: Accepted (0.6 module-system release scope).
 ## Context
 
 The P5/P6/P7 checklists in `docs/MODULARITY_PLAN.md` name optional
-third-party integrations that are not required to make the extension system
-complete: a C++ `libmodsecurity3` bridge, an optional browser OIDC flow,
-load-balancer/cache/session/upstream-protocol provider hooks, and long-running
-hardening artifacts. The shipped modules cover the security/functionality
-paths with tested, dependency-isolated implementations; the browser OIDC
-Authorization Code/PKCE flow and all P6 provider hooks are now implemented:
+third-party integrations and provider hooks. The native C++ `libmodsecurity3`
+bridge (via optional dlopen), browser OIDC Authorization Code/PKCE flow,
+load-balancer/cache/session/upstream-protocol provider hooks and reproducible
+hardening artifacts are now implemented; remaining deferrals are limited to
+optional future catalog modules (`mod-wt-proxy`, secret-source stores,
+shared rate-limit module) outside the 0.6 release catalog. The shipped modules
+cover the security/functionality paths with tested, dependency-isolated
+implementations:
 
 * `modules/waf` is a native request/response/body/stream inspection engine
   (detection/block modes, presets, PCRE rules, response rewrite) and can act
@@ -36,11 +38,15 @@ Close the release scope explicitly:
    the browser Authorization Code + PKCE flow (P5-03) using the ABI v1.11
    session-store API with AEAD cookies; integration tests cover redirect,
    PKCE exchange, ID-token validation, session mapping, replay/tamper
-   rejection, logout and nonce failure. A native `libmodsecurity3` C++
-   bridge (P5-06 stretch) remains an optional future module: the native WAF
-   rule engine and `extproc`/Coraza sidecar path remain the supported 0.6
-   stack, and any future bridge must stay isolated with `dlopen`/external
-   libraries and never become a core dependency.
+   rejection, logout and nonce failure. `modules/modsecurity` (P5-06)
+   implements the optional native `libmodsecurity3` bridge via `dlopen` with
+   no build-time/core dependency, rules-file loading per worker, request and
+   buffered response inspection, block/detect modes, allow_path, audit and
+   Prometheus metrics; integration tests use a mock `libmodsecurity3.so.3`
+   fixture, while the native WAF rule engine and `extproc` sidecar remain
+   supported alternatives. Missing `libmodsecurity3` never breaks core
+   builds; the module fails config compile with a clear error when referenced
+   without a loadable library.
 2. **P6 provider hooks:** all implemented — LB policy (ABI v1.9 + `lb_policy`),
    cache store/policy (ABI v1.10 + `cache_disk`/`cache_policy`), session store
    (ABI v1.11 + `session_redis`) and upstream protocols (ABI v1.12 + `scgi`/
@@ -71,10 +77,10 @@ Close the release scope explicitly:
 * The P0–P7 module-system program is complete for the implemented catalog;
   remaining stretch items are explicitly accepted/deferred above and in ADR
   0007, not hidden as unfinished core work.
-* Any future native ModSecurity bridge must add its own manifest, tests,
-  docs, isolated dependencies and CI lane per the module acceptance
-  checklist. Browser OIDC is already shipped in `modules/auth_oidc` with
-  `-lcrypto` only (AES-256-GCM from libcrypto).
+* The ModSecurity bridge keeps its optional library strictly runtime-isolated
+  (`dlopen` in workers), with mock-library tests in `test/module_probe.py`;
+  browser OIDC ships in `modules/auth_oidc` with `-lcrypto` only
+  (AES-256-GCM from libcrypto).
 * TSan/valgrind/fuzz scripts remain optional CI hardening gates because their
   runtime support and wall-clock cost vary by host; the scripts skip/report
   clearly when a tool is unavailable.

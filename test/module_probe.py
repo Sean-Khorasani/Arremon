@@ -2082,6 +2082,166 @@ session_store redis
         idp.stop()
 
 
+def test_modsecurity_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_modsecurity.so')):
+        skip('modsecurity module', 'libminnow_mod_modsecurity.so not built')
+        return
+    cc = shutil.which('cc') or shutil.which('gcc')
+    fixture = os.path.join(ROOT, 'test', 'fixtures', 'mock_modsecurity.c')
+    if not cc or not os.path.exists(fixture):
+        skip('modsecurity module', 'C compiler or mock libmodsecurity fixture missing')
+        return
+    mocklib = os.path.join(TMP, 'libmodsecurity3.so.3')
+    subprocess.run([cc, '-O2', '-fPIC', '-shared', '-o', mocklib, fixture],
+                   check=True, capture_output=True)
+    rules = os.path.join(TMP, 'modsecurity_rules.conf')
+    with open(rules, 'w') as f:
+        f.write('SecRuleEngine On\n'
+                'SecRule REQUEST_URI "@contains attack" '
+                '"id:1001,deny,status:403"\n'
+                'SecRule REQUEST_BODY "@contains reqbodybad" '
+                '"id:1002,deny,status:403"\n'
+                'SecRule RESPONSE_BODY "@contains leaksecret" '
+                '"id:1003,deny,status:403"\n')
+    bp = free_port()
+
+    def backend(method, path, headers, body):
+        if b'leak' in path.encode():
+            return 200, {'Content-Type': 'text/plain'}, b'response leaksecret data'
+        if method == 'POST':
+            return 200, {'Content-Type': 'text/plain'}, b'echo:' + body
+        return 200, {'Content-Type': 'text/plain'}, b'clean response'
+
+    start_http_backend(bp, backend)
+    srv = None
+    try:
+        mod_block = ('module modsecurity {\n'
+                     '    library %s\n'
+                     '    rules_file %s\n'
+                     '    mode block\n'
+                     '    allow_path /allowed\n'
+                     '}\n' % (mocklib, rules))
+        p, conf = base_conf(
+            extra_global=mod_block,
+            server_extra=('    metrics_path /metrics\n'
+                          '    proxy /api 127.0.0.1:%d\n' % bp))
+        srv = Server(conf, name='modsec-block')
+        if not wait_port(p):
+            check('modsecurity: block server started', False,
+                  srv.output()[-400:])
+            return
+        st, _h, b = request(p, '/api/ok')
+        check('modsecurity: clean request allowed', st == 200 and
+              b == b'clean response', (st, b))
+        st, _h, b = request(p, '/api/attack')
+        check('modsecurity: URI rule blocks with 403',
+              st == 403 and b == b'Blocked by ModSecurity\n', (st, b))
+        st, _h, b = request(p, '/api/echo', method='POST',
+                            body=b'reqbodybad')
+        check('modsecurity: request body rule blocks with 403',
+              st == 403 and b == b'Blocked by ModSecurity\n', (st, b))
+        st, _h, b = request(p, '/api/leak')
+        check('modsecurity: response body rule blocks with 403',
+              st == 403 and b == b'Blocked by ModSecurity\n', (st, b))
+        st, _h, b = request(p, '/allowed/attack')
+        check('modsecurity: allow_path bypasses inspection', st != 403,
+              (st, b))
+        st, _h, mb = request(p, '/metrics')
+        txt = mb.decode('utf-8', 'replace')
+        vals = {}
+        for line in txt.splitlines():
+            for metric in ('modsecurity_requests_total',
+                           'modsecurity_interventions_total',
+                           'modsecurity_blocked_total'):
+                full = 'minnow_module_' + metric
+                if line.startswith(full):
+                    try:
+                        vals[metric] = float(line.rsplit(' ', 1)[1])
+                    except Exception:
+                        pass
+        check('modsecurity: request/intervention/block metrics registered',
+              st == 200 and vals.get('modsecurity_requests_total', 0) >= 5 and
+              vals.get('modsecurity_interventions_total', 0) == 3 and
+              vals.get('modsecurity_blocked_total', 0) == 3, vals)
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        check('modsecurity: module list reports active filter',
+              any(f.get('name') == 'modsecurity'
+                  for f in lm.get('modsecurity', {}).get('filters', [])),
+              lj[:400])
+        srv.stop()
+        srv = None
+
+        mod_detect = ('module modsecurity {\n'
+                      '    library %s\n'
+                      '    rules_file %s\n'
+                      '    mode detect\n'
+                      '}\n' % (mocklib, rules))
+        p2, conf2 = base_conf(
+            extra_global=mod_detect,
+            server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        srv = Server(conf2, name='modsec-detect')
+        if wait_port(p2):
+            st1, _h1, b1 = request(p2, '/api/attack')
+            st2, _h2, b2 = request(p2, '/api/leak')
+            st3, _h3, b3 = request(p2, '/api/echo', method='POST',
+                                   body=b'reqbodybad')
+            check('modsecurity: detect mode logs but does not block',
+                  st1 == 200 and st2 == 200 and b'leaksecret' in b2 and
+                  st3 == 200 and b3 == b'echo:reqbodybad',
+                  (st1, b1, st2, b2, st3, b3))
+        else:
+            check('modsecurity: detect server started', False,
+                  srv.output()[-300:])
+        srv.stop()
+        srv = None
+
+        conf_bad = ('module modsecurity {\n'
+                    '    library /nonexistent/libmodsecurity3.so\n'
+                    '    rules_file %s\n'
+                    '}\n' % rules)
+        p3, c3 = base_conf(extra_global=conf_bad)
+        srv = Server(c3, name='modsec-badlib', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('modsecurity: missing library fails config compile cleanly',
+              rc not in (None, 0) and 'modsecurity' in out and
+              'cannot load library' in out, (rc, out[-300:]))
+        conf_bad_rules = ('module modsecurity {\n'
+                          '    library %s\n'
+                          '    rules_file /nonexistent/modsec-rules.conf\n'
+                          '}\n' % mocklib)
+        p4, c4 = base_conf(extra_global=conf_bad_rules)
+        srv = Server(c4, name='modsec-badrules', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('modsecurity: missing rules file fails config compile cleanly',
+              rc not in (None, 0) and 'rules' in out,
+              (rc, out[-300:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+
 
 def test_extproc():
     bp = free_port()
@@ -4965,7 +5125,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
