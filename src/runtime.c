@@ -1566,38 +1566,96 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                              "reload [config]|reload <name> <path>");
         }
     } else if (!strcmp(word, "crypto")) {
-        /* crypto sign <provider> <key-uri> <alg> <data>
-         * crypto verify <provider> <key-uri> <alg> <data> <hex-signature> */
-        char *args[6]; int na = 0; char *p = (char *)arg;
-        while (p && *p && na < 6) {
+        /* crypto sign <provider> <uri> <alg> <data>
+         * crypto sign-hex <provider> <uri> <alg> <hexdata>
+         * crypto verify <provider> <uri> <alg> <data> <hexsig>
+         * crypto verify-hex <provider> <uri> <alg> <hexdata> <hexsig>
+         * crypto public-key <provider> <uri>
+         * crypto keygen <provider> <uri> <alg> */
+        char *args[8]; int na = 0; char *p = (char *)arg;
+        while (p && *p && na < 8) {
             while (*p == ' ' || *p == '\t') p++;
             if (!*p) break;
             args[na++] = p;
             while (*p && *p != ' ' && *p != '\t') p++;
             if (*p) *p++ = 0;
         }
-        if (na >= 5 && (!strcmp(args[0], "sign") || !strcmp(args[0], "verify"))) {
-            const char *provider = args[1], *uri = args[2], *alg = args[3],
-                       *data = args[4];
+        if (na >= 4 && !strcmp(args[0], "keygen")) {
+            const char *provider = args[1], *uri = args[2], *alg = args[3];
             char eb[256] = "";
-            if (!strcmp(args[0], "sign")) {
-                unsigned char sig[1024]; size_t slen = sizeof(sig);
-                if (na >= 6) {
-                    buffer_puts(out, "ERR usage: crypto sign <provider> <uri> <alg> <data>");
-                } else if (mf_modules_crypto_sign(provider, uri, alg,
-                                                  (const unsigned char *)data,
-                                                  strlen(data), sig, &slen,
-                                                  sizeof(sig), eb, sizeof(eb))) {
-                    buffer_printf(out, "ERR %s", eb[0] ? eb : "sign failed");
+            if (na != 4) {
+                buffer_puts(out, "ERR usage: crypto keygen <provider> <uri> <alg>");
+            } else if (mf_modules_crypto_generate_key(provider, uri, alg, eb, sizeof(eb))) {
+                buffer_printf(out, "ERR %s", eb[0] ? eb : "keygen failed");
+            } else {
+                buffer_printf(out, "OK generated %s %s", alg, uri);
+            }
+        } else if (na >= 3 && (!strcmp(args[0], "public-key") || !strcmp(args[0], "public_key"))) {
+            unsigned char der[8192]; size_t dlen = sizeof(der);
+            char eb[256] = "";
+            if (na != 3) {
+                buffer_puts(out, "ERR usage: crypto public-key <provider> <uri>");
+            } else if (mf_modules_crypto_public_key(args[1], args[2], der, &dlen,
+                                                    sizeof(der), eb, sizeof(eb))) {
+                buffer_printf(out, "ERR %s", eb[0] ? eb : "public-key failed");
+            } else {
+                buffer_puts(out, "OK ");
+                { size_t k; for (k = 0; k < dlen; k++) buffer_printf(out, "%02x", der[k]); }
+            }
+        } else if (na >= 5 && (!strcmp(args[0], "sign") || !strcmp(args[0], "sign-hex") ||
+                               !strcmp(args[0], "verify") || !strcmp(args[0], "verify-hex"))) {
+            int is_verify = !strcmp(args[0], "verify") || !strcmp(args[0], "verify-hex");
+            int is_hex = !strcmp(args[0], "sign-hex") || !strcmp(args[0], "verify-hex");
+            const char *provider = args[1], *uri = args[2], *alg = args[3];
+            const char *input = args[4];
+            char eb[256] = "";
+            unsigned char *bytes = NULL;
+            size_t blen = 0;
+            if (is_hex) {
+                size_t hl = strlen(input), k;
+                if (hl % 2 || hl > (4u << 20)) {
+                    buffer_puts(out, "ERR bad input hex");
                 } else {
-                    buffer_puts(out, "OK ");
-                    { size_t k; for (k = 0; k < slen; k++) buffer_printf(out, "%02x", sig[k]); }
+                    bytes = malloc(hl / 2 + 1);
+                    if (!bytes) buffer_puts(out, "ERR out of memory");
+                    else {
+                        for (k = 0; k < hl / 2; k++) {
+                            unsigned v = 0;
+                            if (sscanf(input + k * 2, "%2x", &v) != 1) break;
+                            bytes[blen++] = (unsigned char)v;
+                        }
+                        if (blen != hl / 2) {
+                            buffer_puts(out, "ERR bad input hex");
+                            free(bytes); bytes = NULL;
+                        }
+                    }
+                }
+            } else {
+                blen = strlen(input);
+                bytes = (unsigned char *)input;
+            }
+            if (!is_verify) {
+                if (bytes) {
+                    unsigned char sig[16384]; size_t slen = sizeof(sig);
+                    if (na != 5) {
+                        buffer_puts(out, is_hex ? "ERR usage: crypto sign-hex <provider> <uri> <alg> <hexdata>"
+                                                : "ERR usage: crypto sign <provider> <uri> <alg> <data>");
+                    } else if (mf_modules_crypto_sign(provider, uri, alg, bytes,
+                                                      blen, sig, &slen, sizeof(sig),
+                                                      eb, sizeof(eb))) {
+                        buffer_printf(out, "ERR %s", eb[0] ? eb : "sign failed");
+                    } else {
+                        buffer_puts(out, "OK ");
+                        { size_t k; for (k = 0; k < slen; k++) buffer_printf(out, "%02x", sig[k]); }
+                    }
                 }
             } else if (na >= 6) {
-                unsigned char sig[1024]; size_t slen = 0, k;
+                unsigned char sig[16384]; size_t slen = 0, k;
                 const char *hex = args[5];
                 size_t hl = strlen(hex);
-                if (hl % 2 || hl / 2 > sizeof(sig)) {
+                if (!bytes) {
+                    /* input hex parse error already reported */
+                } else if (hl % 2 || hl / 2 > sizeof(sig)) {
                     buffer_puts(out, "ERR bad signature hex");
                 } else {
                     for (k = 0; k < hl / 2; k++) {
@@ -1607,23 +1665,24 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                     }
                     if (slen != hl / 2) buffer_puts(out, "ERR bad signature hex");
                     else if (mf_modules_crypto_verify(provider, uri, alg,
-                                                      (const unsigned char *)data,
-                                                      strlen(data), sig, slen,
+                                                      bytes, blen, sig, slen,
                                                       eb, sizeof(eb)))
                         buffer_printf(out, "ERR %s", eb[0] ? eb : "verify failed");
                     else buffer_puts(out, "OK verified");
                 }
             } else {
-                buffer_puts(out, "ERR usage: crypto verify <provider> <uri> <alg> <data> <hexsig>");
+                buffer_puts(out, is_hex ? "ERR usage: crypto verify-hex <provider> <uri> <alg> <hexdata> <hexsig>"
+                                        : "ERR usage: crypto verify <provider> <uri> <alg> <data> <hexsig>");
             }
+            if (is_hex) free(bytes);
         } else {
-            buffer_puts(out, "ERR usage: crypto sign|verify <provider> <uri> <alg> <data> [hexsig]");
+            buffer_puts(out, "ERR usage: crypto sign|sign-hex|verify|verify-hex|keygen|public-key ...");
         }
     } else if (!strcmp(word, "help")) {
         buffer_puts(out, "commands: ping list status <site> stats conns "
                         "pause <site> resume <site> enable <site> "
                         "drain <site> undrain <site> cache flush [site] acme [list|clear] quit "
-                        "module list [--json]|info <name>|validate <path>|load <path>|unload <name>|reload [config]|reload <name> <path> crypto sign|verify ... "
+                        "module list [--json]|info <name>|validate <path>|load <path>|unload <name>|reload [config]|reload <name> <path> crypto sign|sign-hex|verify|verify-hex|keygen|public-key ... "
                         "log_level [silent|error|warn|info|debug] "
                         "log_format [common|json] reload [path]");
     } else {

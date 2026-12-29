@@ -98,7 +98,9 @@ Set `require_signed_modules 1` to require signatures; sign manifests with
 Runnable configurations showing the core-only baseline and optional modules
 live in [`examples/core-only/`](../examples/core-only/README.md),
 [`examples/with-modules/`](../examples/with-modules/README.md) and
-[`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md); see
+[`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md), with a
+full SoftHSM/PKCS#11 TLS + active/passive WAF deployment in
+[`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md); see
 [`docs/MODULES.md`](MODULES.md) for every module directive.
 
 `minnow reload` stages config/modules per worker, then commits or aborts the
@@ -209,9 +211,11 @@ Proxy-Wasm backends use the optional `libminnow_wasmtime.so` helper built by
 External private keys: on OpenSSL builds `tls_key` accepts a `pkcs11:` (or
 generic `provider:<name>:<uri>`) URI resolved through a crypto-provider module
 such as `modules/pkcs11`; the certificate chain remains a PEM file and the
-private key never leaves the token. RSA and EC keys are supported (mbedTLS
-rejects external key URIs with a clear error). With the default
-`tls_handshake_offload auto`, handshakes on listeners serving an external-key
+private key never leaves the token. RSA and EC keys are supported; ML-DSA
+external keys use the built-in OpenSSL provider on OpenSSL ≥ 3.5 builds
+(mbedTLS rejects external key URIs with a clear error). `tls_cert` files may
+contain a PEM leaf followed by issuer chain certificates (DER is leaf-only).
+With the default `tls_handshake_offload auto`, handshakes on listeners serving an external-key
 site run on the per-worker offload pool over memory BIOs, so a slow HSM/PKCS#11
 signature does not stall the event loop; `header_timeout` bounds the handshake
 and late completions after disconnect/timeout are discarded. `tls_handshake_offload 0`

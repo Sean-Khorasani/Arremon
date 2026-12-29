@@ -27,6 +27,7 @@
  *     worker-side reseed hook calls RAND_poll() as belt-and-suspenders.
  */
 #include "tls_api.h"
+#include "tls_hsm_mldsa.h"
 #include "module_sys.h"
 #include "offload.h"
 #include "deflate.h"
@@ -106,6 +107,7 @@
 typedef struct {
     X509 *x509;                /* owned */
     EVP_PKEY *pkey;            /* owned */
+    STACK_OF(X509) *chain;     /* optional extra chain certs from cert file */
     X509 *pq_x509;             /* optional dual-cert ML-DSA material */
     EVP_PKEY *pq_pkey;
     int has_pq;
@@ -290,6 +292,24 @@ static int select_site(MfTlsContext *ctx, const char *host, uint64_t mask,
  * context-owned X509/EVP_PKEY stay valid for the connection lifetime. */
 static int tls_apply_ssl_verify(SSL *s, const SiteTlsMaterial *mat);
 
+static int tls_install_ssl_chain(SSL *s, const STACK_OF(X509) *chain) {
+    int i;
+    SSL_clear_chain_certs(s);
+    if (!chain) return 0;
+    for (i = 0; i < sk_X509_num(chain); i++)
+        if (SSL_add1_chain_cert(s, sk_X509_value(chain, i)) != 1) return -1;
+    return 0;
+}
+
+static int tls_install_ctx_chain(SSL_CTX *c, const STACK_OF(X509) *chain) {
+    int i;
+    SSL_CTX_clear_chain_certs(c);
+    if (!chain) return 0;
+    for (i = 0; i < sk_X509_num(chain); i++)
+        if (SSL_CTX_add1_chain_cert(c, sk_X509_value(chain, i)) != 1) return -1;
+    return 0;
+}
+
 /* Parse the SNI extension body from a ClientHello extension. */
 static int ch_parse_sni(const unsigned char *ext, size_t len,
                         char *host, size_t host_cap) {
@@ -450,7 +470,8 @@ static int sni_callback(SSL *s, int *al, void *arg) {
      * default ECDSA cert could still be chosen for an RSA SNI site). */
     SSL_certs_clear(s);
     if (SSL_use_certificate(s, mat->x509) != 1 ||
-        SSL_use_PrivateKey(s, mat->pkey) != 1) {
+        SSL_use_PrivateKey(s, mat->pkey) != 1 ||
+        tls_install_ssl_chain(s, mat->chain) != 0) {
         *al = SSL_AD_INTERNAL_ERROR;
         return SSL_TLSEXT_ERR_ALERT_FATAL;
     }
@@ -505,6 +526,7 @@ static int deny_password_cb(char *buf, int size, int rwflag, void *u) {
  * file parsers (which auto-detect). Encrypted PEM fails closed because the
  * password callback is deny_password_cb. */
 
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
 static X509 *load_cert_file(const char *path) {
     X509 *x = NULL;
     BIO *bio = BIO_new_file(path, "r");
@@ -517,6 +539,48 @@ static X509 *load_cert_file(const char *path) {
     }
     BIO_free(bio);
     return x;
+}
+#endif
+
+/* Load the leaf certificate plus optional issuer chain certificates (PEM
+ * concatenation) from a cert file. DER files contain only a leaf. */
+static int load_cert_file_chain(const char *path, X509 **leaf_out,
+                                STACK_OF(X509) **chain_out) {
+    BIO *bio;
+    X509 *leaf = NULL;
+    STACK_OF(X509) *chain = NULL;
+    *leaf_out = NULL;
+    if (chain_out) *chain_out = NULL;
+    bio = BIO_new_file(path, "r");
+    if (!bio) return -1;
+    leaf = PEM_read_bio_X509(bio, NULL, deny_password_cb, NULL);
+    if (!leaf) {
+        ERR_clear_error();
+        (void)BIO_reset(bio);
+        leaf = d2i_X509_bio(bio, NULL);
+    } else {
+        X509 *extra;
+        while ((extra = PEM_read_bio_X509(bio, NULL, deny_password_cb, NULL)) != NULL) {
+            if (!chain) chain = sk_X509_new_null();
+            if (!chain || !sk_X509_push(chain, extra)) {
+                X509_free(extra);
+                if (chain) sk_X509_pop_free(chain, X509_free);
+                X509_free(leaf);
+                BIO_free(bio);
+                return -1;
+            }
+        }
+        ERR_clear_error();
+    }
+    BIO_free(bio);
+    if (!leaf) {
+        if (chain) sk_X509_pop_free(chain, X509_free);
+        return -1;
+    }
+    *leaf_out = leaf;
+    if (chain_out) *chain_out = chain;
+    else if (chain) sk_X509_pop_free(chain, X509_free);
+    return 0;
 }
 
 static EVP_PKEY *load_key_file(const char *path) {
@@ -1112,11 +1176,16 @@ static EVP_PKEY *load_external_pkey(X509 *x509, const char *uri,
         EVP_PKEY_free(pub);
         return load_external_rsa_pkey(x509, uri, error, error_len);
     }
+    if (EVP_PKEY_is_a(pub, "ML-DSA-44") || EVP_PKEY_is_a(pub, "ML-DSA-65") ||
+        EVP_PKEY_is_a(pub, "ML-DSA-87")) {
+        EVP_PKEY_free(pub);
+        return mf_hsm_mldsa_key_from_uri(x509, uri, error, error_len);
+    }
     if (EVP_PKEY_base_id(pub) != EVP_PKEY_EC) {
         EVP_PKEY_free(pub);
         if (error && error_len)
             snprintf(error, error_len,
-                     "external TLS key provider supports RSA and EC certificates");
+                     "external TLS key provider supports RSA, EC and ML-DSA certificates");
         return NULL;
     }
     ec = EVP_PKEY_get1_EC_KEY(pub);
@@ -1227,7 +1296,19 @@ int mf_tls_context_add_cert(MfTlsContext *ctx, const MfTlsCertSource *source,
                                          source->site_index);
         return -1;
     }
-    x509 = load_cert_file(source->cert_path);
+    {
+        STACK_OF(X509) *loaded_chain = NULL;
+        if (load_cert_file_chain(source->cert_path, &x509, &loaded_chain) != 0) {
+            if (error && error_len)
+                snprintf(error, error_len, "failed to parse certificate %s",
+                         source->cert_path);
+            return -1;
+        }
+        if (loaded_chain) {
+            /* Keep chain on the material only once; assigned below on success. */
+            mat->chain = loaded_chain;
+        }
+    }
     if (!x509) {
         if (error && error_len)
             snprintf(error, error_len, "failed to parse certificate %s",
@@ -2332,6 +2413,7 @@ int mf_tls_context_finalize(MfTlsContext *ctx, char *error, size_t error_len) {
         SiteTlsMaterial *defmat = &ctx->site_mat[def];
         if (SSL_CTX_use_certificate(ctx->ssl_ctx, defmat->x509) != 1 ||
             SSL_CTX_use_PrivateKey(ctx->ssl_ctx, defmat->pkey) != 1 ||
+            tls_install_ctx_chain(ctx->ssl_ctx, defmat->chain) != 0 ||
             (defmat->has_pq &&
              (SSL_CTX_use_certificate(ctx->ssl_ctx, defmat->pq_x509) != 1 ||
               SSL_CTX_use_PrivateKey(ctx->ssl_ctx, defmat->pq_pkey) != 1))) {
@@ -2468,6 +2550,8 @@ void mf_tls_context_destroy(MfTlsContext *ctx) {
             if (ctx->site_mat[i].loaded) {
                 X509_free(ctx->site_mat[i].x509);
                 EVP_PKEY_free(ctx->site_mat[i].pkey);
+                if (ctx->site_mat[i].chain)
+                    sk_X509_pop_free(ctx->site_mat[i].chain, X509_free);
                 X509_free(ctx->site_mat[i].pq_x509);
                 EVP_PKEY_free(ctx->site_mat[i].pq_pkey);
                 free(ctx->site_mat[i].alpn_wire);
@@ -2864,7 +2948,8 @@ MfTlsConn *mf_tls_conn_create(MfTlsContext *ctx, int fd, uint64_t site_mask,
     /* Pre-install the listener's default site material; the servername
      * callback replaces it when SNI selects another site. */
     if (SSL_use_certificate(c->ssl, ctx->site_mat[initial_site].x509) != 1 ||
-        SSL_use_PrivateKey(c->ssl, ctx->site_mat[initial_site].pkey) != 1) {
+        SSL_use_PrivateKey(c->ssl, ctx->site_mat[initial_site].pkey) != 1 ||
+        tls_install_ssl_chain(c->ssl, ctx->site_mat[initial_site].chain) != 0) {
         ERR_clear_error();
         SSL_free(c->ssl);
         free(c);

@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 13` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work; v1.9 adds the load-balancer policy provider interface (`register_lb_policy`, `mf_lb_policy_ops`, `mf_lb_request`, `mf_lb_candidate`); v1.10 adds cache store and cache policy providers (`register_cache_store`, `mf_cache_store_ops`, `register_cache_policy`, `mf_cache_policy_ops`, `mf_cache_policy_request`, `mf_cache_policy_response`, `mf_cache_decision`); v1.11 adds the asynchronous session store provider and consumer host API (`register_session_store`, `mf_session_store_ops`, `session_get`, `session_set`, `session_delete`); v1.12 adds upstream protocol providers (`register_upstream_protocol`, `mf_upstream_protocol_ops`, `mf_upstream_request`); v1.13 adds secret providers (`register_secret_provider`, `mf_secret_provider_ops`, host `secret_resolve` for `file:`, `env:` and module schemes) and TTL-aware shared KV increment (`kv_incr_ttl`).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 14` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work; v1.9 adds the load-balancer policy provider interface (`register_lb_policy`, `mf_lb_policy_ops`, `mf_lb_request`, `mf_lb_candidate`); v1.10 adds cache store and cache policy providers (`register_cache_store`, `mf_cache_store_ops`, `register_cache_policy`, `mf_cache_policy_ops`, `mf_cache_policy_request`, `mf_cache_policy_response`, `mf_cache_decision`); v1.11 adds the asynchronous session store provider and consumer host API (`register_session_store`, `mf_session_store_ops`, `session_get`, `session_set`, `session_delete`); v1.12 adds upstream protocol providers (`register_upstream_protocol`, `mf_upstream_protocol_ops`, `mf_upstream_request`); v1.13 adds secret providers (`register_secret_provider`, `mf_secret_provider_ops`, host `secret_resolve` for `file:`, `env:` and module schemes) and TTL-aware shared KV increment (`kv_incr_ttl`); v1.14 adds optional crypto provider key generation (`mf_crypto_provider_ops.generate_key`) and host export/creation APIs (`crypto_public_key`, `crypto_generate_key`).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -81,7 +81,7 @@ against no Minnow object files or internal headers.
   status, queryable on the request;
 * audit logging (`audit_event`): JSONL records appended to global `audit_log`
   with timestamp, module name, event/detail and request client/method/path;
-* external crypto provider dispatch (`crypto_sign`, `crypto_verify`);
+* external crypto provider dispatch (`crypto_sign`, `crypto_verify`) plus key-provider extensions (`crypto_public_key` to export DER SubjectPublicKeyInfo and `crypto_generate_key` to create/persist a key pair using a generic algorithm name such as `EC-P256`, `RSA-2048` or `ML-DSA-65`);
 * WebTransport helpers (`wt_open_stream`, `wt_send_stream`,
   `wt_send_datagram`) valid inside `mf_wt_ops` callbacks;
 * shared cross-worker KV (`kv_get`, `kv_set`, `kv_delete`, `kv_incr`): small
@@ -148,11 +148,17 @@ handshake so hot reload cannot unload a provider mid-call.
   &out, &out_len)`; registered codecs are used by the static cache dynamic
   compression path.
 * **Crypto provider** (`mf_crypto_provider_ops`): `name`, `sign`, `verify`,
-  `random`, optional `public_key`; generic key-URI based. The `pkcs11` module
-  is only a provider; no consumer-specific logic lives in it. Provider
-  callbacks may be invoked from the offload pool for TLS external-key
-  handshake offload and from admin/background threads; they must be
-  thread-safe with respect to shared module state.
+  `random`, optional `public_key`, optional `generate_key`; generic key-URI
+  based. Provider URIs name the key material (for PKCS#11: `token=`, `slot=`,
+  `slot_id=`, `id=`, `label=`). `generate_key(m, key_uri, alg, err)` creates
+  and persists a key pair for a generic key-family name (`EC-P256/384/521`,
+  `RSA-2048/3072/4096`, `ML-DSA-44/65/87`); `public_key` returns DER
+  SubjectPublicKeyInfo. The `pkcs11` module is only a provider; no
+  consumer-specific logic lives in it. Consumers reach it via host
+  `crypto_sign`/`crypto_verify`/`crypto_public_key`/`crypto_generate_key`.
+  Provider callbacks may be invoked from the offload pool for TLS
+  external-key handshake offload and from admin/background threads; they must
+  be thread-safe with respect to shared module state.
 * **WebTransport handler** (`mf_wt_ops`): `on_stream(session_id, stream_id,
   is_uni, data, len, fin)`, `on_datagram(session_id, data, len)`; when a
   handler is registered it overrides the core demo fallback.

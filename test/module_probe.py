@@ -2114,6 +2114,107 @@ module waf {
     srv.stop()
 
 
+def test_waf_rules_soc():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    audit = os.path.join(TMP, 'waf-rules-audit.jsonl')
+    rules = (
+        '    rule 2001 critical block regex "(union[[:space:]]+select)" "SQLi test"\n'
+        '    rule 2002 medium alert regex "(scannerprobe)" "scanner alert"\n'
+        '    rule 2003 high block response_regex "(secret-token)" "response secret"\n'
+    )
+    active_mod = ('audit_log %s\nmodule waf {\n'
+                  '    mode block\n    preset off\n'
+                  '    deny_status 403\n'
+                  '    deny_content_type "application/json"\n'
+                  '    deny_body "{\\"error\\":\\"blocked_by_waf\\"}"\n'
+                  '    deny_header X-WAF-Engine Test-WAF/1\n'
+                  '    add_response_header X-WAF-Policy lab\n'
+                  '%s}\n') % (audit, rules)
+    p, conf = base_conf(extra_global=active_mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n    metrics_path /__minnow_metrics\n' % bp)
+    srv = Server(conf, name='wafrules')
+    if not wait_port(p):
+        check('waf rules: server started', False, srv.output()[-300:])
+        return
+    st, h, b = request(p, '/api/plain')
+    check('waf rules: benign response carries add_response_header',
+          st == 200 and h.get('x-waf-policy') == 'lab', (st, h, b))
+    st, h, b = request(p, '/api/q?x=1%20union%20select%20pw')
+    check('waf rules: structured rule blocks with JSON body and headers',
+          st == 403 and h.get('content-type', '').startswith('application/json') and
+          b == b'{"error":"blocked_by_waf"}' and h.get('x-waf-rule') == '2001' and
+          h.get('x-waf-severity') == 'critical' and h.get('x-waf-action') == 'blocked' and
+          h.get('x-waf-mode') == 'active' and h.get('x-waf-engine') == 'Test-WAF/1',
+          (st, h, b))
+    st, h, b = request(p, '/api/echo', method='POST',
+                       headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                       body=b'q=%27%20union%20select%201')
+    check('waf rules: URL-decoded POST body is inspected and blocked',
+          st == 403 and h.get('x-waf-rule') == '2001', (st, h, b))
+    st, h, b = request(p, '/api/echo?x=scannerprobe')
+    check('waf rules: alert-only rule allows request in active mode',
+          st == 200, (st, h, b[:80]))
+    st, h, b = request(p, '/api/secret')
+    check('waf rules: response_regex blocks with deny body and rule headers',
+          st == 403 and b == b'{"error":"blocked_by_waf"}' and
+          h.get('x-waf-rule') == '2003' and h.get('x-waf-severity') == 'high' and
+          h.get('x-waf-mode') == 'active', (st, h, b))
+    st, h, b = request(p, '/__minnow_metrics')
+    body_text = b.decode(errors='replace')
+    check('waf rules: Prometheus metrics expose request/alert/blocked counters',
+          st == 200 and 'minnow_module_waf_requests_total' in body_text and
+          'minnow_module_waf_alerts_total' in body_text and
+          'minnow_module_waf_blocked_total' in body_text and
+          any('minnow_module_waf_blocked_total' in ln and ln.rsplit(None, 1)[-1] not in ('0', '0.0')
+              for ln in body_text.splitlines()),
+          body_text[:300])
+    try:
+        lines = [json.loads(x) for x in open(audit) if x.strip()]
+    except Exception as e:
+        lines = []
+        check('waf rules: audit JSONL parses', False, repr(e))
+    def has(ev, needle):
+        return any(x.get('event') == ev and needle in x.get('detail', '') and
+                   x.get('module') == 'waf' and 'method' in x and 'path' in x and
+                   'client_ip' in x for x in lines)
+    check('waf rules: audit JSONL records block + response block + alert events',
+          has('waf_block', 'id=2001') and has('waf_blocked_response', 'rule=2001') and
+          has('waf_block', 'id=2003') and has('waf_alert', 'id=2002') and
+          not has('waf_block', 'id=2002'),
+          [x.get('event', '') + ':' + x.get('detail', '')[:48] for x in lines[-6:]])
+    srv.stop()
+    active_events = len(lines)
+    # Passive mode: same structured rules allow traffic and only alert.
+    p2, conf2 = base_conf(
+        extra_global=('audit_log %s\nmodule waf {\n    mode detect\n    preset off\n%s}\n' % (audit, rules)),
+        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv2 = Server(conf2, name='wafrulesdetect')
+    if wait_port(p2):
+        st, h, b = request(p2, '/api/q?x=1%20union%20select%20pw')
+        check('waf rules: passive/detect mode allows SQLi without blocking',
+              st == 200, (st, h, b[:80]))
+        st, h, b = request(p2, '/api/secret')
+        check('waf rules: passive mode allows response with secret body',
+              st == 200 and b'secret-token' in b, (st, b[:80]))
+        time.sleep(0.1)
+        try:
+            lines2 = [json.loads(x) for x in open(audit) if x.strip()]
+        except Exception:
+            lines2 = []
+        new_lines = lines2[active_events:]
+        check('waf rules: passive mode audits alerts without block events',
+              any(x.get('event') == 'waf_alert' and 'id=2001' in x.get('detail', '')
+                  for x in new_lines) and
+              any(x.get('event') == 'waf_alert' and 'id=2003' in x.get('detail', '')
+                  for x in new_lines) and
+              not any(x.get('event') == 'waf_block' for x in new_lines),
+              [x.get('event', '') + ':' + x.get('detail', '')[:40] for x in new_lines[-4:]])
+        srv2.stop()
+    else:
+        check('waf rules: passive server started', False, srv2.output()[-300:])
+
+
 def test_auth_basic():
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -2676,6 +2777,20 @@ def test_pkcs11():
         check('pkcs11: verify rejects tampered data', v.startswith('ERR'), v[:120])
     lst = admin_cmd(srv.sock, 'module list')
     check('pkcs11: module list shows crypto provider', 'pkcs11' in lst and 'crypto pkcs11' in lst, lst)
+    kg = admin_cmd(srv.sock, 'crypto keygen pkcs11 pkcs11:token=minnow;id=05;label=gen-ec EC-P256')
+    check('pkcs11: keygen creates EC-P256 key pair by token/id URI', kg.startswith('OK '), kg[:120])
+    pk = admin_cmd(srv.sock, 'crypto public-key pkcs11 pkcs11:token=minnow;id=05')
+    pkhex = pk[3:].strip() if pk.startswith('OK ') else ''
+    check('pkcs11: public-key exports DER SPKI for generated EC key',
+          len(pkhex) == 182 and pkhex.startswith('3059301306072a8648ce3d020106082a8648ce3d030107'), pk[:120])
+    esig = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:token=minnow;id=05 ES256 hello-minnow')
+    esighex = esig[3:].strip() if esig.startswith('OK ') else ''
+    check('pkcs11: ES256 sign with generated HSM key', len(esighex) == 128, esig[:120])
+    if esighex:
+        ev = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=minnow;id=05 ES256 hello-minnow ' + esighex)
+        check('pkcs11: ES256 verify accepts generated-key signature', ev.startswith('OK verified'), ev[:120])
+        ev2 = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=minnow;id=05 ES256 hello-other ' + esighex)
+        check('pkcs11: ES256 verify rejects tampered data', ev2.startswith('ERR'), ev2[:120])
     srv.stop()
     # TLS external key (PKCS#11 EC private key) on OpenSSL builds.
     feats = subprocess.run([WS, '--tls-features'], capture_output=True, text=True).stdout
@@ -5438,7 +5553,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_secret_provider_module,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_waf_rules_soc, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_secret_provider_module,
              test_ratelimit_shared_module, test_wt_proxy_module, test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

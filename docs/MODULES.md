@@ -229,25 +229,47 @@ exercises it in multi-worker tests.
 
 ```nginx
 module waf {
-    mode block              # block | detect (alias: detection)
+    mode block              # block (active) | detect/detection/passive (alert-only)
     preset on               # built-in SQLi/XSS/traversal/scanner signatures
     max_scan 1048576
     allow_path /health
+    # Structured rules: <id> <severity> <block|alert> <matcher> "<pattern>" "<message>"
+    rule 1001 critical block regex "(union[[:space:]]+select|sleep\()" "SQL injection"
+    rule 1007 medium alert regex "(sqlmap|nikto|nmap)" "Scanner user-agent"
+    rule 1011 critical block response_regex "(AKIA[0-9A-Z]{16})" "Secret leak"
+    deny_status 403
+    deny_content_type "application/json"
+    deny_body "{\"error\":\"blocked_by_waf\"}"
+    deny_header X-WAF-Engine Minnow-WAF/1.1
+    add_response_header X-WAF active
+    # Legacy inline matchers remain supported:
     block_body "union select"            # request patterns (case-insensitive substring)
     block_regex "^/private/.*"           # POSIX ERE, case-insensitive, on request target/headers/body
     block_response_body "secret-token"   # block response when body contains pattern
     replace_response "hello world" "hello WAF"   # literal body rewrite
     add_request_header X-WAF-Checked yes
     remove_request_header X-Debug
-    add_response_header X-WAF active
 }
 ```
 
 * Request inspection runs before routing on path+query (raw and percent-
-  decoded), selected headers and the request body. Blocking returns `403`.
-  `mode detect` logs `waf ALERT ...` instead of blocking.
+  decoded), selected headers (including URL-decoded request bodies). Blocking
+  returns `deny_status` (default `403`).
+* Structured `rule` directives support matchers `body`, `regex`,
+  `response_body` and `response_regex` with an `id`, `severity` and action
+  `block` or `alert`. In active mode (`mode block`) `action=block` rules deny
+  with the configured `deny_status`/`deny_content_type`/`deny_body` body,
+  `X-WAF-Rule`/`X-WAF-Severity`/`X-WAF-Action`/`X-WAF-Mode` response headers
+  and any `deny_header` values; `action=alert` rules still log/audit without
+  blocking. Passive/detection mode (`mode detect`, aliases `detection`,
+  `passive`) logs/audits every rule without blocking.
+* Every match logs a warning plus a SOC `audit_log` JSONL event (`waf_alert`
+  for detect/alert-only, `waf_block` + `waf_blocked_response` for blocks) via
+  the host audit API, and increments Prometheus
+  `minnow_module_waf_requests_total`, `minnow_module_waf_alerts_total` and
+  `minnow_module_waf_blocked_total` when metrics are available.
 * Response inspection runs on buffered proxy/FastCGI responses: it can block
-  with `403`, rewrite body strings, add/remove headers, and updates
+  with `deny_status`, rewrite body strings, add/remove headers, and updates
   `Content-Length` automatically. Modified responses drop `ETag`/`Content-MD5`.
 * **TLS-terminating reverse proxy (MITM) mode:** Minnow terminates browser TLS
   with `tls_listen`/`tls_cert`/`tls_key` and forwards through `proxy /api
@@ -255,9 +277,9 @@ module waf {
   response bodies and can rewrite or block them. Upstream certificate
   verification is controlled by `proxy_tls_verify` / `proxy_tls_ca` (never set
   `proxy_tls_verify 0` in production; use `proxy_tls_ca` with the real CA).
-  This was verified end-to-end in `test/module_probe.py`
-  (`waf: HTTPS client -> Minnow TLS -> HTTPS upstream rewrite`).
-* Detection mode is useful for tuning rules before blocking.
+  Verified end-to-end in `test/module_probe.py` and in
+  [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md), which has 15
+  advanced rules, active/passive WAFs, SOC JSONL logs and metrics.
 * Limitations: streaming/long-lived responses (SSE, WebSocket, responses above
   the proxy's ~256 KiB buffering threshold) are not body-inspected or
   rewritten; request bodies are buffered when a request filter is active.
@@ -304,23 +326,40 @@ module acme {
     domain example.com
     webroot /var/www/acme          # tokens written here and served at /.well-known/acme-challenge/*
     cert /etc/minnow/cert.pem
-    key /etc/minnow/key.pem
+    key /etc/minnow/key.pem        # generated key (when not using key_provider)
+    key_provider pkcs11            # optional: HSM/provider-held key (no key file)
+    key_uri pkcs11:token=web-acme-ec;id=02
+    key_alg EC-P256                # EC-P256/EC-P384 or ML-DSA-44/65/87
     account_key /etc/minnow/account.pem
     insecure 0                     # 1 only for local test ACME CAs
-    ca_file /path/ca.pem
+    ca_file /path/ca.pem           # trust bundle for the ACME directory server
     delay_ms 500                   # wait for server reachability before issuing
     renew_interval_s 0             # 0 = issue once; >0 repeat (for tests/demo)
 }
 ```
 
 * A background thread (started after config compile) runs the ACME HTTP-01
-  order and writes `cert`/`key`; the request filter serves the challenge token
-  from `webroot` on `/.well-known/acme-challenge/<token>`.
-* Minnow's certificate mtime watcher reloads TLS material when `cert` changes,
-  and `acme_renew_hook` still works for external renewers (certbot/lego).
+  order and writes `cert` (leaf + issuer chain) and `key`; the request filter
+  serves the challenge token from `webroot` on
+  `/.well-known/acme-challenge/<token>`.
+* **Multiple jobs:** repeat `module acme { ... }` blocks (global or per-site)
+  to run independent orders/domains concurrently.
+* **HSM/external keys:** `key_provider <name>` + `key_uri <uri>` + `key_alg`
+  builds the CSR with `crypto_public_key` and provider signing
+  (`ECDSA-RAW` + SHA-256/384 for EC, raw ML-DSA for ML-DSA) so the private key
+  never leaves the token/HSM. `key_alg` defaults to EC-P256 with key_provider.
+  Requires Minnow built with OpenSSL (`MF_ACME_OPENSSL`); for ML-DSA also an
+  ML-DSA-capable provider/token and ACME CA (Pebble with Go 1.27).
+* Renewal reuses provided valid authorizations (skips solving a challenge
+  when the CA returns an already-valid authorization) and handles ephemeral
+  local CA roots; certificate mtime changes trigger core's zero-downtime
+  reload and `acme_renew_hook` (used by the example to re-import renewed
+  certs into SoftHSM as X.509 objects with the same CKA_ID).
 * HTTP-01 only in this module version (no DNS-01 wildcard or TLS-ALPN-01 yet).
   The legacy core `minnow --acme-issue` client remains available for
-  compatibility and is covered by `test/acme_c_probe.py`.
+  compatibility and is covered by `test/acme_c_probe.py`. See
+  [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a complete
+  HSM-backed ECDSA/ML-DSA ACME demo CA + auto-renewal example.
 
 ### `auth_basic` — HTTP Basic authentication
 
@@ -502,22 +541,33 @@ module blocks are supported (site values override/merge global).
 ### `pkcs11` — generic external crypto provider
 
 The PKCS#11 module is **only a crypto interface**: it registers a provider
-named `pkcs11` exposing sign/verify/random through the host crypto API. It is
-not coupled to ACME, OIDC or any other consumer; future consumers call the
-generic crypto provider API.
+named `pkcs11` exposing sign/verify/random/key-generation/public-key export
+through the generic host crypto API. It is not coupled to ACME, OIDC or any
+other consumer; consumers call the generic crypto provider API.
 
 ```nginx
 module pkcs11 {
     library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
-    token minnow
-    pin 1234                 # or: pin_file /run/secrets/hsm-pin
+    token minnow                 # default token label for URIs without one
+    pin 1234                     # or: pin_file /run/secrets/hsm-pin
 }
 ```
 
-Key URIs: `pkcs11:object=web-key`, `pkcs11:label=web-key`,
-`pkcs11:id=01` (hex), or a bare label. Supported algorithms: `RS256`,
-`RS384`, `RS512`, `PS256`, `ES256` plus raw `RSA-RAW`/`ECDSA-RAW` for TLS.
-RSA/ECDSA/EdDSA tokens work according to the mechanisms they expose.
+Key URIs select token/slot and object:
+
+* `pkcs11:token=<label>;id=<hex>`, `pkcs11:slot=<index>;id=<hex>`
+  (0-based initialized-token index from `pkcs11_slots.py`/`softhsm2-util`),
+  `pkcs11:slot_id=<id>;id=<hex>`, `pkcs11:label=<label>` or `object=<label>`;
+  a bare label is also accepted for legacy configs. `token=`/`slot=`/
+  `slot_id=` choose the token, `id=`/`label=`/`object=` choose the key pair.
+* Supported provider algorithms: `RS256/384/512`, `PS256`, `ES256`, raw
+  `RSA-RAW`/`ECDSA-RAW` for TLS, and ML-DSA signing (`ML-DSA-44/65/87`,
+  `CKM_ML_DSA` on a PQC-enabled SoftHSM built against OpenSSL 3.5+).
+  RSA/ECDSA/EdDSA tokens work according to the mechanisms they expose.
+* Key generation (`crypto keygen`) supports `EC-P256/EC-P384/EC-P521`,
+  `RSA-2048/3072/4096` and `ML-DSA-44/65/87`, storing key pairs with the URI's
+  CKA_ID and label. `crypto public-key` exports DER SubjectPublicKeyInfo for
+  EC/RSA/ML-DSA.
 
 Admin test/ops commands:
 
@@ -525,17 +575,23 @@ Admin test/ops commands:
 minnow module list
 minnow crypto sign pkcs11 'pkcs11:object=web-key' RS256 'hello'
 minnow crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature>
+minnow crypto keygen pkcs11 'pkcs11:token=web-manual-ec;id=01;label=web-manual-ec-key' EC-P256
+minnow crypto public-key pkcs11 'pkcs11:token=web-manual-ec;id=01'
+minnow crypto sign-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-sha256-digest>
+minnow crypto verify-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-digest> <hex-signature>
 ```
 
 Raw provider algorithms `RSA-RAW` (CKM_RSA_X_509) and `ECDSA-RAW`
-(CKM_ECDSA) are used by core TLS adapters for external handshake keys.
+(CKM_ECDSA) are used by core TLS/ACME adapters for external keys. ML-DSA
+signatures use the provider's `CKM_ML_DSA` path.
 
 Sessions are opened lazily per worker, protected by a mutex, and each
-operation is fail-closed.
+operation is fail-closed. Multiple tokens/slots can be addressed by URIs in
+one worker.
 
 **External TLS keys (SSL offload):** on OpenSSL builds (system OpenSSL or
-OpenSSL 4), a site can reference an EC private key held in a PKCS#11 token
-without putting any key file on disk:
+OpenSSL 4), a site can reference an EC, RSA or ML-DSA private key held in a
+PKCS#11 token without putting any key file on disk:
 
 ```nginx
 module pkcs11 {
@@ -551,11 +607,13 @@ server {
 ```
 
 Core's OpenSSL TLS adapter uses the generic host crypto-provider API for
-handshake signatures (`ECDSA-RAW` and `RSA-RAW`); no PKCS#11-specific code is
+handshake signatures (`ECDSA-RAW`, `RSA-RAW`, and `ML-DSA-xx` via the built-in
+`src/tls/tls_hsm_mldsa.c` OpenSSL provider); no PKCS#11-specific code is
 present in core. Requires an OpenSSL build (mbedTLS reports a clear
 configuration error). EC keys (P-256/P-384/P-521 per token/OpenSSL support)
 and RSA keys (TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS) are implemented and verified
-in `test/module_probe.py` with SoftHSM2.
+in `test/module_probe.py` with SoftHSM2; HSM-held ML-DSA TLS 1.3 keys need
+OpenSSL ≥ 3.5 and are exercised end-to-end in `examples/pkcs11-hsm`.
 
 With the default `tls_handshake_offload auto`, external-key handshakes run on
 the shared per-worker offload pool using OpenSSL memory BIOs
@@ -575,7 +633,10 @@ configured `no-ktls`), kernels without TLS ULP, and mbedTLS fall back cleanly
 to userspace TLS. kTLS is not negotiated over memory-BIO offloaded external-key
 handshakes. `modules/test_crypto` is a latency-injecting fixture provider used
 by `test/module_probe.py` to verify event-loop responsiveness and timeout
-cleanup without requiring SoftHSM2.
+cleanup without requiring SoftHSM2. See
+[`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a full
+multi-slot SoftHSM demo with ECDSA/ML-DSA keygen, manual CSR/demo CA/X.509
+import and ACME.
 
 ### `extproc` — forward-auth / external authorization client
 

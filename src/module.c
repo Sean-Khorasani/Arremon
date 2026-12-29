@@ -1275,6 +1275,7 @@ static int resp_status(mf_response *r) { return r ? r->status : 0; }
 static void resp_set_status(mf_response *r, int st) {
     if (!r) return;
     r->status = st;
+    r->reason[0] = 0;
     r->modified = 1;
 }
 static const char *resp_header_get(mf_response *r, const char *name,
@@ -2096,6 +2097,80 @@ int mf_modules_crypto_verify(const char *provider, const char *key_uri,
     return rc;
 }
 
+static int crypto_public_key_with_set(MfModSet *set, const char *provider,
+                                      const char *key_uri, unsigned char *der,
+                                      size_t *der_len, size_t der_cap,
+                                      char *err, size_t errlen) {
+    unsigned i, j;
+    if (!set || !key_uri || !der_len) {
+        if (err) snprintf(err, errlen, "no crypto provider loaded");
+        return -1;
+    }
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->ncryptos; j++) {
+            if (provider && provider[0] &&
+                strcmp(m->cryptos[j].name, provider) != 0) continue;
+            if (m->cryptos[j].public_key) {
+                mf_error e = {0};
+                mf_status st = m->cryptos[j].public_key(m->ctx, key_uri, der,
+                                                        der_len, der_cap, &e);
+                if (st == MF_STATUS_OK) return 0;
+                if (err) snprintf(err, errlen, "%s", e.message[0] ? e.message : "crypto public_key failed");
+                return -1;
+            }
+        }
+    }
+    if (err) snprintf(err, errlen, "crypto provider or public_key operation not found");
+    return -1;
+}
+
+int mf_modules_crypto_public_key(const char *provider, const char *key_uri,
+                                 unsigned char *der, size_t *der_len,
+                                 size_t der_cap, char *err, size_t errlen) {
+    MfModSet *set = modset_acquire();
+    int rc = crypto_public_key_with_set(set, provider, key_uri, der, der_len,
+                                        der_cap, err, errlen);
+    modset_release(set);
+    return rc;
+}
+
+static int crypto_generate_key_with_set(MfModSet *set, const char *provider,
+                                        const char *key_uri, const char *alg,
+                                        char *err, size_t errlen) {
+    unsigned i, j;
+    if (!set || !key_uri || !alg) {
+        if (err) snprintf(err, errlen, "no crypto provider loaded");
+        return -1;
+    }
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->ncryptos; j++) {
+            if (provider && provider[0] &&
+                strcmp(m->cryptos[j].name, provider) != 0) continue;
+            if (m->cryptos[j].generate_key) {
+                mf_error e = {0};
+                mf_status st = m->cryptos[j].generate_key(m->ctx, key_uri, alg, &e);
+                if (st == MF_STATUS_OK) return 0;
+                if (err) snprintf(err, errlen, "%s", e.message[0] ? e.message : "crypto generate_key failed");
+                return -1;
+            }
+        }
+    }
+    if (err) snprintf(err, errlen, "crypto provider or generate_key operation not found");
+    return -1;
+}
+
+int mf_modules_crypto_generate_key(const char *provider, const char *key_uri,
+                                   const char *alg, char *err, size_t errlen) {
+    MfModSet *set = modset_acquire();
+    int rc = crypto_generate_key_with_set(set, provider, key_uri, alg, err, errlen);
+    modset_release(set);
+    return rc;
+}
+
 static mf_status host_crypto_sign(const char *provider, const char *key_uri,
                                   const char *alg, const unsigned char *data,
                                   size_t data_len, unsigned char *sig,
@@ -2117,6 +2192,36 @@ static mf_status host_crypto_verify(const char *provider, const char *key_uri,
     if (mf_modules_crypto_verify(provider, key_uri, alg, data, data_len, sig,
                                  sig_len, eb, sizeof(eb)))
         return MF_STATUS_ERR;
+    if (err) { err->code = -1; err->message[0] = 0; }
+    return MF_STATUS_OK;
+}
+
+static mf_status host_crypto_public_key(const char *provider,
+                                        const char *key_uri,
+                                        unsigned char *der, size_t *der_len,
+                                        size_t der_cap, mf_error *err) {
+    char eb[256] = "";
+    if (mf_modules_crypto_public_key(provider, key_uri, der, der_len, der_cap,
+                                     eb, sizeof(eb))) {
+        if (err) { err->code = -1;
+            snprintf(err->message, sizeof(err->message), "%s",
+                     eb[0] ? eb : "crypto public_key failed"); }
+        return MF_STATUS_ERR;
+    }
+    if (err) { err->code = -1; err->message[0] = 0; }
+    return MF_STATUS_OK;
+}
+
+static mf_status host_crypto_generate_key(const char *provider,
+                                          const char *key_uri,
+                                          const char *alg, mf_error *err) {
+    char eb[256] = "";
+    if (mf_modules_crypto_generate_key(provider, key_uri, alg, eb, sizeof(eb))) {
+        if (err) { err->code = -1;
+            snprintf(err->message, sizeof(err->message), "%s",
+                     eb[0] ? eb : "crypto generate_key failed"); }
+        return MF_STATUS_ERR;
+    }
     if (err) { err->code = -1; err->message[0] = 0; }
     return MF_STATUS_OK;
 }
@@ -2523,7 +2628,9 @@ static const mf_host_api g_host_api = {
     .register_upstream_protocol = host_register_upstream_protocol,
     .register_secret_provider = host_register_secret_provider,
     .secret_resolve = host_secret_resolve,
-    .kv_incr_ttl = host_kv_incr_ttl
+    .kv_incr_ttl = host_kv_incr_ttl,
+    .crypto_public_key = host_crypto_public_key,
+    .crypto_generate_key = host_crypto_generate_key
 };
 
 /* ---------------- module loading ---------------- */

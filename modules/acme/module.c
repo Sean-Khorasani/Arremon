@@ -1,6 +1,9 @@
-/* ACME module: full HTTP-01 issuance in the background + challenge serving
- * through an early request filter. The certificate/key files it writes are
- * picked up by Minnow's existing certificate-mtime reload watcher.
+/* ACME module: RFC 8555 HTTP-01 issuance in background threads + challenge
+ * serving through a request filter. Certificates are picked up by Minnow's
+ * certificate-mtime reload watcher. Supports one or more independent ACME
+ * certificate jobs per config (each global `module acme { ... }` block is a
+ * job) and optional external certificate keys through any generic crypto
+ * provider (e.g. PKCS#11 HSM) via host->crypto_public_key/crypto_sign.
  *
  * Config:
  *   module acme {
@@ -8,16 +11,20 @@
  *     domain example.com
  *     webroot /var/www/acme
  *     cert /etc/minnow/cert.pem
- *     key /etc/minnow/key.pem
- *     account_key /etc/minnow/account.pem   # optional
- *     delay_ms 500                          # wait for server to start
- *     insecure 0|1                          # optional test ACME TLS
- *     ca_file /path/ca.pem                  # optional
- *     renew_interval_s 0                    # 0 = issue once; >0 loop
+ *     key /etc/minnow/key.pem            # local key (OR key_provider below)
+ *     key_provider pkcs11                # external provider name
+ *     key_uri pkcs11:slot=1;id=01        # provider key URI (private key in HSM)
+ *     key_alg EC-P256                    # EC-P256/EC-P384/ML-DSA-44/65/87
+ *     account_key /etc/minnow/account.pem
+ *     delay_ms 500
+ *     insecure 0|1
+ *     ca_file /path/ca.pem
+ *     renew_interval_s 0                 # 0 = issue once; >0 repeat
  *   }
  */
 #define _GNU_SOURCE
 #include <minnow/module.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,99 +34,209 @@
 #include "../common/modcfg.h"
 #include "acme_client.h"
 
+#define ACME_MAX_JOBS 8
+
 typedef struct {
-    const mf_host_api *host;
-    pthread_mutex_t lock;
+    int started;
+    int stop;
     pthread_t thr;
-    int started, stop;
     int insecure;
     int delay_ms;
     int renew_interval_s;
     char directory[768], domain[256], webroot[512], cert[512], key[512];
     char account_key[512], ca_file[512];
+    char key_provider[64], key_uri[768], key_alg[64];
+} AcmeJob;
+
+typedef struct {
+    const mf_host_api *host;
+    pthread_mutex_t lock;
+    AcmeJob jobs[ACME_MAX_JOBS];
+    int njobs;
 } Acme;
 
 typedef struct {
-    Acme *a;
-    char directory[768], domain[256], webroot[512], cert[512], key[512];
-    char account[512], ca_file[512];
-    int insecure;
-} AcmeJob;
+    const mf_host_api *host;
+    const char *provider;
+    const char *uri;
+} AcmeHsmKey;
 
-static void *acme_thread(void *arg) {
-    AcmeJob *job = (AcmeJob *)arg;
-    Acme *a = job->a;
-    struct timespec ts = { job->a->delay_ms / 1000, (long)(job->a->delay_ms % 1000) * 1000000L };
+static int acme_hsm_public_key(void *vctx, unsigned char *der, size_t *len,
+                               size_t cap) {
+    AcmeHsmKey *k = (AcmeHsmKey *)vctx;
+    mf_error err;
+    if (!k || !k->host || !k->host->crypto_public_key) return -1;
+    memset(&err, 0, sizeof(err));
+    if (k->host->crypto_public_key(k->provider, k->uri, der, len, cap, &err) != MF_STATUS_OK) {
+        if (err.message[0])
+            k->host->log(MF_LOGLEVEL_ERROR, err.message);
+        else
+            k->host->log(MF_LOGLEVEL_ERROR, "acme: crypto public_key failed");
+        return -1;
+    }
+    return 0;
+}
+
+static int acme_hsm_sign(void *vctx, const char *alg, const unsigned char *data,
+                         size_t dlen, unsigned char *sig, size_t *siglen,
+                         size_t cap) {
+    AcmeHsmKey *k = (AcmeHsmKey *)vctx;
+    mf_error err;
+    if (!k || !k->host || !k->host->crypto_sign) return -1;
+    memset(&err, 0, sizeof(err));
+    if (k->host->crypto_sign(k->provider, k->uri, alg, data, dlen, sig,
+                             siglen, cap, &err) != MF_STATUS_OK) {
+        if (err.message[0])
+            k->host->log(MF_LOGLEVEL_ERROR, err.message);
+        else
+            k->host->log(MF_LOGLEVEL_ERROR, "acme: crypto sign failed");
+        return -1;
+    }
+    return 0;
+}
+
+/* Each job stores a back-pointer to its module context via a wrapper. */
+typedef struct {
+    Acme *mod;
+    int idx;
+} AcmeThreadArg;
+
+static void *acme_job_thread(void *varg) {
+    AcmeThreadArg *ta = (AcmeThreadArg *)varg;
+    Acme *a = ta->mod;
+    AcmeJob *job = &a->jobs[ta->idx];
+    struct timespec ts;
+    free(ta);
+    ts.tv_sec = job->delay_ms / 1000;
+    ts.tv_nsec = (long)(job->delay_ms % 1000) * 1000000L;
     if (job->insecure) setenv("MF_ACME_INSECURE", "1", 1);
+    else unsetenv("MF_ACME_INSECURE");
     if (job->ca_file[0]) setenv("MF_ACME_CA", job->ca_file, 1);
+    else unsetenv("MF_ACME_CA");
     while (1) {
         int stop;
         nanosleep(&ts, NULL);
         pthread_mutex_lock(&a->lock);
-        stop = a->stop;
+        stop = job->stop;
         pthread_mutex_unlock(&a->lock);
         if (stop) break;
         {
             char *av[6];
-            int ac = 0;
+            int ac = 0, rc;
+            AcmeKeyOps kops;
+            AcmeHsmKey hk;
+            const AcmeKeyOps *use_ops = NULL;
             av[ac++] = job->directory;
             av[ac++] = job->domain;
             av[ac++] = job->webroot;
             av[ac++] = job->cert;
             av[ac++] = job->key;
-            if (job->account[0]) av[ac++] = job->account;
-            if (acme_issue_main(ac, av) == 0)
-                a->host->log(MF_LOGLEVEL_INFO, "acme: certificate issued");
-            else
-                a->host->log(MF_LOGLEVEL_ERROR, "acme: issuance failed");
+            if (job->account_key[0]) av[ac++] = job->account_key;
+            if (job->key_provider[0] && job->key_uri[0] && job->key_alg[0]) {
+                memset(&kops, 0, sizeof(kops));
+                hk.host = a->host;
+                hk.provider = job->key_provider;
+                hk.uri = job->key_uri;
+                kops.ctx = &hk;
+                kops.alg = job->key_alg;
+                kops.public_key = acme_hsm_public_key;
+                kops.sign = acme_hsm_sign;
+                use_ops = &kops;
+            }
+            rc = acme_issue_ex(ac, av, use_ops);
+            if (rc == 0) {
+                char msg[320];
+                snprintf(msg, sizeof(msg), "acme: certificate issued for %s (%s)",
+                         job->domain, job->cert);
+                a->host->log(MF_LOGLEVEL_INFO, msg);
+            } else {
+                char msg[320];
+                snprintf(msg, sizeof(msg), "acme: issuance failed for %s", job->domain);
+                a->host->log(MF_LOGLEVEL_ERROR, msg);
+            }
         }
         pthread_mutex_lock(&a->lock);
-        stop = a->stop;
+        stop = job->stop;
         pthread_mutex_unlock(&a->lock);
-        if (stop || a->renew_interval_s <= 0) break;
-        ts.tv_sec = a->renew_interval_s;
+        if (stop || job->renew_interval_s <= 0) break;
+        ts.tv_sec = job->renew_interval_s;
         ts.tv_nsec = 0;
     }
-    free(job);
     return NULL;
 }
 
 static mf_status mod_configure(mf_module *m, uint32_t scope_index,
                                const char *text, size_t len, mf_error *err) {
     Acme *a = (Acme *)m;
-    ModCfg it; char line[1024];
+    AcmeJob *job;
+    ModCfg it;
+    char line[1024];
+    int idx;
     (void)scope_index;
+    if (a->njobs >= ACME_MAX_JOBS) {
+        if (err) snprintf(err->message, sizeof(err->message), "acme: too many module blocks (max %d)", ACME_MAX_JOBS);
+        return MF_STATUS_ERR;
+    }
+    idx = a->njobs;
+    job = &a->jobs[idx];
+    memset(job, 0, sizeof(*job));
+    job->delay_ms = 500;
     modcfg_init(&it, text, len);
     while (modcfg_line(&it, line, sizeof(line))) {
         char *t[4]; int n = modcfg_split(line, t, 4);
         if (n < 2) continue;
-        if (!strcmp(t[0], "directory")) snprintf(a->directory, sizeof(a->directory), "%s", t[1]);
-        else if (!strcmp(t[0], "domain")) snprintf(a->domain, sizeof(a->domain), "%s", t[1]);
-        else if (!strcmp(t[0], "webroot")) snprintf(a->webroot, sizeof(a->webroot), "%s", t[1]);
-        else if (!strcmp(t[0], "cert")) snprintf(a->cert, sizeof(a->cert), "%s", t[1]);
-        else if (!strcmp(t[0], "key")) snprintf(a->key, sizeof(a->key), "%s", t[1]);
-        else if (!strcmp(t[0], "account_key")) snprintf(a->account_key, sizeof(a->account_key), "%s", t[1]);
-        else if (!strcmp(t[0], "ca_file")) snprintf(a->ca_file, sizeof(a->ca_file), "%s", t[1]);
-        else if (!strcmp(t[0], "insecure")) a->insecure = atoi(t[1]);
-        else if (!strcmp(t[0], "delay_ms")) a->delay_ms = atoi(t[1]);
-        else if (!strcmp(t[0], "renew_interval_s")) a->renew_interval_s = atoi(t[1]);
-        else { if (err) snprintf(err->message, sizeof(err->message), "acme: unknown directive %s", t[0]); return MF_STATUS_ERR; }
+        if (!strcmp(t[0], "directory")) snprintf(job->directory, sizeof(job->directory), "%s", t[1]);
+        else if (!strcmp(t[0], "domain")) snprintf(job->domain, sizeof(job->domain), "%s", t[1]);
+        else if (!strcmp(t[0], "webroot")) snprintf(job->webroot, sizeof(job->webroot), "%s", t[1]);
+        else if (!strcmp(t[0], "cert")) snprintf(job->cert, sizeof(job->cert), "%s", t[1]);
+        else if (!strcmp(t[0], "key")) snprintf(job->key, sizeof(job->key), "%s", t[1]);
+        else if (!strcmp(t[0], "key_provider")) snprintf(job->key_provider, sizeof(job->key_provider), "%s", t[1]);
+        else if (!strcmp(t[0], "key_uri")) snprintf(job->key_uri, sizeof(job->key_uri), "%s", t[1]);
+        else if (!strcmp(t[0], "key_alg")) snprintf(job->key_alg, sizeof(job->key_alg), "%s", t[1]);
+        else if (!strcmp(t[0], "account_key")) snprintf(job->account_key, sizeof(job->account_key), "%s", t[1]);
+        else if (!strcmp(t[0], "ca_file")) snprintf(job->ca_file, sizeof(job->ca_file), "%s", t[1]);
+        else if (!strcmp(t[0], "insecure")) job->insecure = atoi(t[1]);
+        else if (!strcmp(t[0], "delay_ms")) job->delay_ms = atoi(t[1]);
+        else if (!strcmp(t[0], "renew_interval_s")) job->renew_interval_s = atoi(t[1]);
+        else {
+            if (err) snprintf(err->message, sizeof(err->message), "acme: unknown directive %s", t[0]);
+            return MF_STATUS_ERR;
+        }
     }
-    if (!a->started && a->directory[0] && a->domain[0] && a->webroot[0] && a->cert[0] && a->key[0]) {
-        AcmeJob *job = calloc(1, sizeof(*job));
-        if (!job) return MF_STATUS_ERR;
-        job->a = a;
-        snprintf(job->directory, sizeof(job->directory), "%s", a->directory);
-        snprintf(job->domain, sizeof(job->domain), "%s", a->domain);
-        snprintf(job->webroot, sizeof(job->webroot), "%s", a->webroot);
-        snprintf(job->cert, sizeof(job->cert), "%s", a->cert);
-        snprintf(job->key, sizeof(job->key), "%s", a->key);
-        snprintf(job->account, sizeof(job->account), "%s", a->account_key);
-        snprintf(job->ca_file, sizeof(job->ca_file), "%s", a->ca_file);
-        job->insecure = a->insecure;
-        a->started = 1;
-        if (pthread_create(&a->thr, NULL, acme_thread, job) != 0) {
-            free(job); a->started = 0;
+    if (!job->directory[0] || !job->domain[0] || !job->webroot[0] || !job->cert[0]) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "acme: module block requires directory, domain, webroot and cert");
+        }
+        return MF_STATUS_ERR;
+    }
+    if (job->key_provider[0] && (!job->key_uri[0] || !job->key_alg[0])) {
+        if (err) snprintf(err->message, sizeof(err->message),
+                          "acme: key_provider requires key_uri and key_alg");
+        return MF_STATUS_ERR;
+    }
+    if (job->key_provider[0] && job->key[0]) {
+        if (err) snprintf(err->message, sizeof(err->message),
+                          "acme: use either key or key_provider/key_uri/key_alg, not both");
+        return MF_STATUS_ERR;
+    }
+    if (!job->key[0] && !(job->key_provider[0] && job->key_uri[0] && job->key_alg[0])) {
+        if (err) snprintf(err->message, sizeof(err->message),
+                          "acme: module block requires key path or key_provider/key_uri/key_alg");
+        return MF_STATUS_ERR;
+    }
+    a->njobs++;
+    {
+        AcmeThreadArg *ta = calloc(1, sizeof(*ta));
+        if (!ta) { a->njobs--; return MF_STATUS_ERR; }
+        ta->mod = a;
+        ta->idx = idx;
+        job->started = 1;
+        if (pthread_create(&job->thr, NULL, acme_job_thread, ta) != 0) {
+            free(ta);
+            job->started = 0;
+            a->njobs--;
             if (err) snprintf(err->message, sizeof(err->message), "acme: thread create failed");
             return MF_STATUS_ERR;
         }
@@ -132,22 +249,26 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfg, mf_request *req) {
     const char *path = a->host->req_path(req);
     const char *prefix = "/.well-known/acme-challenge/";
     char token[256], fp[900];
-    FILE *f;
-    char buf[16384];
-    size_t n;
+    int i;
     (void)cfg;
     if (strncmp(path, prefix, strlen(prefix)) != 0) return MF_FLOW_CONTINUE;
     snprintf(token, sizeof(token), "%s", path + strlen(prefix));
     if (!token[0] || strchr(token, '/') || strchr(token, '\\') || strstr(token, ".."))
         return MF_FLOW_CONTINUE;
-    if (!a->webroot[0]) return MF_FLOW_CONTINUE;
-    snprintf(fp, sizeof(fp), "%s/%s", a->webroot, token);
-    f = fopen(fp, "rb");
-    if (!f) return MF_FLOW_CONTINUE;
-    n = fread(buf, 1, sizeof(buf), f);
-    fclose(f);
-    a->host->req_respond(req, 200, "text/plain", buf, n);
-    return MF_FLOW_DENY;
+    for (i = 0; i < a->njobs; i++) {
+        FILE *f;
+        char buf[16384];
+        size_t n;
+        if (!a->jobs[i].webroot[0]) continue;
+        snprintf(fp, sizeof(fp), "%s/%s", a->jobs[i].webroot, token);
+        f = fopen(fp, "rb");
+        if (!f) continue;
+        n = fread(buf, 1, sizeof(buf), f);
+        fclose(f);
+        a->host->req_respond(req, 200, "text/plain", buf, n);
+        return MF_FLOW_DENY;
+    }
+    return MF_FLOW_CONTINUE;
 }
 
 static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *err) {
@@ -155,30 +276,35 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     mf_filter_ops ops;
     if (!a) return MF_STATUS_ERR;
     a->host = host;
-    a->delay_ms = 500;
     pthread_mutex_init(&a->lock, NULL);
     memset(&ops, 0, sizeof(ops));
     ops.size = sizeof(ops); ops.version = 1; ops.name = "acme";
     ops.phases = MF_FILTER_PHASE_REQUEST; ops.priority = -100;
     ops.on_request = on_request;
-    if (host->register_filter((mf_module *)a, &ops, err) != MF_STATUS_OK) { free(a); return MF_STATUS_ERR; }
+    if (host->register_filter((mf_module *)a, &ops, err) != MF_STATUS_OK) {
+        pthread_mutex_destroy(&a->lock); free(a); return MF_STATUS_ERR;
+    }
     *out = (mf_module *)a;
     return MF_STATUS_OK;
 }
+
 static void mod_shutdown(mf_module *m) {
     Acme *a = (Acme *)m;
+    int i;
     if (!a) return;
     pthread_mutex_lock(&a->lock);
-    a->stop = 1;
+    for (i = 0; i < a->njobs; i++) a->jobs[i].stop = 1;
     pthread_mutex_unlock(&a->lock);
-    if (a->started) pthread_join(a->thr, NULL);
+    for (i = 0; i < a->njobs; i++)
+        if (a->jobs[i].started) pthread_join(a->jobs[i].thr, NULL);
     pthread_mutex_destroy(&a->lock);
     free(a);
 }
+
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.acme", .name = "acme", .version = "1.0.0",
-    .description = "ACME HTTP-01 certificate client and challenge responder",
+    .id = "org.minnow.acme", .name = "acme", .version = "1.1.0",
+    .description = "ACME HTTP-01 certificate client (multi-job, HSM/external crypto-provider keys)",
     .license = "Apache-2.0", .init = mod_init, .shutdown = mod_shutdown,
     .configure = mod_configure
 };

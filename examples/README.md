@@ -1,6 +1,6 @@
 # Examples
 
-Eighteen self-contained sample projects that exercise `Minnow` from a
+Nineteen self-contained sample projects that exercise `Minnow` from a
 core-only static server up to full multi-module deployments. Each folder has
 its own README, config and run scripts; nothing depends on npm packages being
 installed (prebuilt frontend assets are included where needed).
@@ -47,6 +47,16 @@ sh examples/proxy-pool-cache/stop.sh
 python3 test/examples_probe.py ./minnow
 ```
 
+For a hardware-security-module deployment, see
+[`pkcs11-hsm/`](pkcs11-hsm/README.md): a SoftHSM2 runtime copied from Janus
+CryptoBOM, ECDSA and ML-DSA keys generated through Minnow's PKCS#11 module in
+seven separate slots, manual CSR → demo CA → X.509 HSM objects plus local
+Pebble ACME issuance/renewal, and a Minnow WAF reverse proxy with active
+(block + SOC log) and passive (alert + SOC log) modes. It has its own
+`sh examples/pkcs11-hsm/scripts/setup.sh` and `scripts/probe.sh` because it
+needs an OpenSSL ≥ 3.5 CLI/toolchain, Go for Pebble and the copied SoftHSM
+runtime; `examples/run_all.sh` does not auto-start it.
+
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
 and is safe to re-run. Runtime logs go to `/tmp/minnow/`. `stop.sh` asks
@@ -70,6 +80,7 @@ Minnow to quit through its admin socket before falling back to `fuser`.
 | [`tls_demo/`](tls_demo/README.md) | HTTPS + SNI demo | C server `:8443` (TLS) | none | `start.sh` |
 | [`tls_pq_demo/`](tls_pq_demo/README.md) | HTTP→HTTPS + classical/PQC TLS | C server `:8094` → redirect, `:8444` (TLS) | none | `start.sh`, `probe.sh`, `gen-certs.sh` |
 | [`http2_demo/`](http2_demo/README.md) | HTTP/2 multiplexing demo | C server `:8096` (h2c) / `:8446` (TLS ALPN h2) | none | `start.sh` |
+| [`pkcs11-hsm/`](pkcs11-hsm/README.md) | PKCS#11/SoftHSM TLS + WAF lab (manual CA + ACME, ECDSA + ML-DSA) | C server `:8443`–`:8446` (TLS), WAF `:9443`–`:9445` | Python vulnerable app `:9100` | `scripts/setup.sh`, `scripts/probe.sh`, `webapp/start.sh`, `waf-proxy/start.sh`, `scripts/stop-all.sh` |
 | [`dict_delta_demo/`](dict_delta_demo/README.md) | RFC 9842 compression dictionary delta (`dcb`/`dcz`) | C server `:8098` (HTTP) | none (Python ctypes uses system libzstd/libbrotli offline) | `start.sh`, `probe.py`, `make_sidecars.py` |
 | [`microservices_gateway/`](microservices_gateway/README.md) | API gateway + canary | C server `:8095` → redirect, `:8445` (TLS) | two Python JSON microservices `:9101`, `:9102` | `start.sh` |
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |

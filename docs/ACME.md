@@ -27,6 +27,48 @@ P-256 CSR and writes the PEM certificate chain and private key. Set
 local test CAs) or `MF_ACME_CA=<bundle.pem>` to trust a private CA. The same
 CA config is exercised by `test/acme_c_probe.py` against Pebble.
 
+## Module-driven issuance and renewal (`module acme`)
+
+OpenSSL builds also load the `acme` module, which runs one or more background
+HTTP-01 jobs and writes certificate chains and keys (remote/HSM keys are
+supported):
+
+```nginx
+module acme {
+    directory https://acme-v02.api.letsencrypt.org/directory
+    domain example.com
+    webroot /var/www/acme
+    cert /etc/minnow/cert.pem
+    key /etc/minnow/key.pem            # omit when key_provider is set
+    key_provider pkcs11                # optional HSM/provider-held key
+    key_uri pkcs11:token=web-acme-ec;id=02
+    key_alg EC-P256                    # EC-P256/EC-P384 or ML-DSA-44/65/87
+    account_key /etc/minnow/account.pem
+    delay_ms 500
+    renew_interval_s 86400             # 0 = issue once
+}
+```
+
+* Repeat `module acme { ... }` blocks (global or per-site) to run independent
+  orders/domains concurrently (each with its own domain, webroot, cert and
+  key/key_provider).
+* With `key_provider` + `key_uri` + `key_alg`, the CSR is built and signed
+  through the generic crypto provider API (`crypto_public_key`,
+  `crypto_sign_hex`): ECDSA `ECDSA-RAW` + SHA-256/384, or raw ML-DSA for
+  ML-DSA-44/65/87. Private keys never leave the token/HSM. ECDSA/ML-DSA HSM
+  keys are demonstrated end-to-end in
+  [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) with a local
+  Pebble demo CA, X.509 import into SoftHSM (same CKA_ID) and automatic
+  renewal via `acme_renew_hook`.
+* When the ACME CA returns an already-valid authorization during renewal
+  (Pebble reuses authorizations per identifier), the client skips re-solving
+  the challenge and proceeds to finalize. Use distinct domains for concurrent
+  jobs on a local Pebble CA to avoid authorization-state races.
+* Certificate changes are picked up by the master's mtime watcher (zero-
+  downtime reload + `acme_renew_hook`); the example uses the hook to import
+  renewed certificates into the HSM as `CKO_CERTIFICATE` objects with matching
+  CKA_IDs.
+
 ## Serving HTTP-01 challenges
 
 Two per-site mechanisms are available:

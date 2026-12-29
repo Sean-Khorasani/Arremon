@@ -183,6 +183,11 @@ int mf_modules_crypto_verify(const char *provider, const char *key_uri,
                              const char *alg, const unsigned char *data,
                              size_t data_len, const unsigned char *sig,
                              size_t sig_len, char *err, size_t errlen);
+int mf_modules_crypto_public_key(const char *provider, const char *key_uri,
+                                 unsigned char *der, size_t *der_len,
+                                 size_t der_cap, char *err, size_t errlen);
+int mf_modules_crypto_generate_key(const char *provider, const char *key_uri,
+                                   const char *alg, char *err, size_t errlen);
 
 /* Admin output: human-readable list of loaded modules. */
 int mf_modules_admin_list(Buffer *out);

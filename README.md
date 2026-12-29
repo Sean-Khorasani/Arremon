@@ -20,9 +20,9 @@ the C library and the selected TLS implementation.
 | **Compression** | Built-in gzip/DEFLATE, optional dynamic Brotli/Zstd via `codec_brotli`/`codec_zstd` modules (dlopen of system libraries), precompressed `.br`/`.zst`/`.gz` sidecars, plus RFC 9842 dictionary transport (`.dcb`/`.dcz`) |
 | **Application offload** | HTTP reverse proxy, FastCGI (PHP-FPM, CGI wrappers), cached hostname DNS resolution, WebSocket frame tunnels and live SSE passthrough |
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
-| **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression and ACME HTTP-01 challenge serving |
+| **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression, ACME HTTP-01 challenge serving and HSM/PKCS#11-held EC/RSA/ML-DSA TLS keys |
 | **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads, certificate-change reloads with renewal hooks, HTTP/2 server push and graceful shutdown |
-| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF + optional ModSecurity bridge (inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01, OIDC/JWT + browser PKCE login, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto provider, Vault secrets, Redis sessions, upstream protocols (SCGI/uWSGI/AJP), LB policies, disk cache, shared rate limiter, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers/proxy |
+| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF + optional ModSecurity bridge (structured active/passive rules, SOC JSONL audit + metrics, inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01 with HSM-key CSR/renewal, OIDC/JWT + browser PKCE login, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto/keygen provider, Vault secrets, Redis sessions, upstream protocols (SCGI/uWSGI/AJP), LB policies, disk cache, shared rate limiter, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers/proxy |
 | **Reliability** | Strict request and header bounds, fail-closed configuration validation, graceful timeout handling and predictable resource usage |
 
 ## Quick Start
@@ -619,6 +619,9 @@ The server binary is also the CLI client:
 ./minnow cache flush [site]    # drop cached static entries
 ./minnow acme list             # registered HTTP-01 challenges and used flags
 ./minnow acme clear            # forget all registered challenges
+./minnow crypto sign pkcs11 'pkcs11:object=web-key' RS256 hello
+./minnow crypto keygen pkcs11 'pkcs11:token=hsm;id=01;label=web-key' EC-P256
+./minnow crypto public-key pkcs11 'pkcs11:token=hsm;id=01'
 ./minnow reload [path]
 ./minnow quit                  # graceful shutdown
 ```
@@ -732,7 +735,8 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (1,009 checks with the optional wasmtime/Proxy-Wasm helper built; 983 without it, including 16 example-project smoke checks): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation, standalone/modular examples, and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity dlopen bridge, shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (1,024 checks with the optional wasmtime/Proxy-Wasm helper built; 998 without it, including 16 example-project smoke checks): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation, standalone/modular examples, and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity dlopen bridge, shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
+| `sh examples/pkcs11-hsm/scripts/probe.sh` | 77-check PKCS#11/SoftHSM lab: 7 tokens/slots, ECDSA/ML-DSA keygen via Minnow, manual CSR → demo CA → X.509 HSM objects (same CKA_ID), local Pebble ACME issuance/renewal with HSM keys, live TLS on 8443–8446, active/passive WAF proxies on 9443–9445, SOC JSONL logs and metrics |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -933,7 +937,7 @@ third-party/    vendored mbedTLS and ACME test/reference tooling
 
 ## Examples
 
-Eighteen runnable examples live under [`examples/`](examples/README.md), each
+Nineteen runnable examples live under [`examples/`](examples/README.md), each
 with its own README and start scripts. Start with the three standalone/module
 stepping stones:
 
@@ -956,6 +960,7 @@ stepping stones:
 | 8095, 8445 | `examples/microservices_gateway/` | TLS API gateway with SNI vhosts and live reload |
 | 8096, 8446 | `examples/http2_demo/` | h2c + TLS ALPN HTTP/2, gzip and precompressed assets |
 | 8098 | `examples/dict_delta_demo/` | RFC 9842 dictionary-compressed JS bundle delta |
+| 8443–8446, 9443–9445 | `examples/pkcs11-hsm/` | SoftHSM/PKCS#11 HSM TLS (ECDSA + ML-DSA, manual CA + ACME) and active/passive WAF reverse proxy |
 | — | `examples/all-in-one/` | All sample front doors in one config |
 
 See [`examples/README.md`](examples/README.md) for setup details.
@@ -975,9 +980,9 @@ upstream/response/log, STREAM phase SSE/WebSocket frame filters, non-buffered
 REQUEST_BODY chunk filters and TLS_HELLO SNI/ALPN selection are available, a small cross-worker shared KV store is
 available to modules, and config reloads use an all-worker stage/commit/abort transaction. Manifests support Ed25519 signatures and a
 trust-key directory (`module_trust_dir`, `require_signed_modules`); the
-PKCS#11 module is a generic crypto provider and can supply external EC/RSA TLS
-handshake keys on OpenSSL builds; those handshakes are offloaded to the worker
-pool by default (memory-BIO handshake, bounded by `header_timeout`) and kTLS
+PKCS#11 module is a generic crypto/keygen provider and can supply external
+EC/RSA/ML-DSA TLS handshake keys and ACME CSRs on OpenSSL builds; those
+handshakes are offloaded to the worker pool by default (memory-BIO handshake, bounded by `header_timeout`) and kTLS
 can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and

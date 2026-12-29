@@ -110,6 +110,30 @@ List loaded modules with versions, hashes, filters and active site counts.
 Call a registered external crypto provider (for example PKCS#11) for a
 signature or verification test.
 .TP
+.BI crypto " sign-hex|verify-hex " provider " " uri " " alg " " hexdata " [hexsig]
+Sign or verify raw bytes supplied as hex through a registered external crypto
+provider (for example PKCS#11). Used by CSR builders for ECDSA-RAW and
+ML-DSA-xx signatures.
+.TP
+.BI crypto " public-key " provider " " uri
+Export the public key for a provider key URI as hex-encoded DER
+SubjectPublicKeyInfo (for example an EC, RSA or ML-DSA key in SoftHSM).
+.TP
+.BI crypto " keygen " provider " " uri " " alg
+Ask a provider to create and persist a key pair for a URI using a generic key
+family such as
+.BR EC-P256 ,
+.BR EC-P384 ,
+.BR EC-P521 ,
+.BR RSA-2048 ,
+.BR RSA-3072 ,
+.BR RSA-4096 ,
+.BR ML-DSA-44 ,
+.BR ML-DSA-65 ,
+or
+.BR ML-DSA-87 .
+For PKCS#11 the URI carries the target token/slot and key ID/label.
+.TP
 .BI acme " [list|clear]"
 List or clear registered ACME HTTP-01 challenges.
 .TP

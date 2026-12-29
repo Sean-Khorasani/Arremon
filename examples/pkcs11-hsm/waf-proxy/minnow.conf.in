@@ -1,0 +1,57 @@
+# Rendered from examples/pkcs11-hsm/waf-proxy/minnow.conf.in.
+# WAF reverse proxy in ${WAF_MODE} mode, TLS via its own SoftHSM slot
+# (${WAF_TOKEN}, key ID ${WAF_ID}, cert ${WAF_CERT}).
+
+workers 1
+max_connections 512
+shutdown_grace 5
+admin_listen ${WAF_ADMIN_SOCK}
+log_level info
+log_format json
+log_file ${RUNTIME}/logs/${WAF_LOG_PREFIX}-access.jsonl
+audit_log ${RUNTIME}/logs/${WAF_LOG_PREFIX}-alerts.jsonl
+
+# Verify the HTTPS upstream (the vulnerable webapp) against our demo CA.
+proxy_tls_verify 1
+proxy_tls_ca ${DEMO_CA_ROOT}
+
+module_dir ${MINNOW_MODULE_DIR}
+module pkcs11 {
+    library ${HSM_LIB}
+    pin ${HSM_PIN}
+    token ${WAF_TOKEN}
+}
+
+module waf {
+    mode ${WAF_MODE}
+    preset off
+    deny_status 403
+    deny_content_type "application/json"
+    deny_body "{\"error\":\"blocked_by_waf\",\"message\":\"Request blocked by Minnow WAF\",\"detail_header\":\"X-WAF-Rule\"}"
+    deny_header X-WAF-Engine Minnow-WAF/1.1
+    deny_header X-WAF-Policy pkcs11-hsm-lab-${WAF_MODE}
+    add_response_header X-WAF-Engine Minnow-WAF/1.1
+    add_response_header X-WAF-Mode ${WAF_MODE}
+    allow_path /healthz
+    allow_path /__minnow_health
+    max_scan 1048576
+
+# ---- Advanced WAF rules (ID, severity, action, matcher, pattern, message) ----
+${WAF_RULES}
+}
+
+server {
+    tls_listen ${WEBAPP_BIND}:${WAF_LISTEN_PORT}
+    server_name ${WAF_DOMAIN}
+    server_name localhost
+    server_name 127.0.0.1
+    tls_cert ${WAF_CERT}
+    tls_key ${WAF_URI}
+    root ${EX_ROOT}/webapp/public
+    index index.html
+    proxy / https://127.0.0.1:${WEB_TLS_PORT_MANUAL_EC}
+    health_path /__minnow_health
+    metrics_path /__minnow_metrics
+}
+
+@@WAF_EXTRA_SERVER@@

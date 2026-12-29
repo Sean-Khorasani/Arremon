@@ -21,11 +21,15 @@
 
 #ifndef MF_ACME_OPENSSL
 
-int acme_issue_main(int argc, char **argv) {
-    (void)argc; (void)argv;
+int acme_issue_ex(int argc, char **argv, const AcmeKeyOps *key_ops) {
+    (void)argc; (void)argv; (void)key_ops;
     fprintf(stderr, "minnow: --acme-issue needs an OpenSSL build "
                     "(make TLS_BACKEND=openssl)\n");
     return 2;
+}
+
+int acme_issue_main(int argc, char **argv) {
+    return acme_issue_ex(argc, argv, NULL);
 }
 
 #else
@@ -553,6 +557,207 @@ fail:
     return NULL;
 }
 
+/* ---------- external-provider CSR (PKCS#11/HSM keys) ---------- */
+
+static int der_len_size(size_t len, unsigned char out[5]) {
+    if (len < 0x80) { out[0] = (unsigned char)len; return 1; }
+    if (len <= 0xff) { out[0] = 0x81; out[1] = (unsigned char)len; return 2; }
+    if (len <= 0xffff) { out[0] = 0x82; out[1] = (unsigned char)(len >> 8);
+        out[2] = (unsigned char)len; return 3; }
+    out[0] = 0x83; out[1] = (unsigned char)(len >> 16);
+    out[2] = (unsigned char)(len >> 8); out[3] = (unsigned char)len;
+    return 4;
+}
+
+static unsigned char *der_tlv(unsigned char tag, const unsigned char *a,
+                              size_t alen, const unsigned char *b,
+                              size_t blen, size_t *out_len) {
+    unsigned char lb[5];
+    int ln = der_len_size(alen + blen, lb);
+    unsigned char *out = malloc((size_t)ln + 1 + alen + blen);
+    if (!out) return NULL;
+    out[0] = tag;
+    memcpy(out + 1, lb, (size_t)ln);
+    if (alen) memcpy(out + 1 + ln, a, alen);
+    if (blen) memcpy(out + 1 + ln + alen, b, blen);
+    *out_len = 1 + (size_t)ln + alen + blen;
+    return out;
+}
+
+static unsigned char *der_uint(const unsigned char *v, size_t len, size_t *out_len) {
+    unsigned char *tmp;
+    size_t n = len;
+    if (len && (v[0] & 0x80)) {
+        tmp = malloc(len + 1);
+        if (!tmp) return NULL;
+        tmp[0] = 0;
+        memcpy(tmp + 1, v, len);
+        n = len + 1;
+    } else {
+        tmp = malloc(len ? len : 1);
+        if (!tmp) return NULL;
+        if (len) memcpy(tmp, v, len);
+    }
+    {
+        unsigned char *out = der_tlv(0x02, tmp, n, NULL, 0, out_len);
+        free(tmp);
+        return out;
+    }
+}
+
+static unsigned char *der_cat4(const unsigned char *a, size_t al,
+                               const unsigned char *b, size_t bl,
+                               const unsigned char *c, size_t cl,
+                               const unsigned char *d, size_t dl,
+                               size_t *out_len) {
+    unsigned char *out = malloc(al + bl + cl + dl + 1);
+    if (!out) return NULL;
+    if (al) memcpy(out, a, al);
+    if (bl) memcpy(out + al, b, bl);
+    if (cl) memcpy(out + al + bl, c, cl);
+    if (dl) memcpy(out + al + bl + cl, d, dl);
+    *out_len = al + bl + cl + dl;
+    return out;
+}
+
+static unsigned char *ecdsa_raw_to_der(const unsigned char *raw, size_t len,
+                                       size_t *out_len) {
+    size_t half = len / 2, rl = 0, sl = 0, inner_len = 0, der_len = 0;
+    unsigned char *ri, *si, *inner, *der;
+    if (!len || (len & 1) || half > 66) return NULL;
+    ri = der_uint(raw, half, &rl);
+    si = der_uint(raw + half, half, &sl);
+    if (!ri || !si) { free(ri); free(si); return NULL; }
+    inner = der_cat4(ri, rl, si, sl, NULL, 0, NULL, 0, &inner_len);
+    free(ri); free(si);
+    if (!inner) return NULL;
+    der = der_tlv(0x30, inner, inner_len, NULL, 0, &der_len);
+    free(inner);
+    if (der) *out_len = der_len;
+    return der;
+}
+
+static int sanitize_domain_ascii(const char *domain) {
+    if (!domain || !domain[0]) return -1;
+    for (const unsigned char *p = (const unsigned char *)domain; *p; p++)
+        if (*p < 0x21 || *p > 0x7e) return -1;
+    return 0;
+}
+
+static unsigned char *make_csr_external_der(const AcmeKeyOps *key_ops,
+                                            const char *domain,
+                                            size_t *out_len) {
+    static const unsigned char oid_cn[] = { 0x06, 0x03, 0x55, 0x04, 0x03 };
+    static const unsigned char oid_san[] = { 0x06, 0x03, 0x55, 0x1d, 0x11 };
+    static const unsigned char oid_ext_req[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e };
+    static const unsigned char oid_ecdsa_sha256[] = { 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02 };
+    static const unsigned char oid_ecdsa_sha384[] = { 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03 };
+    static const unsigned char oid_mldsa44[] = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11 };
+    static const unsigned char oid_mldsa65[] = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12 };
+    static const unsigned char oid_mldsa87[] = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13 };
+    static const unsigned char version_zero[] = { 0x02, 0x01, 0x00 };
+    unsigned char spki[8192], sig[16384], digest[64];
+    size_t spki_len = sizeof(spki), sig_len = 0, slen = 0;
+    unsigned int dlen = 0;
+    unsigned char *utf8 = NULL, *atv = NULL, *rdn = NULL, *name = NULL;
+    unsigned char *gen = NULL, *gn_seq = NULL, *san_val = NULL, *san_oid = NULL;
+    unsigned char *ext = NULL, *ext_req = NULL;
+    unsigned char *attr = NULL, *attrs = NULL, *inner = NULL, *tbs = NULL;
+    unsigned char *sig_der = NULL, *sig_content = NULL;
+    unsigned char *alg_oid = NULL, *bit = NULL, *csr_inner = NULL, *csr = NULL;
+    size_t utf8_len = 0, atv_len = 0, rdn_len = 0, name_len = 0, gen_len = 0;
+    size_t gn_seq_len = 0, san_val_len = 0, san_oid_len = 0, ext_len = 0;
+    size_t ext_req_len = 0, attr_len = 0;
+    size_t attrs_len = 0, inner_len = 0, tbs_len = 0, sig_content_len = 0;
+    size_t alg_oid_len = 0, bit_len = 0, csr_inner_len = 0;
+    const unsigned char *sig_use = NULL;
+    const unsigned char *alg_oid_use = NULL;
+    size_t alg_oid_use_len = 0;
+    int ml = 0, p384 = 0;
+    if (!key_ops || !key_ops->alg || !key_ops->public_key || !key_ops->sign ||
+        sanitize_domain_ascii(domain))
+        return NULL;
+    if (key_ops->public_key(key_ops->ctx, spki, &spki_len, sizeof(spki)) != 0 ||
+        spki_len == 0 || spki_len > sizeof(spki))
+        return NULL;
+    utf8 = der_tlv(0x0c, (const unsigned char *)domain, strlen(domain), NULL, 0, &utf8_len);
+    atv = utf8 ? der_tlv(0x30, oid_cn, sizeof(oid_cn), utf8, utf8_len, &atv_len) : NULL;
+    rdn = atv ? der_tlv(0x31, atv, atv_len, NULL, 0, &rdn_len) : NULL;
+    name = rdn ? der_tlv(0x30, rdn, rdn_len, NULL, 0, &name_len) : NULL;
+    gen = der_tlv(0x82, (const unsigned char *)domain, strlen(domain), NULL, 0, &gen_len);
+    gn_seq = gen ? der_tlv(0x30, gen, gen_len, NULL, 0, &gn_seq_len) : NULL;
+    san_val = gn_seq ? der_tlv(0x04, gn_seq, gn_seq_len, NULL, 0, &san_val_len) : NULL;
+    san_oid = san_val ? der_tlv(0x30, oid_san, sizeof(oid_san), san_val, san_val_len, &san_oid_len) : NULL;
+    ext = san_oid ? der_tlv(0x30, san_oid, san_oid_len, NULL, 0, &ext_len) : NULL;
+    ext_req = ext ? der_tlv(0x31, ext, ext_len, NULL, 0, &ext_req_len) : NULL;
+    attr = ext_req ? der_tlv(0x30, oid_ext_req, sizeof(oid_ext_req), ext_req, ext_req_len, &attr_len) : NULL;
+    attrs = attr ? der_tlv(0xa0, attr, attr_len, NULL, 0, &attrs_len) : NULL;
+    if (!attrs) goto fail;
+    inner = der_cat4(version_zero, sizeof(version_zero), name, name_len,
+                     spki, spki_len, attrs, attrs_len, &inner_len);
+    if (!inner) goto fail;
+    tbs = der_tlv(0x30, inner, inner_len, NULL, 0, &tbs_len);
+    if (!tbs) goto fail;
+    if (!strncasecmp(key_ops->alg, "ML-DSA", 6)) {
+        ml = 1;
+        if (!strcasecmp(key_ops->alg, "ML-DSA-44")) {
+            alg_oid_use = oid_mldsa44; alg_oid_use_len = sizeof(oid_mldsa44);
+        } else if (!strcasecmp(key_ops->alg, "ML-DSA-65")) {
+            alg_oid_use = oid_mldsa65; alg_oid_use_len = sizeof(oid_mldsa65);
+        } else if (!strcasecmp(key_ops->alg, "ML-DSA-87")) {
+            alg_oid_use = oid_mldsa87; alg_oid_use_len = sizeof(oid_mldsa87);
+        } else goto fail;
+        sig_len = sizeof(sig);
+        if (key_ops->sign(key_ops->ctx, key_ops->alg, tbs, tbs_len,
+                          sig, &sig_len, sizeof(sig)) != 0 || sig_len == 0)
+            goto fail;
+        sig_use = sig;
+        slen = sig_len;
+    } else {
+        if (!strcasecmp(key_ops->alg, "EC-P256") || !strcasecmp(key_ops->alg, "ES256") ||
+            !strcasecmp(key_ops->alg, "P-256")) {
+                if (!EVP_Digest(tbs, tbs_len, digest, &dlen, EVP_sha256(), NULL)) goto fail;
+            alg_oid_use = oid_ecdsa_sha256; alg_oid_use_len = sizeof(oid_ecdsa_sha256);
+        } else if (!strcasecmp(key_ops->alg, "EC-P384") || !strcasecmp(key_ops->alg, "ES384") ||
+                   !strcasecmp(key_ops->alg, "P-384")) {
+                if (!EVP_Digest(tbs, tbs_len, digest, &dlen, EVP_sha384(), NULL)) goto fail;
+            alg_oid_use = oid_ecdsa_sha384; alg_oid_use_len = sizeof(oid_ecdsa_sha384);
+            p384 = 1;
+        } else goto fail;
+        sig_len = sizeof(sig);
+        if (key_ops->sign(key_ops->ctx, "ECDSA-RAW", digest, (size_t)dlen,
+                          sig, &sig_len, sizeof(sig)) != 0 ||
+            sig_len != (p384 ? 96 : 64) ||
+            !(sig_der = ecdsa_raw_to_der(sig, sig_len, &slen)))
+            goto fail;
+        sig_use = sig_der;
+    }
+    alg_oid = der_tlv(0x30, alg_oid_use, alg_oid_use_len, NULL, 0, &alg_oid_len);
+    sig_content = malloc(1 + slen);
+    if (!alg_oid || !sig_content) goto fail;
+    sig_content[0] = 0;
+    memcpy(sig_content + 1, sig_use, slen);
+    sig_content_len = 1 + slen;
+    bit = der_tlv(0x03, sig_content, sig_content_len, NULL, 0, &bit_len);
+    if (!bit) goto fail;
+    csr_inner = der_cat4(tbs, tbs_len, alg_oid, alg_oid_len, bit, bit_len,
+                         NULL, 0, &csr_inner_len);
+    if (!csr_inner) goto fail;
+    csr = der_tlv(0x30, csr_inner, csr_inner_len, NULL, 0, &slen);
+    if (!csr) goto fail;
+    *out_len = slen;
+    (void)ml;
+    goto done;
+fail:
+    free(csr); csr = NULL;
+done:
+    free(utf8); free(atv); free(rdn); free(name); free(gen); free(gn_seq);
+    free(san_val); free(san_oid); free(ext); free(ext_req);
+    free(attr); free(attrs); free(inner); free(tbs); free(sig_der);
+    free(sig_content); free(alg_oid); free(bit); free(csr_inner);
+    return csr;
+}
+
 /* ---------- ACME protocol helpers ---------- */
 
 typedef struct {
@@ -608,14 +813,14 @@ static int sleep_ms(unsigned ms) {
     return nanosleep(&ts, NULL) == 0 ? 0 : -1;
 }
 
-int acme_issue_main(int argc, char **argv) {
+int acme_issue_ex(int argc, char **argv, const AcmeKeyOps *key_ops) {
     AcmeCtx a;
     AcmeResp r;
     const char *dir_url, *domain, *webroot, *cert_out, *key_out, *acct_path;
     char acct_default[1200];
     char *order_url = NULL, *finalize_url = NULL, *authz_url = NULL;
     char *challenge_url = NULL, *token = NULL, *cert_url = NULL;
-    char challenge_file[1400], ka[512];
+    char challenge_file[1400] = "", ka[512];
     FILE *f = NULL;
     EVP_PKEY *cert_key = NULL;
     unsigned char *csr = NULL;
@@ -742,70 +947,96 @@ int acme_issue_main(int argc, char **argv) {
         goto done;
     }
     {
-        const char *ch = r.body ? strstr(r.body, "\"http-01\"") : NULL;
-        char tb[256], ub[512];
-        if (!ch ||
-            json_find_str(r.body, ch, "url", ub, sizeof(ub)) != 0 ||
-            json_find_str(r.body, ch, "token", tb, sizeof(tb)) != 0) {
-            fprintf(stderr, "acme: no http-01 challenge offered\n");
-            free(r.body); r.body = NULL;
-            goto done;
-        }
-        challenge_url = strdup(ub);
-        token = strdup(tb);
-    }
-    free(r.body);
-    r.body = NULL;
-    /* Write the key authorization into the served webroot. */
-    snprintf(ka, sizeof(ka), "%s.%s", token, a.thumb);
-    snprintf(challenge_file, sizeof(challenge_file), "%s/%s", webroot, token);
-    if (write_file_mode(challenge_file, ka, strlen(ka), 0644) != 0) {
-        fprintf(stderr, "acme: cannot write challenge file %s\n", challenge_file);
-        goto done;
-    }
-    /* Trigger validation. */
-    if (acme_post(&a, challenge_url, "{}", 0, &r) != 0 ||
-        (r.status != 200 && r.status != 202)) {
-        fprintf(stderr, "acme: challenge response failed (status %d)%s%s\n",
-                r.status, r.body ? ": " : "", r.body ? r.body : "");
-        free(r.body); r.body = NULL;
-        goto done;
-    }
-    free(r.body);
-    r.body = NULL;
-    /* Poll the authorization until it is valid. */
-    {
-        int ok = 0;
-        for (int i = 0; i < 60 && !ok; i++) {
-            char st[64];
-            sleep_ms(500);
-            if (acme_post(&a, authz_url, NULL, 0, &r) != 0 || r.status != 200) {
-                fprintf(stderr, "acme: authorization poll failed\n");
+        char ast[64] = "";
+        int already_valid = 0;
+        if (r.body && json_find_str(r.body, NULL, "status", ast, sizeof(ast)) == 0 &&
+            !strcmp(ast, "valid"))
+            already_valid = 1;
+        if (already_valid) {
+            /* Pebble (and RFC 8555 CAs generally) can reuse an already-valid
+             * authorization for a new order with the same account/identifier.
+             * There is no pending challenge to solve; finalize directly. */
+            free(r.body);
+            r.body = NULL;
+        } else {
+            const char *ch = r.body ? strstr(r.body, "\"http-01\"") : NULL;
+            char tb[256], ub[512];
+            if (!ch ||
+                json_find_str(r.body, ch, "url", ub, sizeof(ub)) != 0 ||
+                json_find_str(r.body, ch, "token", tb, sizeof(tb)) != 0) {
+                fprintf(stderr, "acme: no http-01 challenge offered\n");
                 free(r.body); r.body = NULL;
                 goto done;
             }
-            if (json_find_str(r.body, NULL, "status", st, sizeof(st)) == 0) {
-                if (!strcmp(st, "valid")) ok = 1;
-                else if (!strcmp(st, "invalid") || !strcmp(st, "revoked") ||
-                         !strcmp(st, "deactivated")) {
-                    fprintf(stderr, "acme: authorization %s\n", st);
-                    free(r.body); r.body = NULL;
-                    goto done;
-                }
+            challenge_url = strdup(ub);
+            token = strdup(tb);
+            free(r.body);
+            r.body = NULL;
+            /* Write the key authorization into the served webroot. */
+            snprintf(ka, sizeof(ka), "%s.%s", token, a.thumb);
+            snprintf(challenge_file, sizeof(challenge_file), "%s/%s", webroot, token);
+            if (write_file_mode(challenge_file, ka, strlen(ka), 0644) != 0) {
+                fprintf(stderr, "acme: cannot write challenge file %s\n", challenge_file);
+                goto done;
+            }
+            /* Trigger validation. */
+            if (acme_post(&a, challenge_url, "{}", 0, &r) != 0 ||
+                (r.status != 200 && r.status != 202)) {
+                fprintf(stderr, "acme: challenge response failed (status %d)%s%s\n",
+                        r.status, r.body ? ": " : "", r.body ? r.body : "");
+                free(r.body); r.body = NULL;
+                goto done;
             }
             free(r.body);
             r.body = NULL;
-        }
-        if (!ok) {
-            fprintf(stderr, "acme: authorization timed out\n");
-            goto done;
+            /* Poll the authorization until it is valid. */
+            {
+                int ok = 0;
+                for (int i = 0; i < 60 && !ok; i++) {
+                    char st[64];
+                    sleep_ms(500);
+                    if (acme_post(&a, authz_url, NULL, 0, &r) != 0 || r.status != 200) {
+                        fprintf(stderr, "acme: authorization poll failed\n");
+                        free(r.body); r.body = NULL;
+                        goto done;
+                    }
+                    if (json_find_str(r.body, NULL, "status", st, sizeof(st)) == 0) {
+                        if (!strcmp(st, "valid")) ok = 1;
+                        else if (!strcmp(st, "invalid") || !strcmp(st, "revoked") ||
+                                 !strcmp(st, "deactivated")) {
+                            fprintf(stderr, "acme: authorization %s\n", st);
+                            free(r.body); r.body = NULL;
+                            goto done;
+                        }
+                    }
+                    free(r.body);
+                    r.body = NULL;
+                }
+                if (!ok) {
+                    fprintf(stderr, "acme: authorization timed out\n");
+                    goto done;
+                }
+            }
         }
     }
-    /* Finalize with a fresh CSR. */
-    cert_key = gen_ec_p256();
-    if (!cert_key) { fprintf(stderr, "acme: cannot generate certificate key\n"); goto done; }
-    csr = make_csr_der(cert_key, domain, &csr_len);
-    if (!csr) { fprintf(stderr, "acme: cannot build CSR\n"); goto done; }
+    /* Finalize with a fresh CSR. With key_ops the key stays in the
+     * external provider (e.g. PKCS#11 HSM); otherwise generate a local key. */
+    if (key_ops) {
+        csr = make_csr_external_der(key_ops, domain, &csr_len);
+        if (!csr) { fprintf(stderr, "acme: cannot build external-key CSR\n"); goto done; }
+        {
+            const char *dump = getenv("MF_ACME_DUMP_CSR");
+            if (dump && dump[0]) {
+                FILE *df = fopen(dump, "wb");
+                if (df) { fwrite(csr, 1, csr_len, df); fclose(df); }
+            }
+        }
+    } else {
+        cert_key = gen_ec_p256();
+        if (!cert_key) { fprintf(stderr, "acme: cannot generate certificate key\n"); goto done; }
+        csr = make_csr_der(cert_key, domain, &csr_len);
+        if (!csr) { fprintf(stderr, "acme: cannot build CSR\n"); goto done; }
+    }
     {
         char *csrb = b64url_enc(csr, csr_len);
         char *payload;
@@ -871,18 +1102,25 @@ int acme_issue_main(int argc, char **argv) {
     }
     free(r.body);
     r.body = NULL;
-    f = fopen(key_out, "w");
-    if (!f || !PEM_write_PrivateKey(f, cert_key, NULL, NULL, 0, NULL, NULL)) {
-        fprintf(stderr, "acme: cannot write %s\n", key_out);
-        if (f) fclose(f);
-        goto done;
+    if (key_ops) {
+        if (challenge_file[0]) unlink(challenge_file);
+        fprintf(stderr, "acme: issued certificate for %s (%s, external HSM key)\n",
+                domain, cert_out);
+        exit_code = 0;
+    } else {
+        f = fopen(key_out, "w");
+        if (!f || !PEM_write_PrivateKey(f, cert_key, NULL, NULL, 0, NULL, NULL)) {
+            fprintf(stderr, "acme: cannot write %s\n", key_out);
+            if (f) fclose(f);
+            goto done;
+        }
+        fclose(f);
+        chmod(key_out, 0600);
+        if (challenge_file[0]) unlink(challenge_file);
+        fprintf(stderr, "acme: issued certificate for %s (%s, %s)\n",
+                domain, cert_out, key_out);
+        exit_code = 0;
     }
-    fclose(f);
-    chmod(key_out, 0600);
-    unlink(challenge_file);
-    fprintf(stderr, "acme: issued certificate for %s (%s, %s)\n",
-            domain, cert_out, key_out);
-    exit_code = 0;
 done:
     free(r.body);
     free(order_url);
@@ -901,6 +1139,10 @@ done:
     if (cert_key) EVP_PKEY_free(cert_key);
     free(csr);
     return exit_code;
+}
+
+int acme_issue_main(int argc, char **argv) {
+    return acme_issue_ex(argc, argv, NULL);
 }
 
 #endif /* MF_ACME_OPENSSL */

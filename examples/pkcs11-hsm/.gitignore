@@ -1,0 +1,5 @@
+# Generated example runtime state (tokens, certs, keys, logs, built binaries)
+/runtime/
+# Python bytecode caches from example helper scripts
+__pycache__/
+*.py[cod]

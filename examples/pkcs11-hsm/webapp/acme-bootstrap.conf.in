@@ -1,0 +1,43 @@
+# One-shot ACME bootstrap: issue initial HSM-keyed certificates from the demo
+# ACME CA before the TLS listeners start. Both jobs share the HTTP-01 webroot.
+workers 1
+max_connections 128
+admin_listen ${ACME_BOOTSTRAP_ADMIN}
+log_level info
+log_format common
+log_file ${RUNTIME}/logs/acme-bootstrap.log
+listen ${WEBAPP_BIND}:${ACME_CHALLENGE_PORT}
+root ${EX_ROOT}/webapp/public
+index index.html
+module_dir ${MINNOW_MODULE_DIR}
+module pkcs11 {
+    library ${HSM_LIB}
+    pin ${HSM_PIN}
+    token ${WEB_MANUAL_EC_TOKEN}
+}
+module acme {
+    directory ${ACME_CA_DIRECTORY}
+    domain ${WEB_ACME_EC_DOMAIN}
+    webroot ${ACME_WEBROOT}
+    cert ${WEB_ACME_EC_CERT}
+    key_provider pkcs11
+    key_uri ${WEB_ACME_EC_URI}
+    key_alg ${WEB_ACME_EC_ALG}
+    account_key ${ACME_WEBROOT}/account-web-acme-ec.pem
+    insecure 1
+    delay_ms 100
+    renew_interval_s 0
+}
+module acme {
+    directory ${ACME_CA_DIRECTORY}
+    domain ${WEB_ACME_MLDSA_DOMAIN}
+    webroot ${ACME_WEBROOT}
+    cert ${WEB_ACME_MLDSA_CERT}
+    key_provider pkcs11
+    key_uri ${WEB_ACME_MLDSA_URI}
+    key_alg ${WEB_ACME_MLDSA_ALG}
+    account_key ${ACME_WEBROOT}/account-web-acme-mldsa.pem
+    insecure 1
+    delay_ms 100
+    renew_interval_s 0
+}

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 13u
+#define MF_ABI_MINOR 14u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -214,6 +214,11 @@ typedef struct mf_crypto_provider_ops {
     mf_status (*public_key)(mf_module *m, const char *key_uri,
                             unsigned char *der, size_t *der_len,
                             size_t der_cap, mf_error *err);
+    /* Optional key generation for a provider key URI. alg names generic key
+     * families (for PKCS#11: EC-P256/EC-P384/EC-P521, RSA-2048/3072/4096,
+     * ML-DSA-44/65/87). The URI carries the target token/slot and key ID. */
+    mf_status (*generate_key)(mf_module *m, const char *key_uri,
+                              const char *alg, mf_error *err);
 } mf_crypto_provider_ops;
 
 /* Load-balancer policy provider interface (v1.9 addition).
@@ -785,6 +790,18 @@ struct mf_host_api {
                                 size_t cap, size_t *out_len);
     int (*kv_incr_ttl)(mf_module *m, const char *ns, const char *key,
                        int64_t delta, uint32_t ttl_ms, int64_t *value);
+
+    /* ---- crypto provider extensions (v1.14 addition) ----
+     * crypto_public_key() exports DER SubjectPublicKeyInfo for any key URI
+     * handled by the named provider. crypto_generate_key() asks the provider
+     * to create/persist a key pair for a provider-specific key URI using a
+     * generic key-family algorithm name (e.g. EC-P256, ML-DSA-65). These keep
+     * PKCS#11/HSM consumers decoupled from provider internals. */
+    mf_status (*crypto_public_key)(const char *provider, const char *key_uri,
+                                   unsigned char *der, size_t *der_len,
+                                   size_t der_cap, mf_error *err);
+    mf_status (*crypto_generate_key)(const char *provider, const char *key_uri,
+                                     const char *alg, mf_error *err);
 };
 
 #ifdef __cplusplus

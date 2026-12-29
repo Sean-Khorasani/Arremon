@@ -27,7 +27,7 @@ ifeq ($(TLS_BACKEND),openssl)
 # OpenSSL (libssl/libcrypto, dynamically linked). By default the system
 # libraries are used; set OPENSSL_PREFIX to link a non-system install with an
 # rpath (OpenSSL >= 3.5 adds native ML-KEM/ML-DSA; 4.x adds ECH/QUIC).
-TLS_SRC   := src/tls/tls_openssl.c src/tls/quic_tls_openssl.c
+TLS_SRC   := src/tls/tls_openssl.c src/tls/quic_tls_openssl.c src/tls/tls_hsm_mldsa.c
 CFLAGS    += -DMF_ACME_OPENSSL $(TLS_CFLAGS)
 ifneq ($(strip $(OPENSSL_PREFIX)),)
 TLS_CFLAGS := -I$(OPENSSL_PREFIX)/include
