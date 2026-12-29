@@ -316,6 +316,11 @@ typedef struct MfTlsClient MfTlsClient;
 MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
                                const char *ca_file, char *err, size_t err_len);
 /* 0 = handshake complete, 1 = needs I/O (check want_read/want_write), -1 = error */
+/* Configure ALPN offers (comma-separated, e.g. "h2,http/1.1") before the
+ * handshake. Returns 0 on success. */
+int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols);
+/* Negotiated ALPN protocol after a successful handshake, or NULL. */
+const char *mf_tls_client_alpn(const MfTlsClient *c);
 int mf_tls_client_handshake(MfTlsClient *c);
 int mf_tls_client_want_read(const MfTlsClient *c);
 int mf_tls_client_want_write(const MfTlsClient *c);
