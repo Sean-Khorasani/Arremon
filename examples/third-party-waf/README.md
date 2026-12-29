@@ -275,6 +275,76 @@ curl -sS --noproxy '*' --cacert "$DEMO_CA_CERT" \
   'https://localhost:10445/lab/run?case=sqli_search' | python3 -m json.tool
 ```
 
+## Logging: where to find what
+
+All generated logs live under `runtime/logs/` (reset on `RESET_TOKENS=1`
+setup). Minnow uses three distinct outputs per listener plus the Python app
+log:
+
+| Component | Minnow access + module log | Startup/stdout log | Structured SOC audit log |
+|---|---|---|---|
+| Direct web app (`:10443`) | `runtime/logs/app-direct-access.jsonl` | `runtime/logs/app-direct-stdout.log` | — (no WAF) |
+| ModSecurity active (`:10444`) | `runtime/logs/modsec-active-access.jsonl` | `runtime/logs/modsec-active-stdout.log` | `runtime/logs/modsec-active-audit.jsonl` |
+| ModSecurity detect-only (`:10446`) | `runtime/logs/modsec-detect-access.jsonl` | `runtime/logs/modsec-detect-stdout.log` | `runtime/logs/modsec-detect-audit.jsonl` |
+| Coraza active (`:10445`) | `runtime/logs/coraza-active-access.jsonl` | `runtime/logs/coraza-active-stdout.log` | `runtime/logs/coraza-active-audit.jsonl` |
+| Coraza detect-only (`:10447`) | `runtime/logs/coraza-detect-access.jsonl` | `runtime/logs/coraza-detect-stdout.log` | `runtime/logs/coraza-detect-audit.jsonl` |
+| Vulnerable Python backend (`:9200`) | — | `runtime/logs/backend.log` | — |
+| Setup helper/build logs | — | `bootstrap.log`, `build-minnow.log`, `build-modules.log` | — |
+
+What each file contains:
+
+- **`*-access.jsonl`** — Minnow's configured `log_file` for that instance:
+  JSON access records (`req_id`, `client`, `method`, `target`, `proto`,
+  `status`, `bytes`, `latency_ms`, `ua`, …) interleaved with plain-text
+  Minnow module log lines from `host->log`, such as
+  `module: modsecurity: match`, `module: modsecurity: intervention`,
+  `module: coraza: match id=... severity=... phase=... msg=...`,
+  `module: coraza: request blocked` and the startup preamble.
+- **`*-stdout.log`** — process stdout/stderr for the Minnow process: TLS
+  backend/version line, module load diagnostics (e.g. `module: coraza:
+  loaded libcoraza ... rules=692 mode=block`), and startup/fatal errors.
+  Normal per-request and module-match logging goes to `log_file`, not
+  stdout.
+- **`*-audit.jsonl`** — structured SOC JSONL emitted through Minnow's
+  `audit_log` / `host->audit_event` by the WAF modules:
+  - `modsecurity_match` / `coraza_match` for every matched `log` rule
+    (`id=... severity=... phase=... msg=...`);
+  - `modsecurity` / `coraza` for interventions
+    (`status=... blocked=1|0 rule_id=...`);
+  - every record includes `ts`, `module`, `event`, `detail`, `client_ip`,
+    `method`, `path`.
+- **`backend.log`** — the intentionally vulnerable Python app's startup and
+  per-request access log (`127.0.0.1 - "GET /... HTTP/1.1" 200 -`).
+- **Third-party WAF engine logs** — there are no separate ModSecurity or
+  Coraza log files (the rendered rule configs set `SecAuditEngine Off`).
+  Both engines are loaded as Minnow modules and their matches/blocks are
+  surfaced through the module log lines in `*-access.jsonl`, the structured
+  events in `*-audit.jsonl`, and Prometheus metrics on `/__minnow_metrics`
+  (`minnow_module_modsecurity_*` / `minnow_module_coraza_*`).
+
+Useful commands:
+
+```sh
+cd examples/third-party-waf
+
+# Tail live requests through ModSecurity active and all SOC audit events
+tail -f runtime/logs/modsec-active-access.jsonl
+tail -f runtime/logs/*-audit.jsonl
+
+# Grep module-specific lines (engine name, rule match, block)
+grep '^module: modsecurity' runtime/logs/modsec-active-access.jsonl
+grep '^module: coraza' runtime/logs/coraza-active-access.jsonl
+
+# Aggregate SOC events by module/rule/action
+python3 scripts/soc-summary.py runtime/logs/*-audit.jsonl
+
+# Prometheus counters per active WAF listener
+curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
+  https://localhost:10444/__minnow_metrics | grep minnow_module_modsecurity
+curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
+  https://localhost:10445/__minnow_metrics | grep minnow_module_coraza
+```
+
 ## Automatic end-to-end probe
 
 `sh scripts/probe.sh` (156 checks; ~30–60 s with libs already built; longer on
