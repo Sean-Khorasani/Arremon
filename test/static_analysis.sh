@@ -27,17 +27,31 @@ fi
 FILES=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c \
             src/tls/quic_tls_openssl.c src/tls/tls_mbedtls.c \
             src/tls/quic_tls_mbedtls.c 2>/dev/null)
+MODFILES=$(ls modules/*/module.c modules/wasm/wasmtime_c.c 2>/dev/null)
+MODINC="-Iinclude -Imodules/common -Imodules/wasm"
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpcre2-8 2>/dev/null; then
+    MODINC="$MODINC $(pkg-config --cflags libpcre2-8)"
+fi
+if [ -d "${OPENSSL_PREFIX:-$HOME/.local/openssl-4.1.1}/include" ]; then
+    MODINC="$MODINC -I${OPENSSL_PREFIX:-$HOME/.local/openssl-4.1.1}/include"
+fi
 COUNT=0
 for f in $FILES; do
     # shellcheck disable=SC2086
     "$CLANG" --analyze -Xanalyzer -analyzer-output=text $INC \
         "$f" -o /dev/null >>"$LOG" 2>&1 || true
 done
+for f in $MODFILES; do
+    # shellcheck disable=SC2086
+    "$CLANG" --analyze -Xanalyzer -analyzer-output=text $MODINC \
+        -DMF_ACME_OPENSSL "$f" -o /dev/null >>"$LOG" 2>&1 || true
+done
+ALLCOUNT=$(( $(printf '%s\n' $FILES | wc -l) + $(printf '%s\n' $MODFILES | wc -l) ))
 if [ -f "$LOG" ]; then
     COUNT=$(grep -c "warning:" "$LOG" || true)
 fi
 if [ "$COUNT" -eq 0 ]; then
-    ok "clang-analyzer zero warnings ($(printf '%s\n' $FILES | wc -l | tr -d ' ') files)"
+    ok "clang-analyzer zero warnings ($ALLCOUNT files: core + modules)"
 else
     bad "clang-analyzer $COUNT warning(s)"
     grep "warning:" "$LOG" | head -20

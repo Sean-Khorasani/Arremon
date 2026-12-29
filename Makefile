@@ -73,6 +73,7 @@ CONF    := minnow.conf
 
 .PHONY: all clean test modules module-wasm module-wasmtime test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
         fuzz-afl analyze coverage test-qa bench perf stability bench-matrix compare \
+        test-hardening \
         examples release run install check FORCE
 
 all: $(TARGET)
@@ -118,7 +119,7 @@ test: $(TARGET) modules
 	@sh test/run_tests.sh ./$(TARGET) ./$(CONF)
 
 # Fuzz-lite harness (random + seed-mutated parser stress, ASan/UBSan if available).
-test/fuzz_lite: test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c $(ASMS) $(TLS_SRC) $(MBEDTLS_A)
+test/fuzz_lite: test/fuzz_lite.c modules/common/modcfg.h src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c $(ASMS) $(TLS_SRC) $(MBEDTLS_A)
 	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(TLS_CFLAGS) -Isrc -Isrc/tls -o $@ test/fuzz_lite.c src/http.c src/hpack.c src/http2.c src/qpack.c src/http3.c src/quic.c src/quic_recovery.c src/gateway.c src/sha256.c src/util.c src/simd.c $(ASMS) $(filter src/tls/quic_tls_%.c,$(TLS_SRC)) $(TLS_LIBS) -lpthread
 
 fuzz: test/fuzz_lite
@@ -131,7 +132,7 @@ FUZZ_SRCS := test/fuzz_target.c src/http.c src/hpack.c src/http2.c src/qpack.c \
              src/config.c src/logging.c src/resolver.c src/deflate.c src/ws.c \
              src/sha1.c src/sha256.c src/util.c src/simd.c $(ASMS)
 FUZZ_SECONDS ?= 10
-test/fuzz_target: $(FUZZ_SRCS) src/tls/quic_tls.h $(TLS_SRC) $(MBEDTLS_A)
+test/fuzz_target: $(FUZZ_SRCS) modules/common/modcfg.h src/tls/quic_tls.h $(TLS_SRC) $(MBEDTLS_A)
 	$(FUZZ_CLANG) -O1 -g -fsanitize=fuzzer,address,undefined \
 		-fno-omit-frame-pointer $(TLS_CFLAGS) -I$(MBEDTLS_DIR)/include -Isrc -Isrc/tls \
 		-o $@ $(FUZZ_SRCS) $(filter src/tls/quic_tls_%.c,$(TLS_SRC)) \
@@ -143,7 +144,7 @@ fuzz-libfuzzer: test/fuzz_target
 		-print_final_stats=1 -artifact_prefix=/tmp/minnow-libfuzzer-corpus/ \
 		/tmp/minnow-libfuzzer-corpus
 
-test/fuzz_target_afl: $(FUZZ_SRCS) src/tls/quic_tls.h
+test/fuzz_target_afl: $(FUZZ_SRCS) modules/common/modcfg.h src/tls/quic_tls.h
 	@if ! command -v afl-clang-fast >/dev/null 2>&1; then \
 		echo "AFL++ (afl-clang-fast) not installed; install AFL++ or use make fuzz-libfuzzer"; \
 		exit 1; \
@@ -157,6 +158,10 @@ fuzz-afl: test/fuzz_target_afl
 
 analyze:
 	@sh test/static_analysis.sh
+
+# P7 hardening smoke: fuzz-lite + static analysis + valgrind + TSan.
+test-hardening: $(TARGET) modules
+	@sh test/hardening_probe.sh ./$(TARGET)
 
 # Code coverage (gcov/lcov).
 coverage:

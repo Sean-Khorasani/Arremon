@@ -5,6 +5,7 @@
  * not installed). Each input byte selects one parser; remaining bytes are the
  * input. No leaks: every allocation is freed on all exits. */
 #include "gateway.h"
+#include "../modules/common/modcfg.h"
 #include "hpack.h"
 #include "http.h"
 #include "http2.h"
@@ -346,9 +347,23 @@ static void target_address(const uint8_t *d, size_t n) {
     (void)address_parse(buf, &a);
 }
 
+static volatile uint64_t mod_sink;
+
+static void target_modcfg(const uint8_t *d, size_t n) {
+    ModCfg c;
+    char line[256];
+    size_t len = n < 2048 ? n : 2048;
+    modcfg_init(&c, (const char *)d, len);
+    while (modcfg_line(&c, line, sizeof(line))) {
+        char *argv[16];
+        int na = modcfg_split(line, argv, 16);
+        for (int k = 0; k < na; k++) mod_sink += strlen(argv[k]);
+    }
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (!data || size == 0) return 0;
-    switch (data[0] % 12) {
+    switch (data[0] % 13) {
     case 0: target_http(data + 1, size - 1); break;
     case 1: target_hpack(data + 1, size - 1); break;
     case 2: target_http2(data + 1, size - 1); break;
@@ -360,7 +375,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     case 8: target_ws(data + 1, size - 1); break;
     case 9: target_deflate(data + 1, size - 1); break;
     case 10: target_address(data + 1, size - 1); break;
-    default: target_gateway(data + 1, size - 1); break;
+    case 11: target_gateway(data + 1, size - 1); break;
+    default: target_modcfg(data + 1, size - 1); break;
     }
     return 0;
 }

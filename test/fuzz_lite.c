@@ -14,6 +14,7 @@
 #include "quic.h"
 #include "quic_recovery.h"
 #include "util.h"
+#include "../modules/common/modcfg.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -305,6 +306,22 @@ static void fuzz_recovery(int iters) {
     printf("FUZZ-PASS quic-recovery (%d ops)\n", iters);
 }
 
+static void fuzz_modcfg(int iters) {
+    for (int i = 0; i < iters; i++) {
+        uint8_t buf[2048];
+        size_t len = gen_buf(buf, (const uint8_t *)"module x {\n  key \"value with spaces\" \\\"quoted\\\"\n}\n", 48);
+        ModCfg c;
+        char line[256];
+        modcfg_init(&c, (const char *)buf, len);
+        while (modcfg_line(&c, line, sizeof(line))) {
+            char *argv[16];
+            int n = modcfg_split(line, argv, 16);
+            for (int k = 0; k < n; k++) sink += strlen(argv[k]);
+        }
+    }
+    printf("FUZZ-PASS modcfg (%d inputs)\n", iters);
+}
+
 static void fuzz_gateway(int iters) {
     static const uint8_t seed[] =
         "POST /api/v1?x=1 HTTP/1.1\r\nHost: a\r\n"
@@ -407,6 +424,7 @@ int main(int argc, char **argv) {
     fuzz_quic(iters);
     fuzz_recovery(iters);
     fuzz_gateway(iters);
+    fuzz_modcfg(iters);
     printf("FUZZ-OK sink=%llu\n", (unsigned long long)sink);
     return 0;
 }
