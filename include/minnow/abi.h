@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 8u
+#define MF_ABI_MINOR 9u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -216,6 +216,43 @@ typedef struct mf_crypto_provider_ops {
                             size_t der_cap, mf_error *err);
 } mf_crypto_provider_ops;
 
+/* Load-balancer policy provider interface (v1.9 addition).
+ *
+ * The host calls select() for proxy routes that have more than one upstream
+ * and a global `lb_policy <name>` matching ops->name. candidates describes
+ * the route pool in config order; `active` is the current in-flight count of
+ * each upstream in this worker and `healthy` reflects core TCP health checks.
+ * select() must return 0 and set *selected_index to a healthy candidate index
+ * (0..count-1), or non-zero to fall back to the core round-robin selector. */
+typedef struct mf_lb_candidate {
+    uint32_t size;
+    uint32_t version;
+    uint32_t index;
+    const char *address;   /* printable upstream identity */
+    int healthy;           /* non-zero if not marked down by health checks */
+    uint32_t active;       /* in-flight proxy requests in this worker */
+    uint32_t weight;       /* reserved; currently 1 */
+} mf_lb_candidate;
+
+typedef struct mf_lb_request {
+    uint32_t size;
+    uint32_t version;
+    const char *method;
+    const char *target;
+    const char *path;
+    const char *host;
+    const char *client_ip;
+} mf_lb_request;
+
+typedef struct mf_lb_policy_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;      /* selected by `lb_policy <name>` */
+    int (*select)(mf_module *m, const mf_lb_request *req,
+                  const mf_lb_candidate *candidates, uint32_t count,
+                  uint32_t *selected_index);
+} mf_lb_policy_ops;
+
 /* Registration functions (host API). */
 typedef mf_status (*mf_register_filter_fn)(mf_module *m,
                                            const mf_filter_ops *ops,
@@ -226,6 +263,9 @@ typedef mf_status (*mf_register_codec_fn)(mf_module *m,
 typedef mf_status (*mf_register_crypto_fn)(mf_module *m,
                                            const mf_crypto_provider_ops *ops,
                                            mf_error *err);
+typedef mf_status (*mf_register_lb_policy_fn)(mf_module *m,
+                                              const mf_lb_policy_ops *ops,
+                                              mf_error *err);
 
 
 /* WebTransport handler interface (draft-17 HTTP/3). */
@@ -532,6 +572,11 @@ struct mf_host_api {
     int (*req_header_at)(mf_request *req, unsigned idx,
                          const char **name, size_t *name_len,
                          const char **value, size_t *value_len);
+
+    /* ---- load-balancer policy registration (v1.9 addition) ----
+     * Modules call register_lb_policy() during init() to register one or more
+     * named selection policies for the global `lb_policy <name>` directive. */
+    mf_register_lb_policy_fn register_lb_policy;
 };
 
 #ifdef __cplusplus

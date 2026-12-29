@@ -41,6 +41,7 @@
 #define MF_MOD_MAX_FILTERS 16
 #define MF_MOD_MAX_CODECS 8
 #define MF_MOD_MAX_CRYPTO 8
+#define MF_MOD_MAX_LB 8
 
 typedef struct { char *name; char *value; } ModHeader;
 typedef struct {
@@ -84,6 +85,8 @@ struct Module {
     unsigned ncodecs;
     mf_crypto_provider_ops cryptos[MF_MOD_MAX_CRYPTO];
     unsigned ncryptos;
+    mf_lb_policy_ops lb_policies[MF_MOD_MAX_LB];
+    unsigned nlb_policies;
     mf_wt_ops wt;
     int has_wt;
     int has_block;
@@ -686,6 +689,41 @@ static mf_status host_register_crypto(mf_module *m,
     memcpy(&mod->cryptos[mod->ncryptos], ops,
            ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
     mod->ncryptos++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_lb_policy(mf_module *m,
+                                         const mf_lb_policy_ops *ops,
+                                         mf_error *err) {
+    Module *mod = g_loading_mod;
+    (void)m;
+    if (!mod || !ops || !ops->name || !ops->name[0] || !ops->select ||
+        ops->size < offsetof(mf_lb_policy_ops, select) +
+                        sizeof(ops->select) ||
+        mod->nlb_policies >= MF_MOD_MAX_LB) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid load-balancer policy registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    if (mod->nlb_policies) {
+        unsigned i;
+        for (i = 0; i < mod->nlb_policies; i++) {
+            if (!strcmp(mod->lb_policies[i].name, ops->name)) {
+                if (err) {
+                    err->code = -1;
+                    snprintf(err->message, sizeof(err->message),
+                             "duplicate load-balancer policy '%s'", ops->name);
+                }
+                return MF_STATUS_ERR;
+            }
+        }
+    }
+    memcpy(&mod->lb_policies[mod->nlb_policies], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->nlb_policies++;
     return MF_STATUS_OK;
 }
 
@@ -1962,7 +2000,8 @@ static const mf_host_api g_host_api = {
     .trace_span_end = host_trace_span_end,
     .trace_span_count = host_trace_span_count,
     .trace_span_get = host_trace_span_get,
-    .audit_event = host_audit_event
+    .audit_event = host_audit_event,
+    .register_lb_policy = host_register_lb_policy
 };
 
 /* ---------------- module loading ---------------- */
@@ -2527,6 +2566,53 @@ static int site_cfg_flags(const MfModSet *set, unsigned site) {
     return (int)caps;
 }
 
+static int lb_policy_is_builtin(const char *name) {
+    return !name || !name[0] || !strcmp(name, "round_robin") ||
+           !strcmp(name, "rr") || !strcmp(name, "builtin");
+}
+
+static const Module *lb_policy_find_in_set(const MfModSet *set,
+                                           const char *name,
+                                           const mf_lb_policy_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->nlb_policies; j++) {
+            if (!strcmp(m->lb_policies[j].name, name)) {
+                if (ops_out) *ops_out = &m->lb_policies[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+int mf_modules_lb_policy_available(const char *name) {
+    if (lb_policy_is_builtin(name)) return 1;
+    return lb_policy_find_in_set(g_active, name, NULL) != NULL;
+}
+
+int mf_modules_lb_select(const char *name, const mf_lb_request *req,
+                         const mf_lb_candidate *cands, uint32_t count,
+                         uint32_t *selected_index) {
+    const mf_lb_policy_ops *ops = NULL;
+    Module *m;
+    uint32_t sel = 0;
+    int rc;
+    if (lb_policy_is_builtin(name)) return 0;
+    if (!req || !cands || !count || !selected_index) return 0;
+    m = (Module *)lb_policy_find_in_set(g_active, name, &ops);
+    if (!m || !ops || !ops->select) return 0;
+    g_current_mod = m;
+    rc = ops->select(m->ctx, req, cands, count, &sel);
+    g_current_mod = NULL;
+    if (rc != 0 || sel >= count) return -1;
+    *selected_index = sel;
+    return 1;
+}
+
 static int build_modset(const Config *cfg, MfModSet **out, char *err,
                         size_t errlen) {
     MfModSet *set;
@@ -2661,6 +2747,13 @@ static int build_modset(const Config *cfg, MfModSet **out, char *err,
                 }
             }
         }
+    }
+    if (!lb_policy_is_builtin(cfg->lb_policy) &&
+        !lb_policy_find_in_set(set, cfg->lb_policy, NULL)) {
+        snprintf(err, errlen,
+                 "unknown load-balancing policy '%s' (configure a module providing it)",
+                 cfg->lb_policy);
+        goto fail;
     }
     for (i = 0; i < cfg->site_count && i < MF_MAX_SITES; i++)
         set->site_caps[i] = (unsigned char)site_cfg_flags(set, i);
@@ -3520,6 +3613,9 @@ int mf_modules_admin_list(Buffer *out) {
             buffer_printf(out, "  codec %s\n", m->codecs[j].name);
         for (j = 0; j < m->ncryptos; j++)
             buffer_printf(out, "  crypto %s\n", m->cryptos[j].name);
+        for (j = 0; j < m->nlb_policies; j++)
+            buffer_printf(out, "  lb_policy %s\n",
+                          m->lb_policies[j].name ? m->lb_policies[j].name : "?");
     }
     return 0;
 }
@@ -3598,6 +3694,9 @@ static void admin_format_module_info(Buffer *out, const Module *m) {
         buffer_printf(out, "  codec %s\n", m->codecs[j].name);
     for (j = 0; j < m->ncryptos; j++)
         buffer_printf(out, "  crypto %s\n", m->cryptos[j].name);
+    for (j = 0; j < m->nlb_policies; j++)
+        buffer_printf(out, "  lb_policy %s\n",
+                      m->lb_policies[j].name ? m->lb_policies[j].name : "?");
     if (m->has_wt)
         buffer_printf(out, "  wt %s\n", m->wt.name ? m->wt.name : "handler");
 }
@@ -3664,6 +3763,11 @@ int mf_modules_admin_list_json(Buffer *out) {
             for (j = 0; j < m->ncryptos; j++) {
                 if (j) buffer_puts(out, ",");
                 json_escape_buf(out, m->cryptos[j].name);
+            }
+            buffer_puts(out, "],\"lb_policies\":[");
+            for (j = 0; j < m->nlb_policies; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->lb_policies[j].name);
             }
             buffer_puts(out, "]}");
         }

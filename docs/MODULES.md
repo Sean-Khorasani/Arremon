@@ -47,6 +47,7 @@ libraries are dependencies of individual modules, never core:
 | `regex` | `modules/regex` | `libpcre2-8` |
 | `geoip` | `modules/geoip` | none (static CIDR/geo policy file) |
 | `log_http` | `modules/log_http` | `-lpthread` (host blocking HTTP client in background thread) |
+| `lb_policy` | `modules/lb_policy` | none (least_conn and hash proxy-pool policies) |
 | `wt_echo` | `modules/wt_echo` | none |
 | `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
@@ -510,6 +511,32 @@ queue (drops under overload) and flushed asynchronously. `shutdown` stops and
 joins the worker after draining queued events. `endpoint` is required and must
 be `http://` or `https://`; custom headers are limited to 4. Combine with
 `audit_log` for local JSONL or `otel` for OTLP metrics.
+
+### `lb_policy` — proxy load-balancer policies
+
+```nginx
+module lb_policy {
+}
+lb_policy least_conn        # round_robin (default) | least_conn | hash
+server {
+    proxy /api 127.0.0.1:9001
+    proxy /api 127.0.0.1:9002
+    proxy /api 127.0.0.1:9003
+}
+```
+
+`lb_policy` registers named upstream-selection policies through the public
+ABI v1.9 `register_lb_policy` interface. The global `lb_policy` directive
+selects the policy for proxy routes that have multiple upstreams (repeated
+`proxy <prefix> <addr>` lines, max 5 candidates). Built-in `round_robin` (and
+`rr`/empty) remains the default and is unchanged; `least_conn` chooses the
+healthy candidate with the fewest in-flight proxy requests in the worker
+(deterministic earliest tie-break); `hash` consistently maps client IP + host
++ path + target to a healthy candidate. Candidates expose address, health,
+active count and reserved weight; if a module policy errors or returns an
+invalid/down candidate the core logs a warning and falls back to healthy
+round-robin. Unknown policy names fail config compile. The policy callback is
+synchronous on the event loop and must not block.
 
 ### `wt_echo` — WebTransport handler
 

@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 8` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 9` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work; v1.9 adds the load-balancer policy provider interface (`register_lb_policy`, `mf_lb_policy_ops`, `mf_lb_request`, `mf_lb_candidate`).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -138,6 +138,7 @@ handshake so hot reload cannot unload a provider mid-call.
   `MF_FLOW_DENY` to reject with 403, or `MF_FLOW_ERROR` to fail the stream.
   Response phase runs on buffered proxy/FastCGI responses (HTTP/1 and HTTP/2;
   HTTP/3 path wired in `server.c`). `on_log` runs at request completion.
+* **Load-balancer policy** (`mf_lb_policy_ops`): `name`, `select(m, req, candidates, count, &selected_index)`; registered during `init()` via `host->register_lb_policy`. Selected by global `lb_policy <name>` on proxy route pools; candidates carry healthy/active/weight metadata and policy errors fall back to built-in round-robin.
 * **Codec** (`mf_codec_ops`): `name` (`br`, `zstd`) + `encode(in, len, level,
   &out, &out_len)`; registered codecs are used by the static cache dynamic
   compression path.

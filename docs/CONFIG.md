@@ -43,6 +43,7 @@ directory.
 | `health_check_interval S` | `5` | Seconds between TCP health probes for proxy upstreams (`0` disables active probing) |
 | `health_check_failures N` | `8` | Consecutive connect failures before an upstream is marked down (`1..100`) |
 | `health_check_cooldown S` | `10` | Seconds a failed upstream stays marked down (`1..3600`) |
+| `lb_policy <name>` | `round_robin` | Load-balancer policy for multi-upstream proxy route pools (built-in `round_robin`/`rr`, or a module policy registered via ABI v1.9 such as `least_conn`/`hash`) |
 | `proxy_tls_verify 0|1` | `1` | Verify peer certificates and hostnames for `https://` proxy upstreams |
 | `proxy_tls_ca path` | system store | PEM CA bundle used for upstream TLS verification |
 | `module_dir path` | search defaults | Directory searched for module libraries (repeatable, up to 8). Default search also includes `$MF_MODULE_DIR`, `build/modules`, `modules` and `/usr/lib/minnow/modules` |

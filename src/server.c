@@ -14673,6 +14673,7 @@ static void cfg_commit_pending(PendingReload *p) {
     cfg.tls_ktls = nc->tls_ktls;
     cfg.offload_threads = nc->offload_threads;
     cfg.module_shm_size = nc->module_shm_size;
+    memcpy(cfg.lb_policy, nc->lb_policy, sizeof(cfg.lb_policy));
     memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
@@ -15251,6 +15252,7 @@ static void dump_config(FILE *out, const Config *c) {
         dump_quoted(out, c->audit_log);
         fputc('\n', out);
     }
+    if (c->lb_policy[0]) fprintf(out, "lb_policy %s\n", c->lb_policy);
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);

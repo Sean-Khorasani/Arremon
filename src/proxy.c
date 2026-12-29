@@ -6,6 +6,8 @@
  * an accurate Content-Length; large/SSE responses stream straight through.
  */
 #include "backend.h"
+#include "logging.h"
+#include "module_sys.h"
 #include "tls_api.h"
 #include <pthread.h>
 
@@ -325,6 +327,57 @@ static int proxy_header_has_token(Slice value, const char *token) {
     return 0;
 }
 
+#define PROXY_LB_LOAD_MAX 64
+typedef struct {
+    int used;
+    Address addr;
+    uint32_t active;
+} ProxyLbLoad;
+
+static ProxyLbLoad proxy_lb_load[PROXY_LB_LOAD_MAX];
+static pthread_mutex_t proxy_lb_load_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t proxy_lb_active(const Address *a) {
+    uint32_t active = 0;
+    int i;
+    if (!a) return 0;
+    pthread_mutex_lock(&proxy_lb_load_mu);
+    for (i = 0; i < PROXY_LB_LOAD_MAX; i++) {
+        if (proxy_lb_load[i].used && address_equal(&proxy_lb_load[i].addr, a)) {
+            active = proxy_lb_load[i].active;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&proxy_lb_load_mu);
+    return active;
+}
+
+static void proxy_lb_delta(const Address *a, int delta) {
+    int i, free_slot = -1;
+    if (!a || !delta) return;
+    pthread_mutex_lock(&proxy_lb_load_mu);
+    for (i = 0; i < PROXY_LB_LOAD_MAX; i++) {
+        if (proxy_lb_load[i].used &&
+            address_equal(&proxy_lb_load[i].addr, a)) {
+            if (delta > 0)
+                proxy_lb_load[i].active += (uint32_t)delta;
+            else if (proxy_lb_load[i].active >= (uint32_t)(-delta))
+                proxy_lb_load[i].active -= (uint32_t)(-delta);
+            else
+                proxy_lb_load[i].active = 0;
+            pthread_mutex_unlock(&proxy_lb_load_mu);
+            return;
+        }
+        if (!proxy_lb_load[i].used && free_slot < 0) free_slot = i;
+    }
+    if (delta > 0 && free_slot >= 0) {
+        proxy_lb_load[free_slot].used = 1;
+        proxy_lb_load[free_slot].addr = *a;
+        proxy_lb_load[free_slot].active = (uint32_t)delta;
+    }
+    pthread_mutex_unlock(&proxy_lb_load_mu);
+}
+
 typedef struct Proxy {
     const BackendOps *ops;
     int fd;
@@ -355,6 +408,7 @@ typedef struct Proxy {
     int pool_ok;       /* response ended cleanly; fd may be returned to pool */
     Buffer trailers;   /* HTTP/1-style upstream response trailers */
     int upload_chunked;/* decoded H2/H3 upload needs chunked framing upstream */
+    int lb_tracked;    /* counted in proxy_lb_load for LB policy active stats */
     /* Upstream TLS (https:// proxy routes). */
     int tls;
     int tls_ready;
@@ -365,6 +419,10 @@ typedef struct Proxy {
 } Proxy;
 
 static void proxy_destroy(Proxy *p) {
+    if (p->lb_tracked) {
+        proxy_lb_delta(&p->address, -1);
+        p->lb_tracked = 0;
+    }
     if (p->tc) { mf_tls_client_free(p->tc); p->tc = NULL; }
     if (p->fd >= 0) {
         if (p->pool_ok && !p->upstream_close && !p->tls)
@@ -925,6 +983,15 @@ static void proxy_upstream_host(const Address *a, char *out, size_t cap) {
     }
 }
 
+static void proxy_slice_nul(Slice s, char *out, size_t cap) {
+    size_t n;
+    if (!out || !cap) return;
+    n = s.p ? s.n : 0;
+    if (n >= cap) n = cap - 1;
+    if (n && s.p) memcpy(out, s.p, n);
+    out[n] = 0;
+}
+
 Backend *backend_create_proxy(const Route *route,
                               const HttpRequest *request,
                               const char *raw_headers,
@@ -945,24 +1012,93 @@ Backend *backend_create_proxy(const Route *route,
     p->status = 502;
     p->client_keep_alive = request->keep_alive;
     p->address = route->address;
-    if (route->pool_count) {
-        static unsigned g_proxy_rr;
-        unsigned total = 1 + route->pool_count;
-        unsigned start = __atomic_fetch_add(&g_proxy_rr, 1, __ATOMIC_RELAXED);
-        unsigned i;
-        int found = 0;
-        for (i = 0; i < total; i++) {
-            unsigned idx = (start + i) % total;
-            Address cand;
-            if (idx == 0) cand = route->address;
-            else pool_address_to(&route->pool[idx - 1], &cand);
-            if (!proxy_health_is_down(&cand)) {
-                p->address = cand;
-                found = 1;
-                break;
+    {
+        int custom_lb = route->pool_count && cfg.lb_policy[0] &&
+                        strcmp(cfg.lb_policy, "round_robin") &&
+                        strcmp(cfg.lb_policy, "rr") &&
+                        strcmp(cfg.lb_policy, "builtin");
+        if (route->pool_count) {
+            unsigned total = 1 + route->pool_count;
+            unsigned i;
+            int found = 0;
+            Address addrs[5];
+            for (i = 0; i < total; i++) {
+                if (i == 0) addrs[i] = route->address;
+                else pool_address_to(&route->pool[i - 1], &addrs[i]);
             }
+            if (custom_lb) {
+                mf_lb_candidate mcs[5];
+                char addrbuf[5][160];
+                char method[32], target[2048], path[MF_PATH_LEN], host[512];
+                mf_lb_request lreq;
+                uint32_t sel = 0;
+                int lrc;
+                memset(mcs, 0, sizeof(mcs));
+                for (i = 0; i < total; i++) {
+                    if (addrs[i].is_unix)
+                        snprintf(addrbuf[i], sizeof(addrbuf[i]), "%s",
+                                 addrs[i].path);
+                    else
+                        proxy_upstream_host(&addrs[i], addrbuf[i],
+                                            sizeof(addrbuf[i]));
+                    mcs[i].size = sizeof(mcs[i]);
+                    mcs[i].version = 1;
+                    mcs[i].index = i;
+                    mcs[i].address = addrbuf[i];
+                    mcs[i].healthy = !proxy_health_is_down(&addrs[i]);
+                    mcs[i].active = proxy_lb_active(&addrs[i]);
+                    mcs[i].weight = 1;
+                }
+                memset(&lreq, 0, sizeof(lreq));
+                lreq.size = sizeof(lreq);
+                lreq.version = 1;
+                proxy_slice_nul(request ? request->method : (Slice){0},
+                                method, sizeof(method));
+                proxy_slice_nul(request ? request->target : (Slice){0},
+                                target, sizeof(target));
+                snprintf(path, sizeof(path), "%s",
+                         decoded_path ? decoded_path : "");
+                proxy_slice_nul(request ? request->host : (Slice){0},
+                                host, sizeof(host));
+                lreq.method = method;
+                lreq.target = target;
+                lreq.path = path;
+                lreq.host = host;
+                lreq.client_ip = client_addr ? client_addr : "";
+                lrc = mf_modules_lb_select(cfg.lb_policy, &lreq, mcs, total,
+                                           &sel);
+                if (lrc == 1 && sel < total &&
+                    !proxy_health_is_down(&addrs[sel])) {
+                    p->address = addrs[sel];
+                    found = 1;
+                } else {
+                    if (lrc < 0)
+                        mf_log(MF_LOG_WARN,
+                               "lb_policy %s failed; falling back to round-robin",
+                               cfg.lb_policy);
+                    for (i = 0; i < total; i++) {
+                        if (!proxy_health_is_down(&addrs[i])) {
+                            p->address = addrs[i];
+                            found = 1;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                static unsigned g_proxy_rr;
+                unsigned start = __atomic_fetch_add(&g_proxy_rr, 1,
+                                                    __ATOMIC_RELAXED);
+                for (i = 0; i < total; i++) {
+                    unsigned idx = (start + i) % total;
+                    if (!proxy_health_is_down(&addrs[idx])) {
+                        p->address = addrs[idx];
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            if (!found) { free(p); return NULL; }
         }
-        if (!found) { free(p); return NULL; }
     }
     p->tls = route->upstream_tls;
     p->tls_ready = 0;
@@ -974,6 +1110,12 @@ Backend *backend_create_proxy(const Route *route,
     if (proxy_health_is_down(&p->address)) {
         free(p);
         return NULL;
+    }
+    if (route->pool_count && cfg.lb_policy[0] &&
+        strcmp(cfg.lb_policy, "round_robin") && strcmp(cfg.lb_policy, "rr") &&
+        strcmp(cfg.lb_policy, "builtin")) {
+        p->lb_tracked = 1;
+        proxy_lb_delta(&p->address, 1);
     }
 
     /* Request line + filtered headers + body (with chunked framing when

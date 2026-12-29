@@ -6,6 +6,7 @@
 #include "common.h"
 #include "http.h"
 #include "util.h"
+#include <minnow/abi.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -121,6 +122,14 @@ int mf_modules_response_hook(MfModRequest *req, Buffer *raw);
 void mf_modules_log_hook(MfModRequest *req, int status, size_t bytes,
                          uint64_t latency_us);
 void mf_modules_request_end(MfModRequest *req);
+
+/* Load-balancer policy selection: returns 1 with *selected_index set when a
+ * module policy chose a candidate, 0 for builtin round-robin/missing policy
+ * (or no selection), -1 when the policy failed/invalid index. */
+int mf_modules_lb_policy_available(const char *name);
+int mf_modules_lb_select(const char *name, const mf_lb_request *req,
+                         const mf_lb_candidate *cands, uint32_t count,
+                         uint32_t *selected_index);
 
 /* Codecs. */
 int mf_modules_codec_available(const char *name);

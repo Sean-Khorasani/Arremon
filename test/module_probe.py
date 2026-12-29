@@ -398,6 +398,79 @@ def test_geoip_module():
           (srvb.p.returncode, out[-250:]))
 
 
+def test_lb_policy_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_lb_policy.so')):
+        skip('lb_policy module', 'libminnow_mod_lb_policy.so not built')
+        return
+    bp0, bp1 = free_port(), free_port()
+
+    def backend(name):
+        def handler(method, path, headers, body):
+            if 'slow' in path:
+                time.sleep(0.25)
+            return 200, {'Content-Type': 'text/plain'}, name
+        return handler
+
+    start_http_backend(bp0, backend(b'b0'))
+    start_http_backend(bp1, backend(b'b1'))
+    proxy_lines = ('    proxy /api 127.0.0.1:%d\n'
+                   '    proxy /api 127.0.0.1:%d\n' % (bp0, bp1))
+    mod = 'module lb_policy {\n}\n'
+    p, conf = base_conf(extra_global=mod + 'lb_policy least_conn\n',
+                        server_extra=proxy_lines)
+    srv = Server(conf, name='lbleast')
+    if not wait_port(p):
+        check('lb_policy: least_conn server started', False, srv.output()[-300:])
+        return
+    seq = [request(p, '/api/x')[2] for _ in range(3)]
+    check('lb_policy: least_conn selects the idle candidate deterministically',
+          seq == [b'b0', b'b0', b'b0'], seq)
+    conc = []
+    ths = [threading.Thread(target=lambda: conc.append(
+        request(p, '/api/slow')[2])) for _ in range(2)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    check('lb_policy: least_conn distributes concurrent requests by active count',
+          sorted(conc) == [b'b0', b'b1'], conc)
+    lj = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm = {m.get('name'): m for m in json.loads(lj)}
+    except Exception:
+        lm = {}
+    check('lb_policy: module list exposes registered policies',
+          'least_conn' in lm.get('lb_policy', {}).get('lb_policies', []) and
+          'hash' in lm.get('lb_policy', {}).get('lb_policies', []),
+          lj[:400])
+    srv.stop()
+    p2, conf2 = base_conf(extra_global=mod + 'lb_policy hash\n',
+                          server_extra=proxy_lines)
+    srv2 = Server(conf2, name='lbhash')
+    if wait_port(p2):
+        vals = [request(p2, '/api/same')[2] for _ in range(5)]
+        check('lb_policy: hash policy keeps a client/path sticky',
+              len(vals) == 5 and len(set(vals)) == 1 and vals[0] in (b'b0', b'b1'),
+              vals)
+    else:
+        check('lb_policy: hash server started', False, srv2.output()[-300:])
+    srv2.stop()
+    p3, conf3 = base_conf(extra_global=mod + 'lb_policy no_such_policy\n',
+                          server_extra=proxy_lines)
+    srv3 = Server(conf3, name='lbbad', wait=True, expect_fail=True)
+    for _ in range(100):
+        if srv3.p.poll() is not None:
+            break
+        time.sleep(0.03)
+    if srv3.p.poll() is None:
+        srv3.stop()
+    out = srv3.output()
+    check('lb_policy: unknown policy rejected at config compile',
+          srv3.p.returncode not in (None, 0) and
+          'unknown load-balancing policy' in out,
+          (srv3.p.returncode, out[-250:]))
+
+
 def test_log_http_module():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_log_http.so')):
         skip('log_http module', 'libminnow_mod_log_http.so not built')
@@ -3694,7 +3767,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_waf_and_mitm, test_auth_basic, test_oidc,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
