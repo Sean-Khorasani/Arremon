@@ -3530,6 +3530,7 @@ struct MfTlsClient {
     int want_read;
     int want_write;
     int handshake_done;
+    char alpn[256];
 };
 
 void mf_tls_client_free(MfTlsClient *c) {
@@ -3572,12 +3573,58 @@ fail:
     return NULL;
 }
 
+int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols) {
+    const char *p, *end;
+    size_t len, w = 0;
+    unsigned char *wire;
+    if (!c || !c->ssl || !protocols || !protocols[0]) return -1;
+    len = strlen(protocols);
+    wire = malloc(len + 1);
+    if (!wire) return -1;
+    p = protocols;
+    end = protocols + len;
+    while (p < end) {
+        const char *comma = memchr(p, ',', (size_t)(end - p));
+        size_t tl = comma ? (size_t)(comma - p) : (size_t)(end - p);
+        if (tl == 0 || tl > 255) {
+            free(wire);
+            return -1;
+        }
+        wire[w++] = (unsigned char)tl;
+        memcpy(wire + w, p, tl);
+        w += tl;
+        p = comma ? comma + 1 : end;
+    }
+    {
+        int rc = SSL_set_alpn_protos(c->ssl, wire, (unsigned int)w);
+        free(wire);
+        return rc == 0 ? 0 : -1;
+    }
+}
+
+const char *mf_tls_client_alpn(const MfTlsClient *c) {
+    if (!c || !c->handshake_done) return NULL;
+    return c->alpn[0] ? c->alpn : NULL;
+}
+
 int mf_tls_client_handshake(MfTlsClient *c) {
     int r, e;
     if (!c) return -1;
     c->want_read = c->want_write = 0;
     r = SSL_connect(c->ssl);
-    if (r == 1) { c->handshake_done = 1; return 0; }
+    if (r == 1) {
+        const unsigned char *alpn = NULL;
+        unsigned alen = 0;
+        c->handshake_done = 1;
+        SSL_get0_alpn_selected(c->ssl, &alpn, &alen);
+        if (alpn && alen > 0 && alen < sizeof(c->alpn)) {
+            memcpy(c->alpn, alpn, alen);
+            c->alpn[alen] = 0;
+        } else {
+            c->alpn[0] = 0;
+        }
+        return 0;
+    }
     e = SSL_get_error(c->ssl, r);
     if (e == SSL_ERROR_WANT_READ) { c->want_read = 1; return 1; }
     if (e == SSL_ERROR_WANT_WRITE) { c->want_write = 1; return 1; }
