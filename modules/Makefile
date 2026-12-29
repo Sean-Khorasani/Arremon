@@ -27,7 +27,9 @@ MODULES := \
   auth_ldap:auth_ldap \
   regex:regex \
   wasm:wasm \
-  test_crypto:test_crypto
+  test_crypto:test_crypto \
+  test_http_client:test_http_client \
+  test_obs:test_obs
 
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
@@ -50,6 +52,8 @@ LIBS_auth_ldap := -ldl -lpthread
 LIBS_regex := -lpcre2-8
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
+LIBS_test_http_client := -lpthread
+LIBS_test_obs :=
 
 MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
 all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))
