@@ -95,8 +95,9 @@ Set `require_signed_modules 1` to require signatures; sign manifests with
 transaction across all workers as a unit; failed module compiles keep the
 previous config active everywhere. `minnow module list [--json]`, `module
 info <name>`, `module validate <path>` and `module reload [config]` expose
-module metadata/validation and atomic module/config reload; activation and
-unplugging use config reload. Module host APIs include async request hooks, a
+module metadata/validation, admin `module load`/`unload` (unreferenced module
+overlay committed across workers) and atomic `module reload`/config reload;
+configured modules are activated/unplugged via their config block and reload. Module host APIs include async request hooks, a
 cross-worker shared KV store, shared SHM arena, Prometheus module metrics,
 W3C trace context/span and audit-log APIs, an HTTP/1.1+HTTP/2 module client
 (h2c and TLS ALPN h2 with pooling/streaming/cancellation), external crypto

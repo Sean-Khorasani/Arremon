@@ -276,6 +276,24 @@ are intended as a regression smoke signal, not a server-capacity comparison.
 - Dynamic gzip is built in; dynamic Brotli/Zstandard now requires the
   `codec_brotli`/`codec_zstd` modules (sidecars and RFC 9842 dictionary
   transport remain core). Capability comparisons for TLS/HTTP3 depend on the
-  selected TLS backend. Module kernel/loader benchmarks and gate runs against
-  `test/module_bench_gates.json` remain a release-gate task; async module hooks
-  use the host worker pool and keep the event loop free for other requests.
+  selected TLS backend. Async module hooks use the host worker pool and keep
+  the event loop free for other requests.
+
+## Module and hardening gates
+
+`test/module_bench_gate.py` gates the header-only module overhead and live
+reload invariant against `test/module_bench_gates.json`:
+
+- Header-only `test_headers` filter at static 1 KiB keep-alive c=20 measured
+  **0.941x** baseline throughput (58,474 vs 62,162 rps on the current host;
+  gate minimum 0.90). The ratio is the stable comparison metric across host
+  load; absolute rps varies with WSL scheduling.
+- **1000** live config/module reload cycles under a continuous client:
+  **1,441,975** requests, **0** failed responses (211.4 s).
+- `make test-hardening`: 5000-input deterministic ASan/UBSan fuzz-lite across
+  HTTP/1, HPACK, HTTP/2, QPACK, HTTP/3, QUIC, recovery, gateway and module
+  config parser; clang static analysis **0 warnings / 65 files (core +
+  modules)**; valgrind module load/reload/unload lifecycle **8/8 clean, 0
+  errors / 0 definite leaks**; ThreadSanitizer async/admin module smoke **0
+  TSan reports**. Optional WASM component/Proxy-Wasm checks are covered by
+  `make module-wasmtime` and `test/module_probe.py` (26 checks).

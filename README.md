@@ -721,7 +721,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (901 checks with the optional wasmtime/Proxy-Wasm helper built; 875 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (912 checks with the optional wasmtime/Proxy-Wasm helper built; 886 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including WASM components/Proxy-Wasm |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -951,8 +951,9 @@ pool by default (memory-BIO handshake, bounded by `header_timeout`) and kTLS
 can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
-`docs/MODULARITY_PLAN.md` for the architecture and remaining roadmap items
-(additional ecosystem modules and further admin hot-plug verbs are scoped in ADR 0007).
+`docs/MODULARITY_PLAN.md` for the architecture and explicit scope/deferrals
+(ADR 0007 for remaining P6 provider hooks and ADR 0008 for accepted
+WAF/OIDC boundary scope and hardening evidence).
 
 ## Limitations and Scope
 

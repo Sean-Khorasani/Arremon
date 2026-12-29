@@ -129,17 +129,25 @@ server {
   finish. Modules may spawn threads; `shutdown` must stop/join them.
 * Add/remove/change a `module` block and run `reload` to hot-plug or unplug a
   module.
-* Admin module verbs: `module list [--json]` (loaded modules/versions/hashes,
-  filters, codecs/crypto and active sites), `module info <name|id>` (ABI,
-  path, flags, per-filter phases/priority/sites/codecs/crypto/WT),
-  `module validate <path>` (manifest hash/Ed25519 signature, ABI/descriptor
-  checks and metadata/filter registration; does not activate the module), and
-  `module reload [config-path]` (alias for the atomic two-phase config/module
-  reload, picking up rebuilt module binaries/manifests). The CLI `minnow
-  module ...` routes to the running admin socket. `module load` without a
-  config block and `module unload` of a configured module are not enabled;
-  add/remove the `module <name> { ... }` block and run `reload` (or `module
-  reload`) to activate/unplug atomically.
+* Admin module verbs: `module list [--json]` (loaded modules/versions/hashes/
+  configured flag, filters, codecs/crypto and active sites), `module info
+  <name|id>` (ABI, path, flags, per-filter phases/priority/sites/codecs/
+  crypto/WT), `module validate <path>` (manifest hash/Ed25519 signature,
+  ABI/descriptor checks and metadata/filter registration; does not activate
+  the module), `module reload [config-path]` (alias for the atomic two-phase
+  config/module reload, picking up rebuilt module binaries/manifests),
+  `module reload <name> <path>` (atomically replaces a module binary and
+  recompiles the current config in every worker, rolling back on failure),
+  `module load <path>` (validates/loads an unreferenced module into every
+  worker registry without activating its hooks) and `module unload <name>`
+  (unloads an unreferenced admin-loaded module across all workers). Loading
+  is staged in a SHM overlay committed with the same all-worker STAGE/COMMIT/
+  ABORT transaction: admin-loaded modules appear as `configured=false`, stay
+  available across config reloads and worker restarts, and are resolved by
+  name if a later `module <name> { ... }` block references them. `unload`
+  refuses modules referenced by configuration; relative paths are resolved to
+  absolute paths and manifest/hash/signature verification is repeated in each
+  worker. The CLI `minnow module ...` routes to the running admin socket.
 * Verification: libraries are copied to content-addressed paths so overwriting
   the original file cannot change a mapped module. Unsigned modules without a
   manifest are rejected unless `allow_unsigned_modules 1`.

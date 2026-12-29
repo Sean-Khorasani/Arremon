@@ -49,6 +49,7 @@ and added append-only to ABI v1:
   `test/module_probe.py`.
 * Future provider APIs must be append-only ABI minor additions with size/version
   tagged tables; no core changes are made now for speculative modules.
-* Admin hot-plug verbs (`module list --json`, `info`, `validate`, `reload`
-  alias) are documented in `docs/MODULES.md`; config reload remains the atomic
-  activation/unplug path.
+* Admin hot-plug verbs (`module list --json`, `info`, `validate`, `load`,
+  `unload`, `reload`) are documented in `docs/MODULES.md`; unreferenced
+  modules use the SHM overlay transaction and configured modules remain on the
+  atomic config-reload path.
