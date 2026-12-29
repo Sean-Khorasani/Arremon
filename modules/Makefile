@@ -26,6 +26,8 @@ MODULES := \
   wt_echo:wt_echo \
   auth_ldap:auth_ldap \
   regex:regex \
+  geoip:geoip \
+  log_http:log_http \
   wasm:wasm \
   test_crypto:test_crypto \
   test_http_client:test_http_client \
@@ -50,6 +52,8 @@ LIBS_codec_zstd := -ldl
 LIBS_wt_echo :=
 LIBS_auth_ldap := -ldl -lpthread
 LIBS_regex := -lpcre2-8
+LIBS_geoip :=
+LIBS_log_http := -lpthread
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
 LIBS_test_http_client := -lpthread
