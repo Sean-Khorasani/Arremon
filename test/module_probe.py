@@ -974,6 +974,475 @@ server {
           (dump.returncode, dump.stdout[:200], dump.stderr[:120]))
 
 
+def test_http2_module_client():
+    try:
+        import h2  # noqa: F401
+        import h2_module_server
+    except ImportError:
+        skip('http2 module client', 'python h2 package not installed')
+        return
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_http_client.so')):
+        check('http2 client: fixture module built', False)
+        return
+    import re
+    BIG = bytes(((i * 31 + 7) & 0xff) for i in range(524288 + 123))
+    big_sha = hashlib.sha256(BIG).hexdigest()
+    h2srv = h2_module_server.Server(port=0)
+    started = []
+
+    def jd(port, path, method='GET', body=None, headers=None, timeout=8):
+        st, h, b = request(port, path, method=method, body=body,
+                           headers=headers or {}, timeout=timeout)
+        try:
+            d = json.loads(b.decode())
+        except Exception:
+            d = {'ok': 0, 'raw': b[:200].decode('latin1')}
+        return st, d
+
+    def start_fix(name, url, extra=''):
+        mod = 'module test_http_client {\n    url %s\n    prefix /client\n%s}\n' \
+              % (url, extra)
+        p, conf = base_conf(extra_global=mod)
+        srv = Server(conf, name=name)
+        started.append(srv)
+        if not wait_port(p):
+            check('http2 client: %s fixture started' % name, False,
+                  srv.output()[-300:])
+            return None
+        return p
+
+    try:
+        # ---------------- h2c: pooling, HPACK, upload/download flow control,
+        # GOAWAY retirement, stale pooled connection retry and RST handling ----
+        u = 'h2c://127.0.0.1:%d' % h2srv.port
+        p = start_fix('h2cclient', u, '    timeout_ms 6000\n')
+        if p is None:
+            return
+
+        def cid_sid(text):
+            m = re.search(r'conn=(\d+) sid=(\d+)', text)
+            return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
+
+        st, d = jd(p, '/client/echo', headers={'X-Test-Header': 'h2c-one'})
+        txt1 = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+        cid1, sid1 = cid_sid(txt1)
+        check('http2 client: h2c GET echo response and request header encoding',
+              st == 200 and d.get('ok') == 1 and d.get('status') == 200 and
+              d.get('error') == '' and 'x-h2-server: yes' in d.get('headers', '') and
+              'method=GET path=/echo body= hdr=h2c-one' in txt1 and
+              cid1 == 1 and sid1 == 1,
+              (st, d.get('error'), txt1, d.get('headers', '')[:160]))
+        st, d = jd(p, '/client/echo', headers={'X-Test-Header': 'h2c-two'})
+        txt2 = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+        cid2, sid2 = cid_sid(txt2)
+        check('http2 client: pooled connection reused with next odd stream id',
+              st == 200 and d.get('ok') == 1 and cid2 == cid1 and sid2 == 3 and
+              'hdr=h2c-two' in txt2,
+              (cid1, sid1, cid2, sid2, d.get('error'), txt2))
+
+        up = bytes(((i * 17 + 3) & 0xff) for i in range(300000))
+        st, d = jd(p, '/client/upload', method='POST', body=up,
+                   headers={'X-Test-Header': 'bigup'}, timeout=15)
+        up_txt = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+        check('http2 client: 300 KiB streamed POST respects flow control',
+              st == 200 and d.get('ok') == 1 and
+              ('len=300000 sha=%s hdr=bigup' % hashlib.sha256(up).hexdigest()) in up_txt,
+              (st, d.get('error'), up_txt[:160]))
+
+        st, d = jd(p, '/client/big', timeout=15)
+        check('http2 client: 512 KiB response flow control / WINDOW_UPDATE + hash',
+              st == 200 and d.get('ok') == 1 and d.get('body_len') == len(BIG) and
+              d.get('sha256') == big_sha,
+              (st, d.get('error'), d.get('body_len'), d.get('sha256'), big_sha))
+
+        st, d = jd(p, '/client/shrink')
+        shrink_txt = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+        st2, d2 = jd(p, '/client/echo', headers={'X-Test-Header': 'after-shrink'})
+        shrink2 = bytes.fromhex(d2.get('body_hex', '')).decode('latin1') if d2.get('ok') else ''
+        st3, d3 = jd(p, '/client/grow')
+        st4, d4 = jd(p, '/client/echo', headers={'X-Test-Header': 'after-grow'})
+        grow2 = bytes.fromhex(d4.get('body_hex', '')).decode('latin1') if d4.get('ok') else ''
+        check('http2 client: SETTINGS HEADER_TABLE_SIZE shrink/grow emits dynamic table updates',
+              st == 200 and d.get('ok') == 1 and 'table-change /shrink' in shrink_txt and
+              st2 == 200 and d2.get('ok') == 1 and 'hdr=after-shrink' in shrink2 and
+              st3 == 200 and d3.get('ok') == 1 and
+              st4 == 200 and d4.get('ok') == 1 and 'hdr=after-grow' in grow2,
+              (st, d.get('error'), shrink_txt[:80], st2, d2.get('error'),
+               st3, d3.get('error'), st4, d4.get('error'), grow2[:80]))
+
+        st, d = jd(p, '/client/goaway')
+        gw = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+        st2, d2 = jd(p, '/client/echo', headers={'X-Test-Header': 'after-goaway'})
+        txt_g = bytes.fromhex(d2.get('body_hex', '')).decode('latin1') if d2.get('ok') else ''
+        cidg, sidg = cid_sid(txt_g)
+        check('http2 client: GOAWAY response completes and next call opens a new connection',
+              st == 200 and d.get('ok') == 1 and 'goaway-response' in gw and
+              st2 == 200 and d2.get('ok') == 1 and cidg > cid1 and sidg == 1 and
+              'hdr=after-goaway' in txt_g and h2srv.conns >= 2,
+              (st, d.get('error'), gw, st2, d2.get('error'), cidg, sidg, h2srv.conns))
+
+        st, d = jd(p, '/client/close')
+        time.sleep(0.15)
+        st2, d2 = jd(p, '/client/echo', headers={'X-Test-Header': 'after-close'})
+        txt_c = bytes.fromhex(d2.get('body_hex', '')).decode('latin1') if d2.get('ok') else ''
+        check('http2 client: stale pooled connection failure retries on a fresh connection',
+              st == 200 and d.get('ok') == 1 and st2 == 200 and d2.get('ok') == 1 and
+              'hdr=after-close' in txt_c,
+              (st, d.get('error'), st2, d2.get('error'), txt_c[:120]))
+
+        st, d = jd(p, '/client/reset')
+        st2, d2 = jd(p, '/client/echo', headers={'X-Test-Header': 'after-reset'})
+        txt_r = bytes.fromhex(d2.get('body_hex', '')).decode('latin1') if d2.get('ok') else ''
+        check('http2 client: RST_STREAM returns an error and connection recovers',
+              st == 200 and d.get('ok') == 0 and 'reset' in d.get('error', '').lower() and
+              st2 == 200 and d2.get('ok') == 1 and 'hdr=after-reset' in txt_r,
+              (st, d.get('error'), st2, d2.get('error'), txt_r[:120]))
+
+        # http:// URL upgraded via MF_HTTP_FLAG_HTTP2 must use h2c prior knowledge.
+        pf = start_fix('h2flag', 'http://127.0.0.1:%d' % h2srv.port,
+                       '    http2 1\n    timeout_ms 5000\n')
+        if pf is not None:
+            st, d = jd(pf, '/client/echo', headers={'X-Test-Header': 'flag'})
+            txt_f = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+            check('http2 client: MF_HTTP_FLAG_HTTP2 upgrades http:// to h2c',
+                  st == 200 and d.get('ok') == 1 and d.get('status') == 200 and
+                  'hdr=flag' in txt_f, (st, d.get('error'), txt_f[:120]))
+
+        # ---------------- streaming callbacks + trailers ----
+        ps = start_fix('h2streamclient', u,
+                       '    timeout_ms 6000\n    streaming 1\n')
+        if ps is not None:
+            st, d = jd(ps, '/client/stream')
+            stream_body = bytes.fromhex(d.get('stream_hex', ''))
+            check('http2 client: streaming on_body callbacks and trailers',
+                  st == 200 and d.get('ok') == 1 and d.get('status') == 200 and
+                  d.get('body_len') == 0 and d.get('stream_chunks') == 3 and
+                  stream_body == b'stream-part-one;stream-part-two;stream-part-three' and
+                  'x-h2-trailer: stream-done' in d.get('trailers', '') and
+                  d.get('headers_count') == 2 and
+                  d.get('events', '').startswith('SH') and
+                  'B' in d.get('events', '') and d.get('events', '').endswith('T'),
+                  (st, d.get('error'), d.get('events'), d.get('stream_chunks'),
+                   stream_body, d.get('trailers'), d.get('headers_count')))
+            st, d = jd(ps, '/client/big', timeout=15)
+            check('http2 client: streamed 512 KiB body hash and chunked flow control',
+                  st == 200 and d.get('ok') == 1 and d.get('stream_chunks', 0) >= 2 and
+                  d.get('stream_bytes') == len(BIG) and d.get('sha256') == big_sha and
+                  bytes.fromhex(d.get('stream_hex', '')) == BIG[:4096],
+                  (st, d.get('error'), d.get('stream_chunks'), d.get('stream_bytes'),
+                   d.get('sha256'), big_sha))
+
+        # ---------------- cancellation, callback abort and timeout ----
+        pc = start_fix('h2cancel', u,
+                       '    timeout_ms 5000\n    streaming 1\n    cancel_ms 120\n')
+        if pc is not None:
+            t0 = time.time()
+            st, d = jd(pc, '/client/hang', timeout=6)
+            el = time.time() - t0
+            ok_cancel = (st == 200 and d.get('ok') == 0 and
+                         'cancelled' in d.get('error', '') and
+                         d.get('cancel_triggered') == 1 and 0.08 <= el < 2.0 and
+                         d.get('events', '').startswith('SH'))
+            check('http2 client: cancel_flag aborts an in-flight response promptly',
+                  ok_cancel, (st, d.get('error'), d.get('cancel_triggered'),
+                              round(el, 3), d.get('events')))
+        pf2 = start_fix('h2failcb', u,
+                        '    timeout_ms 5000\n    streaming 1\n    fail_after_bytes 8\n')
+        if pf2 is not None:
+            st, d = jd(pf2, '/client/stream')
+            check('http2 client: on_body non-zero return aborts and resets stream',
+                  st == 200 and d.get('ok') == 0 and
+                  'callback' in d.get('error', '') and d.get('fail_hit') == 1 and
+                  d.get('events', '').startswith('SHB'),
+                  (st, d.get('error'), d.get('fail_hit'), d.get('events')))
+        pt = start_fix('h2timeout', u, '    timeout_ms 180\n')
+        if pt is not None:
+            t0 = time.time()
+            st, d = jd(pt, '/client/hang', timeout=6)
+            el = time.time() - t0
+            st_ok, h_ok, b_ok = request(pt, '/', timeout=3)
+            check('http2 client: timeout_ms fails a stalled response and server stays healthy',
+                  st == 200 and d.get('ok') == 0 and
+                  'timeout' in d.get('error', '') and el < 1.5 and
+                  st_ok == 200,
+                  (st, d.get('error'), round(el, 3), st_ok))
+
+        # ---------------- TLS ALPN h2 with CA verification and pooling ----
+        ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+        if not ossl:
+            skip('http2 client: TLS ALPN h2', 'openssl CLI missing')
+            return
+        td = os.path.join(TMP, 'h2client-tls')
+        os.makedirs(td, exist_ok=True)
+        ca_key = os.path.join(td, 'ca.key'); ca_crt = os.path.join(td, 'ca.crt')
+        sv_key = os.path.join(td, 'srv.key'); sv_csr = os.path.join(td, 'srv.csr')
+        sv_crt = os.path.join(td, 'srv.crt'); ext = os.path.join(td, 'ext.cnf')
+        open(ext, 'w').write('subjectAltName=DNS:localhost,IP:127.0.0.1\n')
+        r1 = subprocess.run([ossl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                             '-keyout', ca_key, '-out', ca_crt, '-days', '2',
+                             '-subj', '/CN=MinnowH2TestCA'], capture_output=True)
+        r2 = subprocess.run([ossl, 'req', '-newkey', 'rsa:2048', '-nodes',
+                             '-keyout', sv_key, '-out', sv_csr, '-subj', '/CN=localhost'],
+                            capture_output=True)
+        r3 = subprocess.run([ossl, 'x509', '-req', '-in', sv_csr, '-CA', ca_crt,
+                             '-CAkey', ca_key, '-CAcreateserial', '-out', sv_crt,
+                             '-days', '2', '-extfile', ext], capture_output=True)
+        if r1.returncode or r2.returncode or r3.returncode:
+            skip('http2 client: TLS ALPN h2', 'openssl test cert generation failed')
+            return
+        tls_srv = h2_module_server.Server(port=0, tls=True, cert=sv_crt, key=sv_key)
+        try:
+            turl = 'h2://127.0.0.1:%d' % tls_srv.port
+            ptls = start_fix('h2tlsclient', turl,
+                             '    timeout_ms 5000\n    ca_file %s\n' % ca_crt)
+            if ptls is not None:
+                st, d = jd(ptls, '/client/echo', headers={'X-Test-Header': 'tls-one'})
+                txt = bytes.fromhex(d.get('body_hex', '')).decode('latin1') if d.get('ok') else ''
+                cid, sid = cid_sid(txt)
+                st2, d2 = jd(ptls, '/client/echo', headers={'X-Test-Header': 'tls-two'})
+                txt2 = bytes.fromhex(d2.get('body_hex', '')).decode('latin1') if d2.get('ok') else ''
+                cid2, sid2 = cid_sid(txt2)
+                check('http2 client: TLS ALPN h2 handshake, CA verify and connection reuse',
+                      st == 200 and d.get('ok') == 1 and d.get('status') == 200 and
+                      'hdr=tls-one' in txt and cid == 1 and sid == 1 and
+                      st2 == 200 and d2.get('ok') == 1 and cid2 == 1 and sid2 == 3 and
+                      'hdr=tls-two' in txt2,
+                      (st, d.get('error'), txt, cid, sid, st2, d2.get('error'),
+                       cid2, sid2))
+                # Untrusted TLS server must fail cleanly with the system store.
+                pno = start_fix('h2tlsnoca', turl, '    timeout_ms 3000\n')
+                if pno is not None:
+                    st3, d3 = jd(pno, '/client/echo', timeout=5)
+                    check('http2 client: untrusted TLS server is rejected when no CA is configured',
+                          st3 == 200 and d3.get('ok') == 0 and
+                          ('TLS' in d3.get('error', '') or 'tls' in d3.get('error', '')),
+                          (st3, d3.get('error')))
+        finally:
+            tls_srv.close()
+    finally:
+        for s in started:
+            s.stop()
+        h2srv.close()
+
+
+def test_observability_apis():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_obs.so')):
+        check('observability: fixture module built', False)
+        return
+    import urllib.parse
+    bp = free_port()
+
+    def echo_headers(method, path, headers, body):
+        h = {k.lower(): v for k, v in headers.items()}
+        out = json.dumps({'path': path, 'headers': h}).encode()
+        return 200, {'Content-Type': 'application/json'}, out
+    start_http_backend(bp, echo_headers)
+    p = free_port()
+    audit_path = os.path.join(TMP, 'obs-audit.jsonl')
+    conf_text = '''workers 2
+admin_listen @ADMIN@
+module_dir %s
+module_shm_size 128k
+audit_log %s
+module test_obs {
+}
+server {
+    listen 127.0.0.1:%d
+    root %s/static
+    metrics_path /metrics
+    proxy /obs/inject 127.0.0.1:%d
+}
+''' % (MOD_DIR, audit_path, p, ROOT, bp)
+    srv = Server(conf_text, name='obs')
+    if not wait_port(p):
+        check('observability: server started', False, srv.output()[-300:])
+        return
+
+    def kv(body):
+        d = {}
+        for line in body.decode('utf-8', 'replace').splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                d[k] = v
+        return d
+
+    def get(path, headers=None):
+        st, h, b = request(p, path, headers=headers or {}, timeout=6)
+        return st, b
+
+    # --- SHM arena allocation, free/reuse, exhaustion and cross-worker state ---
+    st, b = get('/obs/state')
+    d = kv(b)
+    check('observability: shared arena is mapped and shared state allocates',
+          st == 200 and d.get('shm_size') == '131072' and
+          int(d.get('shm_used', '0')) >= 64 and d.get('requests') == '1' and
+          d.get('last', '').startswith('pid='), (st, d))
+    st, b = get('/obs/alloctest')
+    d = kv(b)
+    check('observability: SHM alloc/free/reuse/coalesce and exhaustion handling',
+          st == 200 and d.get('pattern_ok') == '1' and d.get('free_ok') == '1' and
+          d.get('reused') == '1' and d.get('oversize_null') == '1' and
+          d.get('off1') == d.get('off3') and d.get('off1', '-1') != '-1' and
+          d.get('used_after') == d.get('used0'),
+          (st, d))
+
+    N = 40
+    bar = threading.Barrier(N)
+    results = []
+    lock = threading.Lock()
+
+    def state_worker():
+        try:
+            bar.wait(timeout=5)
+            st0, _h0, b0 = request(p, '/obs/state', timeout=8)
+            with lock:
+                results.append((st0, kv(b0)))
+        except Exception as e:
+            with lock:
+                results.append((0, {'error': repr(e)}))
+
+    ths = [threading.Thread(target=state_worker) for _ in range(N)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    pids = set()
+    max_req = 0
+    bad = 0
+    for st0, d in results:
+        if st0 != 200 or 'shm_error' in d or 'requests' not in d:
+            bad += 1
+            continue
+        pids.add(d.get('last', ''))
+        max_req = max(max_req, int(d.get('requests', '0')))
+    # If the scheduler initially drove accepts on one worker, do another small
+    # batch and require both workers to have touched the shared counter.
+    if len(pids) < 2:
+        for _ in range(2):
+            extra = []
+            for _ in range(16):
+                st0, b0 = get('/obs/state')
+                extra.append(kv(b0))
+            for d in extra:
+                if 'requests' in d:
+                    pids.add(d.get('last', ''))
+                    max_req = max(max_req, int(d.get('requests', '0')))
+                    N += 1
+                else:
+                    bad += 1
+            if len(pids) >= 2:
+                break
+    check('observability: SHM counter/spinlock updates aggregate across workers',
+          bad == 0 and max_req == N + 1 and len(pids) == 2,
+          (bad, max_req, N + 1, pids))
+
+    # --- metrics registry: shared aggregation + Prometheus endpoint ---
+    M = 6
+    bar = threading.Barrier(M)
+    mres = []
+    def metric_worker():
+        try:
+            bar.wait(timeout=5)
+            st0, _h0, b0 = request(p, '/obs/metrics', timeout=6)
+            mres.append((st0, kv(b0)))
+        except Exception as e:
+            mres.append((0, {'error': repr(e)}))
+    ths = [threading.Thread(target=metric_worker) for _ in range(M)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    st, mb = get('/metrics')
+    txt = mb.decode('utf-8', 'replace')
+    ok_metric_ids = all(st0 == 200 and 'ids' in d for st0, d in mres)
+    check('observability: module metrics aggregate across workers on /metrics',
+          ok_metric_ids and st == 200 and
+          ('minnow_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in txt and
+          'minnow_module_obs_last_value{module="test_obs"} 7.5' in txt and
+          'minnow_module_obs_latency_seconds_count{module="test_obs",op="hook"} %d' % M in txt and
+          ('minnow_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="0.025"} %d' % M) in txt and
+          'minnow_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="+Inf"} %d' % M in txt,
+          (mres, st, '\n'.join(l for l in txt.splitlines() if 'minnow_module' in l)[:800]))
+
+    # --- trace context parsing/generation, spans and upstream injection ---
+    trace = 'aa' * 16
+    parent = 'bb' * 8
+    tp = '00-%s-%s-01' % (trace, parent)
+    st, b = get('/obs/trace', headers={'traceparent': tp,
+                                       'tracestate': 'vendor=abc,other=1'})
+    d = kv(b)
+    check('observability: incoming traceparent/tracestate extracted and child span recorded',
+          st == 200 and d.get('okc') == '1' and d.get('oks') == '1' and
+          d.get('oke') == '1' and d.get('okg') == '1' and
+          d.get('trace_id') == trace and d.get('parent_id') == parent and
+          d.get('flags') == '1' and d.get('tracestate') == 'vendor=abc,other=1' and
+          len(d.get('span_id', '')) == 16 and
+          d.get('traceparent', '').startswith('00-%s-%s-' % (trace, d.get('span_id'))) and
+          d.get('span_count') == '1' and d.get('span_name') == 'fixture.child' and
+          len(d.get('span_id2', '')) == 16 and
+          d.get('span_parent') == d.get('span_id') and d.get('span_ms_ok') == '1',
+          (st, d))
+    st, b = get('/obs/trace')
+    d = kv(b)
+    tids = d.get('trace_id', '')
+    sids = d.get('span_id', '')
+    ok_hex = (len(tids) == 32 and len(sids) == 16 and
+              all(c in '0123456789abcdef' for c in tids + sids) and
+              any(c != '0' for c in tids) and any(c != '0' for c in sids))
+    check('observability: missing traceparent generates valid W3C trace/span ids',
+          st == 200 and d.get('okc') == '1' and d.get('parent_id') == '' and
+          d.get('flags') == '1' and ok_hex and
+          d.get('traceparent') == '00-%s-%s-01' % (tids, sids),
+          (st, d))
+    st, b = get('/obs/inject/x', headers={'traceparent': tp,
+                                          'tracestate': 'vendor=abc'})
+    try:
+        back = json.loads(b.decode())
+        bh = back.get('headers', {})
+    except Exception:
+        bh = {}
+    btp = bh.get('traceparent', '')
+    check('observability: trace_inject_upstream propagates trace/span and tracestate to proxy upstream',
+          st == 200 and btp.startswith('00-%s-' % trace) and len(btp) == 55 and
+          btp.endswith('-01') and btp.split('-')[2] != parent and
+          bh.get('tracestate') == 'vendor=abc',
+          (st, bh))
+
+    # --- audit JSONL ---
+    st1, b1 = get('/obs/audit')
+    st2, b2 = get('/obs/audit')
+    ok_audit = False
+    audit_detail = ''
+    try:
+        lines = [l for l in open(audit_path).read().splitlines() if l.strip()]
+        audit_detail = lines[-1] if lines else ''
+        recs = [json.loads(l) for l in lines]
+        ok_audit = (len(recs) >= 2 and all(
+            r.get('module') == 'test_obs' and r.get('event') == 'obs_event' and
+            r.get('detail') == 'hello-audit' and r.get('client_ip') == '127.0.0.1' and
+            r.get('method') == 'GET' and r.get('path') == '/obs/audit' and
+            r.get('ts', '').endswith('Z') for r in recs[-2:]))
+    except Exception as e:
+        audit_detail = repr(e)
+    check('observability: audit_event appends JSON lines with request metadata',
+          st1 == 200 and b1 == b'audited=1\n' and st2 == 200 and b2 == b'audited=1\n' and
+          ok_audit, (st1, b1, st2, b2, audit_detail))
+
+    # --- SHM state and metrics survive config/module hot reload ---
+    before = max_req
+    rep = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    time.sleep(0.35)
+    st, b = get('/obs/state')
+    after = int(kv(b).get('requests', '0'))
+    stm, mb2 = get('/metrics')
+    mtxt = mb2.decode('utf-8', 'replace')
+    check('observability: SHM arena state and metric counters persist across hot reload',
+          rep.startswith('OK') and st == 200 and after == before + 1 and
+          ('minnow_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in mtxt,
+          (rep, after, before + 1, stm))
+    srv.stop()
+
+
 def test_otel():
     out_path = os.path.join(TMP, 'otel.jsonl')
     posts = []
@@ -2446,7 +2915,7 @@ def main():
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
-             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_otel, test_codecs, test_security_manifest,
+             test_extproc, test_ldap, test_regex, test_wasm_module, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:
