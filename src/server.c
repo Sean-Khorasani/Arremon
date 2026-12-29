@@ -18,6 +18,7 @@
 #include "http3.h"
 #include "logging.h"
 #include "offload.h"
+#include "module_obs.h"
 #include "module_sys.h"
 #include "pool.h"
 #include "quic.h"
@@ -2946,6 +2947,7 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                 buffer_printf(&body, "\"} %llu\n", (unsigned long long)n);
             }
         }
+        mf_metrics_render(&body);
         conn_out_reset(c);
         buffer_printf(&c->out,
                       "HTTP/1.1 200 OK\r\nDate: %s\r\n"
@@ -14522,9 +14524,10 @@ static int cfg_reload_validate_locked(const Config *nc, char *err,
         strcmp(nc->run_user, cfg.run_user) ||
         strcmp(nc->run_group, cfg.run_group) ||
         strcmp(nc->chroot_dir, cfg.chroot_dir) ||
-        strcmp(nc->pid_file, cfg.pid_file)) {
+        strcmp(nc->pid_file, cfg.pid_file) ||
+        nc->module_shm_size != cfg.module_shm_size) {
         snprintf(err, err_len,
-                 "reload: global workers/max_connections/admin/log_file/process config changed; restart required");
+                 "reload: global workers/max_connections/admin/log_file/module_shm_size/process config changed; restart required");
         return -1;
     }
     for (i = 0; i < nc->site_count; i++) {
@@ -14669,6 +14672,8 @@ static void cfg_commit_pending(PendingReload *p) {
     cfg.tls_handshake_offload = nc->tls_handshake_offload;
     cfg.tls_ktls = nc->tls_ktls;
     cfg.offload_threads = nc->offload_threads;
+    cfg.module_shm_size = nc->module_shm_size;
+    memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
@@ -15232,6 +15237,13 @@ static void dump_config(FILE *out, const Config *c) {
     fputs(c->tls_ktls ? "tls_ktls 1\n" : "tls_ktls 0\n", out);
     if (c->offload_threads)
         fprintf(out, "offload_threads %u\n", c->offload_threads);
+    if (c->module_shm_size && c->module_shm_size != 8u * 1024u * 1024u)
+        fprintf(out, "module_shm_size %zu\n", c->module_shm_size);
+    if (c->audit_log[0]) {
+        fputs("audit_log ", out);
+        dump_quoted(out, c->audit_log);
+        fputc('\n', out);
+    }
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);
@@ -15688,6 +15700,16 @@ int main(int argc, char **argv) {
             return 1;
         }
         close(lfd);
+    }
+    if (cfg.audit_log[0]) {
+        int afd = open(cfg.audit_log,
+                       O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (afd < 0) {
+            fprintf(stderr, "config error: audit_log %s: %s\n",
+                    cfg.audit_log, strerror(errno));
+            return 1;
+        }
+        close(afd);
     }
     if (resolve_ops_config(&cfg, err, sizeof(err))) {
         fprintf(stderr, "config error: %s\n", err);
