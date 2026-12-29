@@ -1,4 +1,4 @@
-/* SCGI upstream protocol module (P6 ecosystem, ABI v1.12).
+/* SCGI upstream protocol provider module (ABI v1.12).
  *
  * Config: module scgi { }  (global-only, no directives)
  * Route:  upstream scgi /app /path/to/scgi.sock  (or host:port)

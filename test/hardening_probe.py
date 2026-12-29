@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P7 hardening smoke: valgrind module load/unload/reload leak sanity.
+"""Hardening smoke: valgrind module load/unload/reload leak sanity.
 
 Runs a live minnow worker (master + fork workers) under valgrind, exercises
 module load, config reload, module unload and requests, then checks every

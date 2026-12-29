@@ -1161,7 +1161,7 @@ copy_modules_for() {
 copy_hsm_runtime() {
     local dir="$1"
     [ -x "$ROOT/examples/pkcs11-hsm/hsm/runtime/bin/softhsm2-util" ] || \
-        die "missing copied Janus SoftHSM runtime under examples/pkcs11-hsm/hsm"
+        die "missing bundled SoftHSM runtime under examples/pkcs11-hsm/hsm"
     cp -a "$ROOT/examples/pkcs11-hsm/hsm" "$dir/hsm"
     chmod -R u+w "$dir/hsm" 2>/dev/null || true
 }
@@ -1393,11 +1393,11 @@ UI; it can be re-run with the **Run all tests** button.
 | `lib/` | `libmodsecurity.so.3`, `libcoraza.so`, `libyajl.so.2`, OpenSSL `libssl.so.4`/`libcrypto.so.4`, `ossl-modules/legacy.so` |
 | `tools/openssl/openssl` | OpenSSL 4.1.1 CLI (uses bundled `lib/`) |
 | `tools/pkcs11-tool` | `pkcs11-tool` wrapper + bundled dependencies |
-| `hsm/` | Copied Janus SoftHSM 2.7.0 runtime (`libsofthsm2.so`, `softhsm2-util`, `libcrypto.so.3`), original `linux-tokens`, config, READMEs |
+| `hsm/` | Bundled SoftHSM 2.7.0 runtime (`libsofthsm2.so`, `softhsm2-util`, `libcrypto.so.3`), base token store and README |
 | `runtime/tokens/` | Pre-initialized SoftHSM tokens with five HSM EC keys + imported X.509 certs |
 | `runtime/certs/`, `runtime/demo-ca/` | Demo CA + the five listener certificates |
 | `app/`, `waf/`, `scripts/` | Vulnerable app + UI, vendored CRS 4.32.0 + custom rules, helpers |
-| `docs/waf-research.md` | Top-5 open-source WAF research and selection rationale |
+| `docs/architecture.md` | WAF integration architecture, engine modules, rule coverage and observability |
 | `README.md` | Full example documentation (architecture, config, logs, customization) |
 
 The SoftHSM PIN is `1234` (SO PIN `5678`). The original token store is kept in
@@ -1514,7 +1514,7 @@ browser users can use the same hostnames via `/etc/hosts` or `curl`.
 | `lib/` | OpenSSL 4.1.1 `libssl.so.4`/`libcrypto.so.4` + `ossl-modules/legacy.so` |
 | `tools/openssl/openssl` | OpenSSL 4.1.1 CLI (ML-DSA CSR/demo CA operations) |
 | `tools/pkcs11-tool` | `pkcs11-tool` wrapper + bundled dependencies |
-| `hsm/` | Copied Janus SoftHSM 2.7.0 runtime, original `linux-tokens` store, configs and READMEs |
+| `hsm/` | Bundled SoftHSM 2.7.0 runtime, base token store and README |
 | `runtime/tokens/` | Pre-initialized seven-token SoftHSM store with keys + imported X.509 certs |
 | `runtime/certs/`, `runtime/demo-ca/`, `runtime/acme-ca/` | Certificates, demo root CA, ACME runtime |
 | `webapp/`, `waf-proxy/`, `demo-ca/`, `scripts/` | App, embedded WAF proxies/rules, CA + ACME scripts, probes |

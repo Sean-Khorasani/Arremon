@@ -1,4 +1,4 @@
-/* Disk-backed proxy response cache store module (P6 ecosystem).
+/* Disk-backed proxy response cache store module.
  *
  * Provides the `disk` cache store (ABI v1.10 register_cache_store) selected
  * by global `cache_store disk`. Entries live in worker memory for O(1)

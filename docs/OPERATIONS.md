@@ -1,0 +1,238 @@
+# Operations Guide
+
+This guide covers runtime control, reload behavior, logging, process
+supervision and production deployment for Minnow. Configuration directives are
+documented in [`CONFIG.md`](CONFIG.md); architecture and module lifecycle are
+described in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+## Runtime control
+
+Minnow exposes a mode-0600 Unix admin socket at
+`/tmp/mfws-admin-<uid>.sock` by default. Configure a stable path in
+production:
+
+```nginx
+admin_listen /run/minnow/admin.sock
+# admin_listen none      # disable runtime control
+```
+
+The server binary is also the control client. Select a socket with
+`--admin <path>`, the `MFWS_ADMIN` environment variable, or the configured
+default:
+
+```sh
+./minnow ping
+./minnow list
+./minnow status example.com
+./minnow stats
+./minnow conns
+./minnow pause example.com
+./minnow resume example.com
+./minnow drain example.com
+./minnow undrain example.com
+./minnow log_level debug
+./minnow log_format json
+./minnow cache flush [site]
+./minnow acme list
+./minnow acme clear
+./minnow reload [path]
+./minnow quit
+```
+
+Module administration is available through the same socket:
+
+```sh
+./minnow module list [--json]
+./minnow module info <name|id>
+./minnow module validate <path>
+./minnow module load <path>
+./minnow module unload <name>
+./minnow module reload [config-path]
+./minnow module reload <name> <path>
+```
+
+If `admin_token <secret>` is configured, prefix every command with
+`token <secret> `, for example:
+
+```sh
+./minnow --admin /run/minnow/admin.sock token "$MF_ADMIN_TOKEN" stats
+```
+
+The CLI also reads `MF_ADMIN_TOKEN` from the environment so the secret does
+not need to appear in process arguments.
+
+`pause` returns 503 for new requests while established keep-alive
+connections, cached responses and WebSocket tunnels remain active. `drain`
+blocks new work while an undrain or reload is pending. `quit` asks the master
+to perform a graceful shutdown. Runtime overrides of `log_level` and
+`log_format` remain in effect until restart, including across configuration
+reloads.
+
+## Configuration and certificate reloads
+
+### Zero-downtime configuration reload
+
+```sh
+./minnow reload
+./minnow --admin /run/minnow/admin.sock reload /etc/minnow/minnow.conf
+```
+
+Workers validate and apply the new configuration at a safe point in the event
+loop without dropping active connections. Cached response templates are
+invalidated so new policy applies to subsequent requests on existing
+connections.
+
+Reload preserves the site count, listener layout, cache policy and timing
+limits, global worker/connection limits and TLS policy (minimum version,
+tickets, ALPN, certificate compression). Per-site routes, roots, server names,
+strict-host policy, HTTP/2 settings, early hints, redirects, logging,
+certificate/key/CRL/client-CA paths and verification policy can be changed
+live.
+
+For configurations with modules, `reload` performs a staged all-worker
+transaction: every worker prepares and validates the new configuration and
+module generation before any worker commits it. A compile or load error keeps
+the previous configuration active across all workers.
+
+### Certificate rotation
+
+Point `tls_cert`, `tls_key`, `tls_crl`, `tls_client_ca` and related paths at
+files that are replaced atomically (for example symlinks into a versioned
+directory). Minnow replaces TLS contexts for new connections while existing
+connections finish with the previous context.
+
+The master periodically checks the certificate file metadata for the site
+configured to trigger certificate-change handling. When the file changes it
+triggers a zero-downtime configuration reload and runs the global
+`acme_renew_hook` command, if configured. Explicit `reload` is also available
+after external certificate deployment.
+
+### OCSP and CRL
+
+For OpenSSL builds, `tls_ocsp_staple auto` fetches the OCSP response from the
+certificate's AIA responder at startup, verifies it against the issuer and
+requires a `GOOD` status. Valid staples refresh periodically in the
+background; failed refreshes keep the last valid staple. `tls_crl` enforces
+revocation for client-certificate verification. Invalid or unavailable
+certificate material fails closed.
+
+## Logging and observability
+
+### Access and error logs
+
+Set `log_level` and `log_format` globally or per site:
+
+- `log_level`: `silent`, `error`, `warn`, `info`, `debug`
+- `log_format`: `common` or `json`
+
+Logs are written to stderr by default. `log_file <path>` appends to a file;
+worker logs are queued to a bounded asynchronous writer so slow disks or full
+pipes do not block the event loop. Overflow drops lines and emits a warning.
+
+Use size-based rotation with `log_rotate_size` and `log_rotate_count`, or
+rotate externally and signal the master with `SIGHUP` to reopen the file.
+The `common` format is:
+
+```text
+client [local-time offset] "METHOD target proto" status bytes "referer" "user-agent" req_id=<id>
+```
+
+JSON logs include the same fields plus numeric `latency_us` and `latency_ms`
+durations. Log escaping prevents header-injected lines; JSON output emits
+valid UTF-8 with invalid bytes replaced.
+
+### Audit events
+
+Set `audit_log <path>` to append structured JSONL records emitted by modules
+through the host `audit_event` API. Records include a timestamp, module name,
+event, detail and request client/method/path when available. Module audit
+events are used for authentication, WAF, rate limiting, ACME and PKCS#11
+operations.
+
+### Health and metrics endpoints
+
+Enable per-site built-in endpoints:
+
+```nginx
+health_path /healthz
+metrics_path /metrics
+```
+
+- `health_path` returns JSON with `200` while running and `503` while paused
+  or draining.
+- `metrics_path` exposes Prometheus text metrics including `minnow_up`,
+  `minnow_workers`, `minnow_build_info`, request/status/byte/connection
+  counters, request-duration histograms, per-route counters and
+  `minnow_module_*` series registered by modules.
+
+The endpoints bypass pause/redirect/response transforms and remain subject to
+API gateway authentication and rate limits.
+
+### Tracing
+
+Minnow accepts W3C `traceparent`/`tracestate` request headers, generates a
+request trace context when absent and propagates it to proxy/FastCGI
+upstreams. Modules can create child spans and attach attributes through the
+host tracing API; the `otel` module can export metrics through OTLP/HTTP JSON.
+
+## Deployment and process supervision
+
+### systemd
+
+The repository includes `scripts/minnow.service` with readiness notification
+and `SIGHUP` log reopen support. Set `NOTIFY_SOCKET` through systemd; Minnow
+sends `READY=1` after startup, `RELOADING=1`/`READY=1` around reloads and
+`STOPPING=1` during graceful shutdown without linking `libsystemd`.
+
+Use `Type=notify`, a dedicated service user, and a writable state directory
+for `admin_listen`/`log_file`. Grant access only to the runtime material
+required by the selected modules (TLS files, HSM library, ACME webroot, cache
+directories).
+
+### Privilege drop and chroot
+
+- `user <name|uid>` and `group <name|gid>` resolve at startup and fail closed
+  if invalid. Workers call `initgroups`, `setgid`, `setuid`, set
+  `PR_SET_NO_NEW_PRIVS` and disable core dumps after binding listeners and
+  loading startup TLS material. The master retains supervision privileges.
+- Running as non-root only allows matching the current user/group.
+- `chroot <dir>` applies to workers after `initgroups` and before `setuid`.
+  Document roots, backend Unix sockets, config reload paths and log rotation
+  paths must be reachable inside the jail; startup TLS material is loaded
+  before entering the chroot.
+- `pid_file <path>` is written by the master after listeners are bound and
+  removed on graceful exit.
+
+### Graceful shutdown
+
+`SIGTERM`, `SIGINT`, `SIGUSR1` and `minnow quit` initiate graceful shutdown.
+Workers stop accepting new requests and drain in-flight work up to
+`shutdown_grace` seconds (default `10`) before termination. `SIGHUP` reopens
+log files and does not reload configuration.
+
+### Multi-worker considerations
+
+- With `workers > 1`, the master preloads the startup document root before
+  fork so workers inherit cached responses copy-on-write. Files created or
+  revalidated after startup remain per-worker; use `cache_revalidate` to bound
+  staleness.
+- Gateway rate-limit buckets, request-signing replay state, site state and
+  module shared metrics/KV live in shared memory across workers.
+- Use one `admin_listen` socket per concurrent instance; the shared control
+  block is isolated by configuration path and unlinked on exit.
+- Keep Unix sockets on a local filesystem rather than network or WSL-backed
+  mounts if the platform restricts `bind(2)` on those paths.
+
+## Capacity planning
+
+- Keep `max_connections` at a value your file-descriptor limit and worker
+  memory budget can sustain. The limit is global across workers.
+- Bound request bodies with `max_body`, request headers with `max_header`, and
+  backend response sizes with proxy/FastCGI streaming thresholds.
+- Size module shared memory with `module_shm_size` when using module KV or
+  shared metrics; it is fixed until restart.
+- Bound module async calls with `module_timeout`, `offload_threads` and
+  per-module timeouts/queue sizes.
+- Use `tls_ktls 1` and handshake offload for TLS-heavy workloads where
+  supported, and monitor CPU/memory and event-loop latency as part of normal
+  capacity testing.

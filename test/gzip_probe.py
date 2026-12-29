@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 compression probe: dynamic gzip, Accept-Encoding negotiation,
+"""Compression probe: dynamic gzip, Accept-Encoding negotiation,
 precompressed .br/.zst/.gz sidecars, variant ETags/Vary/304/Range/HEAD, HTTP/2
 and TLS HTTP/2 compression, and dynamic gzip of proxied / FastCGI bodies.
 

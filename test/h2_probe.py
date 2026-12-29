@@ -363,7 +363,7 @@ def run():
     s.close()
 
 
-    # --- Phase 4 extras: priority order, trailer forwarding, Ext CONNECT WS ---
+    # --- Priority order, trailer forwarding and extended CONNECT WebSocket ---
 
     # 17. RFC 9218 urgency ordering of READY streams (distinct urgencies).
     s = connect_h2(HTTP_PORT)

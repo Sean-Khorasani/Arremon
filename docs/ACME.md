@@ -1,8 +1,8 @@
-# ACME certificates and local PKI simulation
+# ACME Certificates and PKI
 
-Minnow provides the server-side pieces needed to obtain and rotate
-certificates with any RFC 8555 client (certbot, lego, acme.sh, step-ca, ...),
-and (in OpenSSL builds) ships a built-in ACME HTTP-01 client:
+Minnow provides server-side support for obtaining and rotating certificates
+with any RFC 8555 client (certbot, lego, acme.sh, step-ca and similar), and
+OpenSSL builds include a built-in ACME HTTP-01 client:
 
 1. **HTTP-01 challenge serving** at `/.well-known/acme-challenge/<token>`,
 2. **zero-downtime certificate reload** when the certificate file changes,
@@ -17,15 +17,14 @@ OpenSSL builds include a self-contained RFC 8555 client:
          <cert-out> <key-out> [account-key.pem]
 ```
 
-It registers an ECDSA P-256 account (key persisted in `account-key.pem`,
-default `<cert-out>.account.pem`), creates an order, writes the http-01 key
-authorization into `<challenge-webroot>/<token>` (point `acme_challenge_dir`
-at that directory with Minnow running on the CA's validation port), responds
-to the challenge, polls the authorization, finalizes with a freshly generated
-P-256 CSR and writes the PEM certificate chain and private key. Set
-`MF_ACME_INSECURE=1` to skip verification of the ACME server certificate (for
-local test CAs) or `MF_ACME_CA=<bundle.pem>` to trust a private CA. The same
-CA config is exercised by `test/acme_c_probe.py` against Pebble.
+The client registers an ECDSA P-256 account (key persisted in
+`account-key.pem`, default `<cert-out>.account.pem`), creates an order,
+writes the HTTP-01 key authorization into `<challenge-webroot>/<token>`
+(point `acme_challenge_dir` at that directory with Minnow running on the CA's
+validation port), responds to the challenge, polls the authorization,
+finalizes with a freshly generated P-256 CSR and writes the PEM certificate
+chain and private key. Set `MF_ACME_INSECURE=1` only for local test CAs or
+`MF_ACME_CA=<bundle.pem>` to trust a private CA.
 
 ## Module-driven issuance and renewal (`module acme`)
 
@@ -61,9 +60,9 @@ module acme {
   Pebble demo CA, X.509 import into SoftHSM (same CKA_ID) and automatic
   renewal via `acme_renew_hook`.
 * When the ACME CA returns an already-valid authorization during renewal
-  (Pebble reuses authorizations per identifier), the client skips re-solving
-  the challenge and proceeds to finalize. Use distinct domains for concurrent
-  jobs on a local Pebble CA to avoid authorization-state races.
+  (some CAs reuse authorizations per identifier), the client skips
+  re-solving the challenge and proceeds to finalize. Use distinct domains for
+  concurrent jobs on a local test CA to avoid authorization-state races.
 * Certificate changes are picked up by the master's mtime watcher (zero-
   downtime reload + `acme_renew_hook`); the example uses the hook to import
   renewed certificates into the HSM as `CKO_CERTIFICATE` objects with matching
@@ -154,55 +153,48 @@ own `--deploy-hook "./minnow reload"`) for non-standard certificate paths.
 
 ## Local ACME and PKI simulation
 
-`test/acme_probe.sh` exercises the whole path end-to-end against local CAs
-without contacting any public ACME server. It uses:
+`test/acme_probe.sh` exercises the complete path against local test CAs
+without contacting public ACME servers. It uses:
 
-- **Pebble** (`third-party/pebble`, a local test ACME CA) in two modes:
-  classical ECDSA CA on `127.0.0.1:14000` (management `:15000`) and an
-  ML-DSA CA on `127.0.0.1:14001` (management `:15001`) built with Go 1.27;
+- **Pebble** (`third-party/pebble`, a local test ACME CA) in classical ECDSA
+  mode on `127.0.0.1:14000` (management `:15000`) and, when built with Go
+  1.27, an ML-DSA CA on `127.0.0.1:14001` (management `:15001`);
 - **`test/acme-client`**, a small Go RFC 8555 client using
   `golang.org/x/crypto/acme`;
-- **Minnow** serving the HTTP-01 challenge from `acme_challenge_dir` on
-  `127.0.0.1:5002`, then serving issued certificates over TLS.
+- **Minnow** serving HTTP-01 challenges from `acme_challenge_dir` on
+  `127.0.0.1:5002` and serving issued certificates over TLS.
 
 ### Prerequisites
 
-- Go toolchain (the classical client/Pebble build uses the installed Go; the
-  ML-DSA CA build uses `GOTOOLCHAIN=go1.27.0` and is skipped if unavailable).
-- OpenSSL ≥ 3.5 for the post-quantum serving phase, looked up at
-  `$OPENSSL_PREFIX` or `$HOME/.local/openssl-4.1.1` (the probe builds an
-  OpenSSL-backend Minnow at `<repo>/local/minnow-openssl`; `local/` is the
-  git-ignored local build/tool cache, overridable with `MF_LOCAL_DIR`).
-- `127.0.0.1 acme.test` in `/etc/hosts` (the probe adds it when it can; if
-  not, it falls back to the IP identifier `127.0.0.1` and skips that note).
-- Local ports 5002, 8443, 9443, 14000–14001 and 15000–15001 free.
+- Go toolchain; the ML-DSA CA build uses `GOTOOLCHAIN=go1.27.0` and is skipped
+  when that toolchain is unavailable.
+- OpenSSL 3.5 or newer for ML-DSA certificate serving. Set `OPENSSL_PREFIX` to
+  a custom installation prefix if OpenSSL is not on the default search path.
+- `127.0.0.1 acme.test` in `/etc/hosts` for the test CA domain validation
+  (the probe can fall back to the IP identifier when it cannot modify hosts).
+- Loopback ports 5002, 8443, 9443, 14000-14001 and 15000-15001 free.
 
-### Running
+### Running the simulation
 
 ```sh
 bash test/acme_probe.sh
-ACME_PROBE_SKIP_RELOAD_WAIT=1 bash test/acme_probe.sh   # skip the 64 s auto-reload wait
-ACME_PROBE_KEEP=1 bash test/acme_probe.sh               # leave servers/temp dir for inspection
+ACME_PROBE_SKIP_RELOAD_WAIT=1 bash test/acme_probe.sh   # skip the auto-reload wait
+ACME_PROBE_KEEP=1 bash test/acme_probe.sh               # keep temporary state for inspection
 ```
 
-Each check prints `ACME-PROBE: PASS ...` (or `FAIL`/`SKIP`), ending with
-`pass=N fail=0`. A full run covers:
+Each check prints `ACME-PROBE: PASS`, `FAIL` or `SKIP`; the run ends with
+`pass=N fail=0`. Coverage includes:
 
-| Phase | What is verified |
+| Area | What is verified |
 |---|---|
-| 1. Classical issuance | `ec256`, `ec384`, `ec521`, `rsa2048` and `rsa4096` CSRs are issued over HTTP-01 and chains verify against the Pebble root |
-| 2. Negative cases | An `ed25519` CSR is rejected by the CA (`badCSR`); a blocklisted domain (`blocked-domain.example`) is rejected (`rejectedIdentifier`) |
-| 3. Renewal | Two ECDSA issuances produce different serials |
-| 4. Serving | Minnow serves the issued certificate; replacing cert+key triggers the mtime-based reload and `acme_renew_hook` (64 s wait by default) |
-| 5. PQ issuance | `mldsa44`, `mldsa65`, `mldsa87` certificates are issued by the ML-DSA CA and carry ML-DSA public keys |
-| 6. PQ serving | Minnow (OpenSSL backend) serves the ML-DSA certificate to PQ clients via `tls_cert_pq`/`tls_key_pq`, classical clients still handshake, and the mbedTLS build rejects the PQ config with a clear error |
+| Classical issuance | ECDSA P-256/384/521 and RSA-2048/4096 CSRs issued over HTTP-01 with chains verified against the Pebble root |
+| Negative cases | An unsupported Ed25519 CSR is rejected and a blocklisted identifier is rejected |
+| Renewal | Repeated issuance produces a new certificate serial |
+| Certificate serving and reload | Minnow serves the issued certificate; replacing cert/key triggers metadata-based reload and the `acme_renew_hook` |
+| Post-quantum issuance | ML-DSA-44/65/87 certificates are issued by the ML-DSA CA and carry ML-DSA public keys |
+| Post-quantum serving | An OpenSSL Minnow build serves ML-DSA certificates via `tls_cert_pq`/`tls_key_pq`; classical clients still handshake, and mbedTLS rejects the configuration with a clear error |
 
-The result depends on what is installed: everything present gives 21
-passing checks; on a machine without the Go 1.27 toolchain the PQ phases are
-reported as skips and the rest still pass. Written to the probe’s temp
-directory are `pebble*.log`, `minnow*.log`, `serve.conf`, `pq-serve.conf`,
-`issue-*.log` and the issued `cert-*.pem`/`.key` files (kept with
-`ACME_PROBE_KEEP=1`).
+The run writes logs and issued certificates to its temporary directory.
 
 ### Using the simulation client directly
 
@@ -227,9 +219,9 @@ not support ML-DSA account keys. Two Pebble quirks are handled client-side:
 Pebble omits the `Location` header on finalize-order responses, and the test
 CA uses a self-signed management endpoint (`-root` fetches the root PEM).
 
-The vendored source snapshots (`third-party/pebble`, `lego`, `acme.sh`,
-`step-ca`) live in this repository; see `third-party/README.md` for pinned
-versions and build notes. Probe build outputs go to the git-ignored
-`<repo>/local/` directory. ML-DSA account
-keys are supported by `lego` 5.10.x / `step-ca` and are useful for
-cross-checking CA behavior, but are not needed by Minnow itself.
+The vendored test dependencies (`third-party/pebble`, `lego`, `acme.sh` and
+`step-ca`) are described in [`third-party/README.md`](../third-party/README.md).
+Build artifacts for local probes use ignored working directories and are not
+required for production deployments. ML-DSA account keys are supported by
+`lego` 5.10.x / `step-ca` and can be used for cross-checking CA behavior, but
+are not required by Minnow itself.

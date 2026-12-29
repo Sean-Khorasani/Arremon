@@ -1,4 +1,4 @@
-/* Redis session store provider module (P6 ecosystem).
+/* Redis session store provider module.
  *
  * Registers the `redis` session store (ABI v1.11 register_session_store)
  * selected by global `session_store redis`. Operations are asynchronous:

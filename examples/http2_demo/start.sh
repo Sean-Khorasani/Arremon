@@ -41,7 +41,7 @@ if [ ! -s "$CERTS/h2.crt" ] || [ ! -s "$CERTS/h2.key" ]; then
 fi
 
 cp "$HERE/site/index.html" "$SITE/index.html"
-# Phase 5 sample assets:
+# Sample assets:
 #   style.css  -> dynamically gzip-compressed by Minnow
 #   app.js     -> precompressed app.js.gz sidecar (generated with Python gzip)
 cat > "$SITE/style.css" <<'CSSEOF'

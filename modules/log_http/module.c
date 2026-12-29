@@ -1,4 +1,4 @@
-/* HTTP webhook log sink module (P6 ecosystem): observes the LOG phase and
+/* HTTP webhook log sink module: observes the LOG phase and
  * forwards bounded JSON request events to an HTTP(S) endpoint from a module
  * background thread using the host blocking HTTP client. Never blocks the
  * event loop; drops events when the queue is full and counts drops/errors.

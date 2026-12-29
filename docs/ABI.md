@@ -1,33 +1,45 @@
 # Minnow Module ABI v1
 
-The public module ABI lives in `include/minnow/abi.h` and
-`include/minnow/module.h`. Modules include only `include/minnow/*` and link
-against no Minnow object files or internal headers.
+The public module ABI is defined by the headers under `include/minnow/`
+(`abi.h`, `module.h`, `host.h`, `http.h`, `config.h`, `crypto.h`,
+`protocol.h` and `observability.h`). Native modules include only these public
+headers and do not link against Minnow object files or private headers. The
+architecture and lifecycle around this API are described in
+[`ARCHITECTURE.md`](ARCHITECTURE.md); the SDK and complete example modules are
+under `sdk/` and `modules/`.
 
-## Versioning
+## Versioning and compatibility
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 14` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work; v1.9 adds the load-balancer policy provider interface (`register_lb_policy`, `mf_lb_policy_ops`, `mf_lb_request`, `mf_lb_candidate`); v1.10 adds cache store and cache policy providers (`register_cache_store`, `mf_cache_store_ops`, `register_cache_policy`, `mf_cache_policy_ops`, `mf_cache_policy_request`, `mf_cache_policy_response`, `mf_cache_decision`); v1.11 adds the asynchronous session store provider and consumer host API (`register_session_store`, `mf_session_store_ops`, `session_get`, `session_set`, `session_delete`); v1.12 adds upstream protocol providers (`register_upstream_protocol`, `mf_upstream_protocol_ops`, `mf_upstream_request`); v1.13 adds secret providers (`register_secret_provider`, `mf_secret_provider_ops`, host `secret_resolve` for `file:`, `env:` and module schemes) and TTL-aware shared KV increment (`kv_incr_ttl`); v1.14 adds optional crypto provider key generation (`mf_crypto_provider_ops.generate_key`) and host export/creation APIs (`crypto_public_key`, `crypto_generate_key`).
-* Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
+* The current ABI revision is `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 14`. The macros
+  in `include/minnow/abi.h` are authoritative.
+* A module exports
+  `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
-  `NULL` when it does not support the host major/minor.
-* The host accepts modules with `desc->abi_major == MF_ABI_MAJOR` and
+  `NULL` when it does not support the supplied major/minor.
+* The host accepts a module when `desc->abi_major == MF_ABI_MAJOR` and
   `desc->abi_minor <= MF_ABI_MINOR`.
-* `mf_host_api` starts with `size`, `abi_major`, `abi_minor`; fields are
-  append-only within major 1. Structs passed across the boundary start with
-  `uint32_t size; uint32_t version;` (for example `mf_filter_ops`,
-  `mf_codec_ops`, `mf_crypto_provider_ops`, `mf_wt_ops`). A module must not
-  assume fields beyond its compiled `sizeof`.
-* Enum values are append-only. Breaking layout or ownership changes require a
-  new major entry symbol (`mf_module_entry_v2`).
+* Minor revisions are append-only. New fields are added at the end of
+  structures; existing fields, function signatures and enum values are never
+  reordered or changed within major version 1. Structure and interface tables
+  begin with `size` and `version` fields so either side can inspect the
+  prefix it understands.
+* Breaking layout or ownership changes require a new major entry symbol
+  (`mf_module_entry_v2`). A major-version migration may support both entry
+  points transitionally.
+* `mf_host_api` begins with `size`, `abi_major` and `abi_minor`. Sub-tables
+  carry their own `size`/`version` headers.
 
 ## Ownership and errors
 
-* All allocations crossing the boundary use host allocation (`host->alloc`,
-  `host->free`, `host->strdup`) or buffers returned by an interface; core frees
-  with `free()` for the first-party modules because host alloc maps to libc.
-* Strings returned by request accessors are valid until the next header/path
-  mutation on that request. Request/response handles are valid only during the
-  request.
+* All allocations crossing the boundary use the host allocator
+  (`host->alloc`, `host->realloc`, `host->free`, `host->strdup`) or buffers
+  returned by a documented interface. Memory allocated by the host is released
+  by the host; memory returned by a module uses the matching host allocation
+  and release functions.
+* Strings returned by request accessors remain valid until the next
+  header/path mutation on that request. Request and response handles are valid
+  only for the lifetime of the request or connection that created them, except
+  while a paused request is pending `req_resume`.
 * `mf_status`: `MF_STATUS_OK`, `MF_STATUS_ERR`, `MF_STATUS_AGAIN` (reserved).
   `mf_flow`: `MF_FLOW_CONTINUE`, `MF_FLOW_MODIFIED`, `MF_FLOW_DENY` (request
   answered via `req_respond`, or response replacement), `MF_FLOW_ERROR`,
@@ -107,8 +119,8 @@ Crypto-provider callbacks (`crypto_sign`/`crypto_verify`) and `TLS_HELLO`
 filters can run on the shared offload worker pool when external-key TLS
 handshake offload is active (`tls_handshake_offload auto|on`); modules must
 synchronize shared state and avoid event-loop-thread-only APIs in those
-callbacks. The host pins the active module generation for the duration of the
-handshake so hot reload cannot unload a provider mid-call.
+callbacks. The host pins the active module generation for the duration of the handshake
+so a configuration or module reload cannot unload a provider mid-call.
 
 ## Interfaces
 
@@ -136,8 +148,8 @@ handshake so hot reload cannot unload a provider mid-call.
   with direction REQUEST) from HTTP/2 and HTTP/3 DATA frames as they arrive;
   the callback may rewrite bytes in place (length unchanged), return
   `MF_FLOW_DENY` to reject with 403, or `MF_FLOW_ERROR` to fail the stream.
-  Response phase runs on buffered proxy/FastCGI responses (HTTP/1 and HTTP/2;
-  HTTP/3 path wired in `server.c`). `on_log` runs at request completion.
+  Response phase runs on buffered proxy/FastCGI responses across supported
+  protocols. `on_log` runs at request completion.
 * **Load-balancer policy** (`mf_lb_policy_ops`): `name`, `select(m, req, candidates, count, &selected_index)`; registered during `init()` via `host->register_lb_policy`. Selected by global `lb_policy <name>` on proxy route pools; candidates carry healthy/active/weight metadata and policy errors fall back to built-in round-robin.
 * **Cache store** (`mf_cache_store_ops`): optional proxy-response store selected by global `cache_store <name>`; `get(site_index, key, key_len, &data, &len)`, `put(site_index, key, key_len, data, len, ttl_sec)`, optional `del`, `purge(site_index)`, and `release(m, data)`. `get` returns 0 hit (buffer freed via `release` or host free), 1 miss, -1 error. Callbacks run on the event loop/admin flush thread and must not block; `cache_disk` persists entries asynchronously.
 * **Cache policy** (`mf_cache_policy_ops`): selected by global `cache_policy <name>`; `decide(m, request, response, decision)` is called before storing a cacheable proxy response and may veto caching or override TTL (`cacheable`, `ttl_sec`; return non-zero for the core default). Request/response metadata includes method/target/host/path/client/site, status, raw response head, body size and configured site TTL. `cache_policy` ships `respect_headers` and `no_set_cookie`.
@@ -161,7 +173,8 @@ handshake so hot reload cannot unload a provider mid-call.
   be thread-safe with respect to shared module state.
 * **WebTransport handler** (`mf_wt_ops`): `on_stream(session_id, stream_id,
   is_uni, data, len, fin)`, `on_datagram(session_id, data, len)`; when a
-  handler is registered it overrides the core demo fallback.
+  handler is registered it handles WebTransport stream and datagram events for
+  the configured site.
 
 ## Build contract
 

@@ -1,4 +1,4 @@
-/* uWSGI upstream protocol module (P6 ecosystem, ABI v1.12).
+/* uWSGI upstream protocol provider module (ABI v1.12).
  *
  * Config: module uwsgi { }  (global-only, no directives)
  * Route:  upstream uwsgi /app /path/to/uwsgi.sock  (or host:port)

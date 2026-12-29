@@ -1,6 +1,9 @@
-# Minnow configuration reference
+# Minnow Configuration Reference
 
-See `minnow.conf` for an annotated example and `README.md` for usage details.
+See [`minnow.conf`](../minnow.conf) for an annotated example and
+[`README.md`](../README.md) for an overview. Architecture and module lifecycle
+are described in [`ARCHITECTURE.md`](ARCHITECTURE.md); module-specific
+directives are documented in [`MODULES.md`](MODULES.md).
 Directives are global or inside a `server { ... }` block (one nesting level).
 A flat file without blocks configures the single implicit site.
 
@@ -8,10 +11,12 @@ Process-wide directives are **global-only**: they are rejected inside
 `server { ... }` with a `path:line` error. These are `workers`,
 `max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
 `log_file`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
-`pid_file`, `acme_renew_hook`, `module_dir`, `allow_unsigned_modules`,
-`module_timeout`, `module_shm_size`, `audit_log`, `tls_handshake_offload`,
-`offload_threads` and `tls_ktls`. Everything else may be set globally (as a
-default for every site) or inside a `server { }` block.
+`pid_file`, `acme_renew_hook`, `module_dir`, `module_trust_dir`,
+`require_signed_modules`, `allow_unsigned_modules`, `module_timeout`,
+`module_shm_size`, `audit_log`, `tls_handshake_offload`, `offload_threads`
+and `tls_ktls`. Provider selections such as `lb_policy`, `cache_store`,
+`cache_policy` and `session_store` are also global. Everything else may be set
+globally (as a default for every site) or inside a `server { }` block.
 
 `include <path|glob>` loads another configuration file (or every match of a
 shell glob) at global or block scope; relative paths resolve against the
@@ -101,32 +106,34 @@ live in [`examples/core-only/`](../examples/core-only/README.md),
 [`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md), with a
 full SoftHSM/PKCS#11 TLS + active/passive WAF deployment in
 [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md); see
-[`docs/MODULES.md`](MODULES.md) for every module directive. A real
+[`MODULES.md`](MODULES.md) for every module directive. A real
 third-party WAF deployment (ModSecurity + OWASP Coraza + CRS under Minnow
 with HSM TLS) lives in
 [`examples/third-party-waf/`](../examples/third-party-waf/README.md).
 
-`minnow reload` stages config/modules per worker, then commits or aborts the
-transaction across all workers as a unit; failed module compiles keep the
-previous config active everywhere. `minnow module list [--json]`, `module
-info <name>`, `module validate <path>` and `module reload [config]` expose
-module metadata/validation, admin `module load`/`unload` (unreferenced module
-overlay committed across workers) and atomic `module reload`/config reload;
-configured modules are activated/unplugged via their config block and reload. Module host APIs include async request hooks, a
-cross-worker shared KV store, shared SHM arena, Prometheus module metrics,
-W3C trace context/span and audit-log APIs, an HTTP/1.1+HTTP/2 module client
-(h2c and TLS ALPN h2 with pooling/streaming/cancellation), external crypto
-providers/codecs, STREAM phase SSE/WebSocket frame hooks and TLS_HELLO
-SNI/ALPN selection hooks. See
-`docs/MODULES.md` for the module catalog, configuration directives, security
-model and the public module ABI. The optional `wasm` module hosts sandboxed
-WebAssembly filters configured with `wasm_path`, `backend`
+`minnow reload` stages configuration and modules per worker, then commits or
+aborts the transaction across all workers as a unit. Failed module compilation
+keeps the previous configuration active everywhere. `minnow module list
+[--json]`, `module info <name>`, `module validate <path>` and `module reload
+[config]` expose module metadata and validation; admin `module load`/`unload`
+manages an unreferenced module overlay committed across workers, and
+configured modules are activated or removed through their configuration block
+plus reload. Module host APIs include async request hooks, a cross-worker
+shared KV store, shared-memory arena, Prometheus metrics, W3C trace
+context/spans and audit logs, an HTTP/1.1+HTTP/2 module client (h2c and TLS
+ALPN h2 with pooling, streaming and cancellation), external crypto providers
+and codecs, STREAM phase SSE/WebSocket frame hooks and TLS_HELLO SNI/ALPN
+selection hooks.
+
+See [`MODULES.md`](MODULES.md) for the module catalog, configuration
+directives, security model and lifecycle. The optional `wasm` module hosts
+sandboxed WebAssembly filters configured with `wasm_path`, `backend`
 (`auto|interpreter|component|proxy_wasm`), `fuel`, `memory_pages`,
 `max_wasm_bytes`, `timeout_ms`, `max_instances`, `cache_dir` and an `allow`
 capability list (including `metrics` and `async`). Component/WASI 0.3 and
 Proxy-Wasm backends use the optional `libminnow_wasmtime.so` helper built by
 `make module-wasmtime`; interpreter-only builds remain dependency-free. See
-`docs/MODULES.md` and `docs/adr/0006-wasm-host.md`.
+[`WASM.md`](WASM.md) for the WebAssembly host reference.
 
 ## Server block
 
@@ -262,8 +269,8 @@ The master checks the first site’s `tls_cert` mtime every 60 seconds. When it
 changes (for example after a renewal), it triggers a config reload so workers
 load the new certificate, and runs `acme_renew_hook` if configured. The admin
 commands `acme list`, `acme clear` and `cache flush [site]` manage challenges
-and the static cache at runtime. See `docs/ACME.md` for a production workflow
-and the local Pebble-based ACME/PKI simulation.
+and the static cache at runtime. See [`ACME.md`](ACME.md) for a production workflow and the local
+Pebble-based ACME/PKI simulation.
 
 ### API gateway
 

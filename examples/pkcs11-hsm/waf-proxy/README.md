@@ -70,4 +70,4 @@ python3 ../scripts/soc-summary.py \
 The full end-to-end probe (`sh ../scripts/probe.sh`) verifies active blocking,
 passive alerting, ML-DSA WAF TLS, SOC JSONL contents and Prometheus counters.
 See [`../README.md`](../README.md) for configuration, architecture and
-evidence details.
+verification details.

@@ -238,7 +238,7 @@ def main():
     slots_out = run([os.environ["HSM_UTIL"], "--show-slots"], timeout=30).stdout
     tokens_seen = set(re.findall(r"Label:\s*(\S+)", slots_out))
     required_tokens = {p11[f"{pre}_TOKEN"] for pre in IDENTITIES} | {"JanusTestToken"}
-    check("SoftHSM runtime has JanusTestToken + 5 WAF/app tokens on separate slots",
+    check("bundled SoftHSM store has base token + 5 WAF/app tokens on separate slots",
           required_tokens <= tokens_seen, sorted(tokens_seen))
     check("all 5 key identities use distinct SoftHSM slots",
           len({p11[f"{pre}_SLOT_ID"] for pre in IDENTITIES}) == len(IDENTITIES),

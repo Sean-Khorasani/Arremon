@@ -48,29 +48,29 @@ python3 test/examples_probe.py ./minnow
 ```
 
 For a hardware-security-module deployment, see
-[`pkcs11-hsm/`](pkcs11-hsm/README.md): a SoftHSM2 runtime copied from Janus
-CryptoBOM, ECDSA and ML-DSA keys generated through Minnow's PKCS#11 module in
-seven separate slots, manual CSR → demo CA → X.509 HSM objects plus local
-Pebble ACME issuance/renewal, and a Minnow WAF reverse proxy with active
-(block + SOC log) and passive (alert + SOC log) modes. It has its own
-`sh examples/pkcs11-hsm/scripts/setup.sh` and `scripts/probe.sh` because it
-needs an OpenSSL ≥ 3.5 CLI/toolchain, Go for Pebble and the copied SoftHSM
-runtime; `examples/run_all.sh` does not auto-start it.
+[`pkcs11-hsm/`](pkcs11-hsm/README.md): a bundled SoftHSM 2.7.0 PQC runtime,
+ECDSA and ML-DSA keys generated through Minnow's PKCS#11 module in seven
+separate slots, manual CSR → demo CA → X.509 HSM objects plus local Pebble
+ACME issuance/renewal, and a Minnow WAF reverse proxy with active (block + SOC
+log) and passive (alert + SOC log) modes. It has its own
+`scripts/setup.sh` and `scripts/probe.sh` because it needs an OpenSSL ≥ 3.5
+CLI/toolchain, Go for Pebble and the bundled SoftHSM runtime;
+`examples/run_all.sh` does not auto-start it.
 
 For third-party WAF offload, see
 [`third-party-waf/`](third-party-waf/README.md): a user-interactive,
 deliberately vulnerable app behind Minnow TLS listeners whose private keys are
-in SoftHSM, protected by real **ModSecurity 3** (`libmodsecurity`) and
-**OWASP Coraza** (`libcoraza`) modules loaded through Minnow's native module
-ABI, each with active (block) and detect-only (alert/log) listeners running
-OWASP CRS 4.32.0. The folder includes a deep [`docs/waf-research.md`](third-party-waf/docs/waf-research.md)
-comparison of the top five open-source WAF projects, a built-in live test
-matrix UI, JSONL SOC logs, Prometheus metrics and a 156-check `scripts/probe.sh`.
-It builds/fetches its third-party libraries into the git-ignored
-`local/third-party-waf/` cache and has its own `setup.sh`/`start.sh`/`stop-all.sh`.
-The paired [`embedded-waf/`](embedded-waf/README.md) example runs the same
-15-case browser test matrix against Minnow's in-tree `waf` module active/passive
-with no third-party engine or HSM dependency.
+in SoftHSM, protected by **ModSecurity 3** (`libmodsecurity`) and **OWASP
+Coraza** (`libcoraza`) modules loaded through Minnow's native module ABI, each
+with active (block) and detect-only (alert/log) listeners running OWASP CRS
+4.32.0. The folder includes an integration architecture document
+([`docs/architecture.md`](third-party-waf/docs/architecture.md)), a built-in
+live test matrix UI, JSONL SOC logs, Prometheus metrics and automated probe.
+Third-party libraries are built or cached in the git-ignored local build
+cache; the example provides `setup.sh`, `start.sh` and `stop-all.sh`. The
+paired [`embedded-waf/`](embedded-waf/README.md) example runs the same 15-case
+browser test matrix against Minnow's in-tree `waf` module active/passive with
+no third-party engine or HSM dependency.
 
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
@@ -140,8 +140,8 @@ documented in [`../docs/MODULES.md`](../docs/MODULES.md).
 
 Run `sh examples/tls_pq_demo/start.sh pq` only with Minnow built against
 OpenSSL ≥ 3.5 (`make clean && make TLS_BACKEND=openssl
-OPENSSL_PREFIX=$HOME/.local/openssl-4.1.1`); the default `start.sh` mode uses
-classical certificates and works on either TLS backend. `tls_pq_demo` and
+OPENSSL_PREFIX=/path/to/openssl`); the default `start.sh` mode uses classical
+certificates and works on either TLS backend. `tls_pq_demo` and
 `microservices_gateway` generate or ship self-signed certificates for local
 demos; use `--cacert` or `-k` with curl.
 

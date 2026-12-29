@@ -6,8 +6,8 @@
  * first 2 ENCAP, 1 positive + 1 negative DECAPS, 1 positive + 1 negative
  * DKCHECK, 1 positive + 1 negative EKCHECK per parameter set.
  *
- * Generated file - do not edit by hand. Regenerate by re-running the
- * extraction + header-generation steps described in PHASE3_PROGRESS.md.
+ * Generated file - do not edit by hand. Regenerate with the repository
+ * ACVP vector extraction and header-generation tooling.
  */
 #ifndef VECTORS_MLKEM_H
 #define VECTORS_MLKEM_H

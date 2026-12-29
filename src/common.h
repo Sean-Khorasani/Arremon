@@ -201,7 +201,7 @@ typedef struct {
     int tls_cert_pq_line, tls_key_pq_line;
     int tls_min_line, tls_alpn_line, tls_tickets_line;
     int tls_first_line;          /* first explicit TLS directive in scope */
-    /* HTTP/2 (Phase 4): toggles h2/h2c serving on this site and its limits. */
+    /* HTTP/2: toggles h2/h2c serving on this site and its limits. */
     int http2;                   /* 1 = serve HTTP/2 */
     unsigned http2_max_streams;  /* concurrent stream cap, 0 = unset */
     size_t http2_max_header_list;/* header-list cap in octets, 0 = unset */
@@ -246,7 +246,7 @@ typedef struct {
     unsigned log_format;           /* MF_LOG_FORMAT_COMMON or MF_LOG_FORMAT_JSON */
 
     int http2_max_header_list_line;
-    /* Phase 5 compression & precompressed sidecars (per-site, inheritable). */
+    /* Dynamic compression and precompressed sidecars (per-site, inheritable). */
     int gzip;                    /* dynamic gzip compression enabled */
     unsigned gzip_level;         /* compressor effort 1..9 */
     size_t gzip_min_size;        /* min uncompressed size for dynamic gzip */

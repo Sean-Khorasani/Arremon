@@ -1,6 +1,6 @@
 #!/bin/sh
-# Initialize (or reset) the example's SoftHSM token store using the copied
-# Janus CryptoBOM SoftHSM 2.7.0 runtime, and create five example tokens.
+# Initialize (or reset) the example's SoftHSM token store using the bundled
+# SoftHSM 2.7.0 runtime, and create five example tokens.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"

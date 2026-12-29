@@ -1,20 +1,23 @@
 # Minnow Modules
 
-Minnow 0.8+ has a native, hot-pluggable module system. Core stays a small
-single binary; optional capabilities (WAF, ACME, OIDC/JWT, LDAP, PKCS#11
-crypto providers, OpenTelemetry export, forward-auth, regex rewriting,
-dynamic Brotli/Zstd, WebTransport handlers) are modules loaded from
-`module_dir` and enabled by `module <name> { ... }` configuration blocks.
+Minnow supports hot-pluggable optional modules while keeping the core binary
+small and single-purpose. A module is a shared library loaded from
+`module_dir` and enabled with a `module <name> { ... }` configuration block.
+Modules provide capabilities such as WAF inspection, ACME issuance,
+OIDC/JWT and browser authentication, LDAP integration, PKCS#11 crypto
+providers, OpenTelemetry export, forward-auth sidecars, regex routing,
+dynamic compression, WebTransport handlers, load balancing, caching, session
+storage, upstream protocols and sandboxed WebAssembly filters.
 
-Modules are optional: a core-only build (`make`) has no module dependencies.
-`make modules` builds the first-party modules into `build/modules/`:
+A core-only build (`make`) has no module dependencies. `make modules` builds
+the first-party modules into `build/modules/`:
 
 ```sh
-make                      # core binary (mbedTLS by default)
-make modules              # build + manifest all first-party modules
-make module-wasm          # build only the optional sandboxed wasm host module
-make module-wasmtime      # optional wasmtime component/Proxy-Wasm helper + fixtures (Rust/Cargo)
-make test                 # builds modules, runs core + module probes
+make                      # core binary (vendored mbedTLS by default)
+make modules              # build shared modules and manifests
+make module-wasm          # build the optional sandboxed WebAssembly host
+make module-wasmtime      # optional wasmtime component/Proxy-Wasm helper (Rust/Cargo)
+make test                 # run core, module and example test suites
 ```
 
 ## Core-only vs modular examples
@@ -45,9 +48,11 @@ python3 test/examples_probe.py ./minnow  # automated smoke test of all three
 ```
 
 The example scripts honor `MINNOW_BIN=/path/to/minnow` (default
-`<repo>/minnow`) and only free the ports they own. Release bundles mirror the
-first two examples as `core-only` and `modular-static`; the other release
-bundles are `static-site`, `web-app`, `api-gateway` and `reverse-proxy`.
+`<repo>/minnow`) and only free the ports they own. Self-contained release
+bundles are also available for `core-only`, `modular-static`, `embedded-waf`,
+`third-party-waf`, `pkcs11-hsm`, `static-site`, `web-app`, `api-gateway`,
+`reverse-proxy`, `tls-pq-demo`, `dict-delta-demo` and
+`zero-downtime-reload`.
 
 ## Build artifacts
 
@@ -65,45 +70,36 @@ Set `MODULE_SIGNING_KEY=/path/to/ed25519.pem` (and optionally
 Modules include only the public ABI headers under `include/minnow/`. Optional
 libraries are dependencies of individual modules, never core:
 
-| Module | Source | Optional dependency |
+| Module | Source | Dependency / notes |
 |---|---|---|
-| `waf` | `modules/waf` | none (built-in rule engine) |
-| `acme` | `modules/acme` | OpenSSL `libssl`/`libcrypto` (compiled with module build) |
-| `auth_basic` | `modules/auth_basic` | none |
-| `oidc` | `modules/auth_oidc` | `libcrypto` (JWT/JWKS verification) |
-| `auth_ldap` | `modules/auth_ldap` | `dlopen("libldap.so.2")` at runtime |
-| `pkcs11` | `modules/pkcs11` | PKCS#11 provider `.so` loaded at runtime (e.g. SoftHSM2) |
-| `otel` | `modules/otel` | none |
-| `extproc` | `modules/extproc` | none |
-| `codec_brotli`, `codec_zstd` | `modules/codec_*` | `dlopen` `libbrotlienc` / `libzstd` |
+| `waf` | `modules/waf` | Built-in rule engine; no third-party dependency |
+| `acme` | `modules/acme` | OpenSSL `libssl`/`libcrypto` |
+| `auth_basic` | `modules/auth_basic` | None |
+| `oidc` | `modules/auth_oidc` | `libcrypto` for JWT/JWKS verification |
+| `auth_ldap` | `modules/auth_ldap` | Runtime `dlopen("libldap.so.2")` |
+| `pkcs11` | `modules/pkcs11` | Runtime PKCS#11 provider library (for example SoftHSM2) |
+| `otel` | `modules/otel` | None |
+| `extproc` | `modules/extproc` | None |
+| `codec_brotli`, `codec_zstd` | `modules/codec_*` | Runtime `dlopen` of `libbrotlienc` / `libzstd` |
 | `regex` | `modules/regex` | `libpcre2-8` |
-| `geoip` | `modules/geoip` | none (static CIDR/geo policy file) |
-| `log_http` | `modules/log_http` | `-lpthread` (host blocking HTTP client in background thread) |
-| `lb_policy` | `modules/lb_policy` | none (least_conn and hash proxy-pool policies) |
-| `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
-| `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
-| `modsecurity` | `modules/modsecurity` | optional `dlopen("libmodsecurity3.so.3")` at runtime; `-ldl` only |
-| `coraza` | `modules/coraza` | optional `dlopen("libcoraza.so")` (OWASP Coraza C ABI) at runtime; `-ldl` only |
-| `secret_vault` | `modules/secret_vault` | none (host blocking HTTP client; `vault:<path>#<field>` provider) |
-| `ratelimit_shared` | `modules/ratelimit_shared` | none (cross-worker SHM KV fixed-window limiter) |
-| `wt_proxy` | `modules/wt_proxy` | none (WebTransport stream/datagram UDP upstream proxy) |
-| `session_redis` | `modules/session_redis` | `-lssl -lcrypto -lpthread` (RESP session store over TCP/TLS on host offload pool) |
-| `scgi` | `modules/scgi` | none (SCGI upstream protocol provider) |
-| `uwsgi` | `modules/uwsgi` | none (uWSGI upstream protocol provider) |
-| `ajp` | `modules/ajp` | none (AJP/1.3 upstream protocol provider) |
-| `wt_echo` | `modules/wt_echo` | none |
-| `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
-| `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
-| `test_crypto` | `modules/test_crypto` | fixture crypto provider with configurable sign latency (libcrypto) |
-| `test_http_client` | `modules/test_http_client` | host HTTP/2 + streaming client fixture used by `test/module_probe.py` |
-| `test_obs` | `modules/test_obs` | SHM arena, metrics, trace and audit fixture used by `test/module_probe.py` |
-| `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
-| `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
-| `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
-| `test_tls_hello` | `modules/test_tls_hello` | TLS_HELLO phase SNI/ALPN fixture used by `test/module_probe.py` |
-| `test_request_body` | `modules/test_request_body` | non-buffered REQUEST_BODY chunk fixture used by `test/module_probe.py` |
-| `test_session` | `modules/test_session` | session store host API fixture used by `test/module_probe.py` |
-| `test_secret` | `modules/test_secret` | secret resolver host API fixture used by `test/module_probe.py` |
+| `geoip` | `modules/geoip` | None (static CIDR/geo policy file) |
+| `log_http` | `modules/log_http` | `pthread` (background HTTP webhook sender) |
+| `lb_policy` | `modules/lb_policy` | None (`least_conn` and `hash` proxy-pool policies) |
+| `cache_disk` | `modules/cache_disk` | `pthread` (disk-backed proxy cache with async writer) |
+| `cache_policy` | `modules/cache_policy` | None (`Cache-Control`/`Set-Cookie`/`Vary` policies) |
+| `modsecurity` | `modules/modsecurity` | Runtime `dlopen("libmodsecurity3.so.3")`; `-ldl` only |
+| `coraza` | `modules/coraza` | Runtime `dlopen("libcoraza.so")`; `-ldl` only |
+| `secret_vault` | `modules/secret_vault` | None (Vault KV provider over host HTTP client) |
+| `ratelimit_shared` | `modules/ratelimit_shared` | None (cross-worker shared-memory rate limiter) |
+| `wt_proxy` | `modules/wt_proxy` | None (WebTransport stream/datagram UDP proxy) |
+| `session_redis` | `modules/session_redis` | `libssl`, `libcrypto`, `pthread` |
+| `scgi`, `uwsgi`, `ajp` | `modules/{scgi,uwsgi,ajp}` | None (upstream protocol providers) |
+| `wt_echo` | `modules/wt_echo` | None |
+| `wasm` | `modules/wasm` | None for interpreter; optional `libminnow_wasmtime.so` helper for components and Proxy-Wasm |
+
+The build also produces development-only `test_*` fixture modules used by the
+integration suite. They are not required in production deployments.
+
 
 ## Configuration
 
@@ -151,8 +147,8 @@ server {
   `scripts/sign_module_manifest.sh <module.so> <key_id> <key.pem>`.
 * `minnow -t <config>` loads and validates module blocks (and runs module
   threads/background work if configured; use a test config where relevant).
-  `--dump-config` currently dumps core configuration only and omits raw module
-  blocks, so module secrets cannot leak through it.
+  `--dump-config` prints core configuration only and omits raw module blocks,
+  so module secrets cannot leak through it.
 
 ## Hot reload and lifecycle
 
@@ -208,21 +204,20 @@ runs after routing and before a backend request is constructed
 (request/path/header mutation or deny). The `STREAM` phase inspects/rewrites
 streaming HTTP response bodies (SSE, gRPC, streamed proxy/FastCGI over
 HTTP/1.1, HTTP/2 and HTTP/3) and decoded WebSocket frames (HTTP/1.1 upgrade and
-HTTP/3 extended CONNECT); the `waf` module uses it for streamed response
-rewrites/blocking, and `test_stream` covers both body and frame transformations.
+HTTP/3 extended CONNECT); the `waf` module uses it for streamed response rewrites and blocking.
 The `TLS_HELLO` phase receives SNI and the client's offered ALPN list during
-the TLS handshake, can select another loaded site/certificate (both TLS
-backends) and select an offered ALPN protocol (OpenSSL backend); `test_tls_hello`
-covers this. `REQUEST_BODY` runs chunk-by-chunk on HTTP/2 and HTTP/3 DATA
-frames without requiring a buffered body (same-length in-place rewrite or deny
-with 403); the WAF uses it for incremental request inspection and
-`test_request_body` covers transforms/deny. HTTP/2 extended-CONNECT WebSocket
-tunnels are wired into the STREAM phase alongside H1/H3 tunnels.
+the TLS handshake, can select another loaded site/certificate on both TLS
+backends and select an offered ALPN protocol on OpenSSL. `REQUEST_BODY` runs
+chunk-by-chunk on HTTP/2 and HTTP/3 DATA frames without requiring a buffered
+body, supporting same-length in-place rewrites or denial with 403; the WAF
+uses it for incremental request inspection. HTTP/2 extended-CONNECT WebSocket
+tunnels are handled by the STREAM phase alongside HTTP/1.1 and HTTP/3
+tunnels.
 
 Host `kv_get`/`kv_set`/`kv_delete`/`kv_incr` expose a small shared-memory
-namespace/key store (256-byte max value, optional TTL, atomic int64 increment)
-that is consistent across workers and survives config reloads; `test_kv`
-exercises it in multi-worker tests.
+namespace/key store (256-byte maximum value, optional TTL and atomic int64
+increment) that is consistent across workers and survives configuration
+reloads.
 
 ## Module reference
 
@@ -278,14 +273,15 @@ module waf {
   response bodies and can rewrite or block them. Upstream certificate
   verification is controlled by `proxy_tls_verify` / `proxy_tls_ca` (never set
   `proxy_tls_verify 0` in production; use `proxy_tls_ca` with the real CA).
-  Verified end-to-end in `test/module_probe.py` and in
-  [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md), which has 15
-  advanced rules, active/passive WAFs, SOC JSONL logs and metrics.
-* Limitations: streaming/long-lived responses (SSE, WebSocket, responses above
-  the proxy's ~256 KiB buffering threshold) are not body-inspected or
-  rewritten; request bodies are buffered when a request filter is active.
-  ModSecurity/CRS rule compatibility is not bundled — use the rule model above
-  or place a Coraza/ModSecurity sidecar behind `extproc`.
+  See [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a
+  complete example with 15 structured rules, active/passive WAF proxies, SOC
+  JSONL logs and Prometheus metrics.
+* Response inspection applies to buffered responses and to streamed response
+  bodies when configured through the streaming filter phase; bodies requiring
+  full buffering are subject to the core/proxy buffering thresholds. This
+  module implements Minnow's structured WAF rule model and is not a
+  ModSecurity/CRS SecLang engine; use `modsecurity` or `coraza` for CRS rule
+  compatibility.
 
 ### `modsecurity` — optional native libmodsecurity3 bridge
 
@@ -318,12 +314,9 @@ counters `minnow_module_modsecurity_requests_total`,
 `minnow_module_modsecurity_interventions_total` and
 `minnow_module_modsecurity_blocked_total` are registered when the host metrics
 API is available. Missing libraries or unreadable rules fail config compile
-with a clear module error. Integration tests use a deterministic mock
-`libmodsecurity3.so.3` fixture (`test/fixtures/mock_modsecurity.c`) to cover
-URI, request-body and response-body rules, detect mode, allow_path, metrics
-and error handling without requiring the third-party library. See
-[`examples/third-party-waf/`](../examples/third-party-waf/README.md) for a
-real libmodsecurity + OWASP CRS 4.32.0 HSM-TLS lab with ModSecurity and Coraza.
+with a clear module error. See [`examples/third-party-waf/`](../examples/third-party-waf/README.md) for
+a complete ModSecurity + OWASP CRS 4.32.0 HSM-TLS example with ModSecurity and
+Coraza.
 
 ### `coraza` — optional native libcoraza (OWASP Coraza) bridge
 
@@ -361,8 +354,8 @@ passive sensors (the module mode also suppresses answers in `detect` mode).
 Missing libraries or unreadable rule files fail config compile clearly. A
 real libcoraza + OWASP CRS 4.32.0 lab with active/detect HSM-TLS listeners is
 in [`examples/third-party-waf/`](../examples/third-party-waf/README.md);
-`test/module_probe.py` adds gated real-library integration checks when
-`local/third-party-waf/prefix/lib/libcoraza.so` is present.
+Integration tests run against a real `libcoraza` installation when one is
+available in the test environment.
 
 ### `acme` — ACME HTTP-01 issuance
 
@@ -401,11 +394,10 @@ module acme {
   local CA roots; certificate mtime changes trigger core's zero-downtime
   reload and `acme_renew_hook` (used by the example to re-import renewed
   certs into SoftHSM as X.509 objects with the same CKA_ID).
-* HTTP-01 only in this module version (no DNS-01 wildcard or TLS-ALPN-01 yet).
-  The legacy core `minnow --acme-issue` client remains available for
-  compatibility and is covered by `test/acme_c_probe.py`. See
-  [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a complete
-  HSM-backed ECDSA/ML-DSA ACME demo CA + auto-renewal example.
+* HTTP-01 is supported by this module; DNS-01 and TLS-ALPN-01 are outside its
+scope. The core `minnow --acme-issue` client remains available for direct
+issuance. See [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for
+a complete HSM-backed ECDSA/ML-DSA ACME demo CA and auto-renewal example.
 
 ### `auth_basic` — HTTP Basic authentication
 
@@ -556,9 +548,9 @@ Path/field characters are allowlisted and `..` is rejected. The core also
 resolves `file:<path>` (trailing CR/LF stripped) and `env:<NAME>` built-ins
 through `secret_resolve`; unknown schemes fail. Resolution uses the blocking
 host HTTP client and is intended for startup/config compile/background use,
-not high-rate per-request calls. Tests use a mock Vault server and the
-`test_secret` fixture to cover `file:`, `env:`, Vault KV v2 field selection,
-missing path/field/unknown scheme, and missing-token config rejection.
+not high-rate per-request calls. Integration tests cover `file:`, `env:`,
+Vault KV v2 field selection, missing path/field/unknown scheme and
+missing-token configuration rejection.
 
 ### `ratelimit_shared` — cross-worker fixed-window rate limiter
 
@@ -574,9 +566,9 @@ module ratelimit_shared {
 }
 ```
 
-Uses ABI v1.13 `host->kv_incr_ttl()` on the shared-memory KV store with a
-window-bucket key and TTL equal to the remaining window, so all workers
-enforce one atomic quota (verified with `workers 2`). Blocking returns `429`
+Uses `host->kv_incr_ttl()` on the shared-memory KV store with a window-bucket
+key and TTL equal to the remaining window, so all workers enforce one atomic
+quota. Blocking returns `429`
 with `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Remaining: 0`, and
 writes a `ratelimit_shared` audit event; detect mode logs/audits without
 blocking. Prometheus counters `minnow_module_ratelimit_requests_total` and
@@ -615,7 +607,7 @@ Key URIs select token/slot and object:
   CKA_ID and label. `crypto public-key` exports DER SubjectPublicKeyInfo for
   EC/RSA/ML-DSA.
 
-Admin test/ops commands:
+Administrative crypto commands:
 
 ```sh
 minnow module list
@@ -656,10 +648,9 @@ Core's OpenSSL TLS adapter uses the generic host crypto-provider API for
 handshake signatures (`ECDSA-RAW`, `RSA-RAW`, and `ML-DSA-xx` via the built-in
 `src/tls/tls_hsm_mldsa.c` OpenSSL provider); no PKCS#11-specific code is
 present in core. Requires an OpenSSL build (mbedTLS reports a clear
-configuration error). EC keys (P-256/P-384/P-521 per token/OpenSSL support)
-and RSA keys (TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS) are implemented and verified
-in `test/module_probe.py` with SoftHSM2; HSM-held ML-DSA TLS 1.3 keys need
-OpenSSL ≥ 3.5 and are exercised end-to-end in `examples/pkcs11-hsm`.
+configuration error). EC keys (P-256/P-384/P-521 per token/OpenSSL support) and RSA keys
+(TLS 1.2 PKCS#1/PSS and TLS 1.3 PSS) are supported. HSM-held ML-DSA TLS 1.3
+keys require OpenSSL ≥ 3.5 and are exercised in `examples/pkcs11-hsm`.
 
 With the default `tls_handshake_offload auto`, external-key handshakes run on
 the shared per-worker offload pool using OpenSSL memory BIOs
@@ -677,12 +668,9 @@ uses a mutex). External-key QUIC handshakes stay synchronous.
 kernel negotiates kTLS TX. Unsupported OpenSSL builds (for example a build
 configured `no-ktls`), kernels without TLS ULP, and mbedTLS fall back cleanly
 to userspace TLS. kTLS is not negotiated over memory-BIO offloaded external-key
-handshakes. `modules/test_crypto` is a latency-injecting fixture provider used
-by `test/module_probe.py` to verify event-loop responsiveness and timeout
-cleanup without requiring SoftHSM2. See
-[`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a full
-multi-slot SoftHSM demo with ECDSA/ML-DSA keygen, manual CSR/demo CA/X.509
-import and ACME.
+handshakes. See [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for a full
+multi-slot SoftHSM example with ECDSA/ML-DSA key generation, manual CSR/demo
+CA/X.509 import and ACME.
 
 ### `extproc` — forward-auth / external authorization client
 
@@ -905,8 +893,7 @@ TLS 1.2+, system or custom CA and hostname verification by default. The
 provider module generation is pinned until the async operation finishes.
 The shared configuration block is global-only; secrets are never logged.
 Downstream modules consume the store through host `session_get`,
-`session_set` and `session_delete` (see `test_session` fixture and
-`test_module_probe.py` checks).
+`session_set` and `session_delete` (see the module test suite).
 
 ### `scgi`, `uwsgi`, `ajp` — module upstream protocols
 
@@ -966,13 +953,12 @@ unidirectional stream chunks are forwarded one-way (echo replies are drained
 to keep the socket queue clean); client datagrams are proxied to the UDP
 backend and the reply returned via `wt_send_datagram`; FIN propagates on
 bidirectional streams. Server-initiated `open-uni:`/`open-bidi:` demo markers
-are preserved for compatibility with `test/http3_probe.py`. The UDP exchange
-is synchronous with `poll()` bounded by `timeout_ms` (intended for local or
-trusted low-latency backends). Configuration is global-only; missing
-`udp_upstream` or bad values fail config compile, and missing UDP connector
-setup fails cleanly. `test/http3_probe.py` loads `wt_proxy` against an
-in-process UDP echo backend and runs the WebTransport stream suite over
-HTTP/3.
+are preserved for protocol compatibility. The UDP exchange is synchronous
+with `poll()` bounded by `timeout_ms` (intended for local or trusted
+low-latency backends). Configuration is global-only; missing `udp_upstream` or
+invalid values fail configuration compile, and missing UDP connector setup
+fails cleanly. Integration tests exercise `wt_proxy` against an in-process
+UDP backend over HTTP/3.
 
 ### `wasm` — sandboxed WebAssembly filter host
 
@@ -1090,13 +1076,12 @@ fail closed.
 **Example template**: `sdk/examples/rust-filter/` is a complete Rust guest
 implementing all hooks, async `wait-ms`, streaming body transforms, KV/log/
 metrics and response replacement. `sdk/examples/js-filter/` documents the
-optional jco/ComponentizeJS workflow. `test/module_probe.py` builds/runs the
-prebuilt fixtures under `build/wasm/` when `make module-wasmtime` has been
-run, and skips them with an explicit message otherwise.
+optional jco/ComponentizeJS workflow. Module integration tests build and run
+the component and Proxy-Wasm fixtures when `make module-wasmtime` has been
+run and skip them with an explicit message otherwise.
 
-See `docs/adr/0006-wasm-host.md` for the full ABI/backends, `test/wasm_asm.py`
-for stdlib-only interpreter fixtures, and `test/fixtures/` for component and
-Proxy-Wasm sources.
+See [`WASM.md`](WASM.md) for the complete host ABI, backend details,
+limits and SDK information.
 
 ## Security and trust model
 
@@ -1106,8 +1091,9 @@ Proxy-Wasm sources.
   `allow_unsigned_modules 1` is for development/testing only.
 * Modules never run in the master process; a module crash kills only the
   worker serving it (master restarts the worker).
-* Module secrets (PINs, bind passwords, API keys) are currently read from the
-  module block; keep config permissions tight. Do not put secrets in logs;
+* Module secrets (PINs, bind passwords, API keys) are read from the module
+  configuration block or explicit secret files; keep configuration and secret
+  file permissions tight. Do not put secrets in logs;
   module log calls are explicit messages only.
 * Worker privilege drop (`user`/`group`/`chroot`) applies to module workers.
   Files a module needs (HSM library, cert/key paths, ACME webroot) must remain
@@ -1118,26 +1104,22 @@ Proxy-Wasm sources.
   native module and must be installed from a trusted, preferably signed
   manifest like the other first-party modules.
 
-## Testing
+## Verification
 
 ```sh
 make modules
-python3 test/module_probe.py ./minnow
 minnow -t path/to/with-modules.conf
+python3 test/module_probe.py ./minnow
 ```
 
-`test/module_probe.py` covers the module ABI, loader/signed-manifest checks,
-two-phase multi-worker hot reload (including abort-on-stage-failure), header
-and response hooks, async pause/resume with event-loop responsiveness/timeout,
-WAF request+response and TLS-to-TLS MITM reverse proxy, HTTP/2 hooks and async
-resume, Basic/OIDC/JWT/LDAP auth, non-blocking forward-auth, PKCS#11 with
-SoftHSM2 (crypto sign/verify + external EC/RSA TLS keys on OpenSSL builds;
-mbedTLS skips those two checks with explicit skip lines), OpenTelemetry
-export, Brotli/Zstd modules, regex rewriting/deny, sandboxed WASM filter
-hosting (header/body hostcalls, capability allowlist, fuel trap containment,
-compile-time validation, binary hot reload/failed reload rollback), and ACME
-module issuance against Pebble when available. It is integrated into
-`make test`.
+The module test suite covers the public ABI, loader and signed-manifest
+verification, two-phase multi-worker reload and rollback, filter phases,
+async request handling and timeouts, WAF and third-party WAF bridges, auth
+modules, PKCS#11/SoftHSM, external-key TLS and handshake offload, kTLS
+fallback, HTTP/2 module client, observability APIs, codecs, regex, WASM
+backends and ACME issuance. Optional tools and libraries are skipped with an
+explicit message when unavailable. See [`TESTING.md`](TESTING.md) for the full
+test matrix and prerequisites.
 
 ## ABI for module developers
 
@@ -1150,12 +1132,14 @@ MF_EXPORT const mf_module_desc *mf_module_entry_v1(uint32_t host_abi_major,
 ```
 
 `init(host, &ctx, err)` registers interfaces via `host->register_filter`,
-`register_codec`, `register_crypto`, or `register_wt`; `configure` receives
-each raw `module <name> { ... }` block; filter `compile` receives the global
-and site blocks and returns an opaque per-site config. Hooks are synchronous;
-memory is allocated through host functions; `free_site_cfg` and `shutdown`
-must release everything. See `docs/ABI.md` and the example modules under
-`modules/`.
+`register_codec`, `register_crypto`, `register_wt` and the provider
+registration APIs; `configure` receives each raw `module <name> { ... }` block;
+filter `compile` receives the global and site blocks and returns an opaque
+per-site configuration. Hooks run on the event-loop thread unless an
+interface explicitly permits async/offload execution; memory is allocated
+through host functions; `free_site_cfg` and `shutdown` must release
+everything. See [`ABI.md`](ABI.md), [`ARCHITECTURE.md`](ARCHITECTURE.md) and
+the example modules under `modules/`.
 
 ### Host observability and SHM APIs
 
@@ -1166,16 +1150,19 @@ histograms (`metric_*`, rendered on `metrics_path` as
 `minnow_module_<name>`), extract/generate W3C trace context and child spans
 (`trace_*`, including `trace_inject_upstream` for proxy/FastCGI upstreams),
 and append audit JSONL records with `audit_event` to the global `audit_log`
-file. All are accessed via the public `include/minnow/abi.h` ABI (v1.8, which adds
-request-header enumeration for async/WASM snapshotting). See `docs/ABI.md` for
-signatures and semantics.
+file. All are accessed through the public `include/minnow/` API; see
+[`ABI.md`](ABI.md) for signatures and semantics.
 
-## Deliberately not done yet
+## Scope and limitations
 
-* K8s/Gateway API integration, disk cache, session store and additional niche
-  modules from the long-range plan.
-* Full Proxy-Wasm async callout/control-plane ABI surface: the adapter
-  supports common synchronous HTTP header/body filters with fail-closed stubs
-  for Envoy-only hostcalls (see ADR 0006).
-* JavaScript component toolchain is documented as an external jco/ComponentizeJS
-  workflow rather than bundled in CI.
+- Envoy `ext_authz` gRPC and streaming `ext_proc` protocols are not
+  implemented by `extproc`; it uses the documented HTTP forward-auth model.
+- The WASM interpreter supports the WebAssembly 1.0 MVP subset described in
+  [`WASM.md`](WASM.md). Component, Proxy-Wasm and optional JavaScript tooling
+  follow the limits documented there; Envoy-only Proxy-Wasm async/control-plane
+  calls fail closed.
+- ACME module issuance uses HTTP-01. DNS-01 and TLS-ALPN-01 are not part of
+  the module.
+- External-key QUIC handshakes execute synchronously; kTLS is not used for
+  memory-BIO offloaded handshakes.
+- Kubernetes/Gateway API control-plane integration is outside Minnow itself.

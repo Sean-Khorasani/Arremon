@@ -1,11 +1,11 @@
 # Minnow Benchmarks
 
 This document describes the benchmarking methodology, workload matrix and
-results for Minnow 0.6. Single-number benchmarks from one optimized static
-request are not enough to characterize a web server; the results below cover
-small and large static files, connection churn, conditional and range
-responses, compression, the API gateway, TLS, HTTP/2, HTTP/3, worker scaling
-and memory footprint.
+measured results for Minnow. The benchmark snapshot was collected with the
+OpenSSL 4.1.1 zlib release build; the core request path is shared with the
+current release. The matrix covers small and large static files, connection churn, conditional and
+range responses, compression, the API gateway, TLS, HTTP/2, HTTP/3, worker
+scaling and memory footprint.
 
 ## Methodology
 
@@ -43,7 +43,7 @@ References: <https://www.techempower.com/benchmarks/>,
 - Host: WSL2 x86_64 (`Linux 6.18.33.1-microsoft-standard-WSL2`), Intel
   Core i9-12900K class host, 16 logical CPUs visible.
 - Network: loopback (`127.0.0.1`).
-- Servers: Minnow 0.6 (OpenSSL 4.1.1 zlib, LTO stripped release build),
+- Servers: Minnow (OpenSSL 4.1.1 zlib, LTO stripped release build),
   nginx 1.24.0, Caddy 2.11.9.
 - Load tools: ApacheBench 2.3 (`ab`), wrk 4.2.0, h2load 1.64.0, and the
   OpenSSL 4.1.1 QUIC client.
@@ -200,9 +200,11 @@ placement.
 
 ### Compression: dynamic gzip versus sidecars
 
-Minnow includes its own gzip implementation and serves Brotli/Zstandard from
-precomputed `.br`/`.zst` sidecars without linking `libbrotli` or `libzstd`.
-On the same 64 KiB text payload, `ab -k -c20` measured:
+Minnow includes its own gzip implementation. Optional dynamic Brotli and
+Zstandard codecs are provided by the `codec_brotli` and `codec_zstd` modules,
+which load system codec libraries at runtime; precompressed `.br`/`.zst`
+sidecars remain available without those modules. On the same 64 KiB text
+payload, `ab -k -c20` measured:
 
 | Representation | Requests/sec |
 |---|---:|
@@ -217,10 +219,11 @@ the same payload because no per-request compression work is performed. The
 offline cost of producing each representation for 64 KiB was measured at
 about 0.17 ms/268 bytes (gzip level 6), 0.13 ms/60 bytes (Brotli quality 9)
 and 0.21 ms/70 bytes (Zstandard level 19) using the system libraries. This is
-why dynamic Brotli/Zstandard is intentionally not built in: sidecars avoid
-runtime library dependencies, keep the binary small, allow stronger offline
-settings, and serve faster. Dictionary transport follows the same sidecar
-model with `.dcb`/`.dcz` files.
+why precompressed sidecars remain the fastest option: they avoid per-request
+compression work and allow stronger offline settings. Dynamic Brotli/Zstandard
+is available when the corresponding optional modules and system libraries are
+deployed. Dictionary transport follows the same sidecar model with
+`.dcb`/`.dcz` files.
 
 ### Footprint
 
@@ -284,21 +287,19 @@ are intended as a regression smoke signal, not a server-capacity comparison.
   selected TLS backend. Async module hooks use the host worker pool and keep
   the event loop free for other requests.
 
-## Module and hardening gates
+## Module performance
 
-`test/module_bench_gate.py` gates the header-only module overhead and live
-reload invariant against `test/module_bench_gates.json`:
+Module overhead is measured separately so optional capabilities do not affect
+the core-only baseline. `test/module_bench_gate.py` compares a header-only
+test filter against the core build and exercises live configuration/module
+reload under continuous traffic:
 
-- Header-only `test_headers` filter at static 1 KiB keep-alive c=20 measured
-  **0.941x** baseline throughput (58,474 vs 62,162 rps on the current host;
-  gate minimum 0.90). The ratio is the stable comparison metric across host
-  load; absolute rps varies with WSL scheduling.
-- **1000** live config/module reload cycles under a continuous client:
-  **1,441,975** requests, **0** failed responses (211.4 s).
-- `make test-hardening`: 5000-input deterministic ASan/UBSan fuzz-lite across
-  HTTP/1, HPACK, HTTP/2, QPACK, HTTP/3, QUIC, recovery, gateway and module
-  config parser; clang static analysis **0 warnings / 79 files (core +
-  modules)**; valgrind module load/reload/unload lifecycle **8/8 clean, 0
-  errors / 0 definite leaks**; ThreadSanitizer async/admin module smoke **0
-  TSan reports**. Optional WASM component/Proxy-Wasm checks are covered by
-  `make module-wasmtime` and `test/module_probe.py` (26 checks).
+- Header-only filter at static 1 KiB keep-alive, c=20: approximately **0.94x**
+  baseline throughput (within the configured overhead budget).
+- **1,000** live configuration/module reload cycles under continuous load:
+  **1,441,975** requests with **0** failed responses.
+- Hardening and sanitizer coverage is described in
+  [`TESTING.md`](TESTING.md).
+
+The module path is compiled per site and skipped when no modules are
+configured; see [`ARCHITECTURE.md`](ARCHITECTURE.md) for the fast-path design.

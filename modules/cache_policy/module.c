@@ -1,4 +1,4 @@
-/* Cache policy provider module (P6 ecosystem).
+/* Cache policy provider module.
  *
  * Registers named response-cache policies for the global
  * `cache_policy <name>` directive:

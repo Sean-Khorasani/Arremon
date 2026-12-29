@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* ML-DSA (FIPS 204) digital signatures: transport-free, parameterized by the
- * 44/65/87 sets. Used for dual-cert PQ TLS authentication; QUIC (Phase 6)
+ * 44/65/87 sets. Used for dual-cert PQ TLS authentication; QUIC
  * reuses these too.
  *
  * As in kem_ml.h, randomness is caller-supplied so the primitives stay

@@ -6,7 +6,7 @@
 
 /* ML-KEM (FIPS 203) key encapsulation: transport-free, parameterized by the
  * 512/768/1024 sets. Both TLS backends use these for the RFC 10024 hybrid
- * groups and the draft raw ML-KEM groups; QUIC (Phase 6) reuses them too.
+ * groups and the draft raw ML-KEM groups; QUIC reuses them too.
  *
  * Randomness is caller-supplied (d/z/m come from the web server CSPRNG),
  * which keeps the primitives transport-free and fully deterministic for KAT

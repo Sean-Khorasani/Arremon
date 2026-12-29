@@ -234,7 +234,8 @@ rejects hash-only manifests. Configuration reloads stage and commit module
 changes atomically across workers, and request hooks can pause asynchronously
 (bounded by
 .BR module_timeout ).
-See docs/MODULES.md and docs/ABI.md for details.
+See docs/ARCHITECTURE.md, docs/MODULES.md, docs/ABI.md and docs/WASM.md for
+details.
 .SH FILES
 .TP
 .I minnow.conf
@@ -275,7 +276,12 @@ secrets are expanded at configuration load time.
 .I minnow.conf
 (default configuration example),
 .I README.md
+.I docs/ARCHITECTURE.md
 .I docs/CONFIG.md
+.I docs/OPERATIONS.md
+.I docs/MODULES.md
+.I docs/ABI.md
+.I docs/WASM.md
 .I docs/ACME.md
 .I docs/TESTING.md
 .I docs/BENCHMARKS.md

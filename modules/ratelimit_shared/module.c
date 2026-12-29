@@ -1,4 +1,4 @@
-/* Cross-worker shared fixed-window rate limiter module (P6 ecosystem).
+/* Cross-worker shared fixed-window rate limiter module.
  *
  * Uses host->kv_incr_ttl() (ABI v1.13) to atomically count requests per
  * window bucket in the shared-memory KV store, so all workers enforce one

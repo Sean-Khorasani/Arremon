@@ -19,30 +19,29 @@ five HTTPS listeners:
 | Coraza detect-only | `https://localhost:10447/` | `waf-coraza-detect-ec` / `24` | **detect + alert only**, pass traffic |
 
 All five private keys live in separate **SoftHSM tokens** (user PIN `1234`,
-SO PIN `5678`) from the Janus CryptoBOM SoftHSM 2.7.0 PQC runtime shared with
+SO PIN `5678`) in the bundled SoftHSM 2.7.0 PQC runtime shared with
 [`../pkcs11-hsm/hsm`](../pkcs11-hsm/hsm). The matching X.509 certificates are
 issued by a local demo CA from HSM-signed CSRs and imported back into the
 same token with the **same CKA_ID**. No TLS private-key file exists on disk.
 
-## Research: top 5 open-source WAFs and why these two
+## WAF engine integration
 
-The full research report is in [`docs/waf-research.md`](docs/waf-research.md)
-(snapshot 2026-12-29, with repository/release metrics and references). Summary:
+Minnow supports two CRS-native WAF engines through optional native modules:
 
-| Rank | Project | Why it matters | Fit for this example |
-|---|---|---|---|
-| 1 | **ModSecurity + OWASP CRS** | Classic C++ engine + reference SecLang/CRS ecosystem, standalone `libmodsecurity3` C API | **Selected** — embeddable via Minnow `modsecurity` module |
-| 2 | **OWASP Coraza + OWASP CRS** | Modern Go engine, 100% CRS-v4-compatible, connectors (Caddy/Envoy/HAProxy) + `libcoraza` C ABI | **Selected** — embeddable via new Minnow `coraza` module |
-| 3 | **SafeLine** | Productised self-hosted WAF/reverse proxy with dashboard, semantic engine, bot challenges (~24k stars) | Not embedded: it replaces the front proxy/TLS layer instead of offloading only WAF inspection |
-| 4 | **BunkerWeb** | Full NGINX security server with ModSecurity/CRS, UI, Let's Encrypt, ban/bot plugins (AGPL-3.0) | Not embedded: it is a whole proxy platform, not a WAF library |
-| 5 | **open-appsec** | ML-based engine + NGINX/Kong/K8s agents (Apache-2.0 engine, advanced model separate license) | Not CRS/SecLang-centric; deterministic rule mapping and embedding are less direct |
+| Engine | Library | Integration |
+|---|---|---|
+| **ModSecurity v3.0.19** + **OWASP CRS 4.32.0** | `libmodsecurity.so.3` | `modules/modsecurity` `dlopen` bridge |
+| **OWASP Coraza v3.9.0** + **OWASP CRS 4.32.0** | `libcoraza.so` | `modules/coraza` `dlopen` bridge |
 
-**Why ModSecurity + Coraza:** they are the two strongest CRS-native engines,
-genuinely different implementations (C++17 vs Go) with different observability
-APIs, permissively Apache-2.0 licensed, and both have compact C ABIs ideal for
-Minnow `dlopen` modules. SafeLine/BunkerWeb would duplicate/replace Minnow's
-proxy and HSM TLS role; open-appsec is ML/agent-oriented rather than CRS-rule
-based. NAXSI is archived upstream (community fork active).
+Both engines implement the same SecLang/OWASP CRS rule model in independent
+implementations (C++17 and Go). The modules load the engine at runtime, expose
+request/response inspection through Minnow's filter ABI and emit structured
+audit events and Prometheus metrics. Running both engines against the same CRS
+ruleset demonstrates rule portability and allows side-by-side comparison of
+blocking and logging behavior.
+
+For implementation details and the rule coverage matrix, see
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Architecture
 
@@ -75,12 +74,12 @@ Browser / curl ────────────────┬────�
   key handshake offload (memory BIO worker pool by default). The three WAF
   engines never see private keys — Minnow decrypts TLS and hands decrypted
   HTTP requests/responses to the WAF modules through the filter ABI.
-- **ModSecurity module:** existing `modules/modsecurity` dlopens
-  `libmodsecurity3`, loads `runtime/waf/modsec-{block,detect}.conf` (engine
+- **ModSecurity module:** `modules/modsecurity` loads
+  `libmodsecurity3` at runtime, loads `runtime/waf/modsec-{block,detect}.conf` (engine
   config + CRS + custom rules), inspects request headers/body and buffered
   response headers/body, emits `modsecurity_match` + `modsecurity` audit
   events and `minnow_module_modsecurity_*` metrics.
-- **Coraza module:** new `modules/coraza` dlopens `libcoraza`, loads
+- **Coraza module:** `modules/coraza` loads `libcoraza` at runtime, loads
   `runtime/waf/coraza-{block,detect}.conf`, registers matched-rule callbacks,
   inspects request/response phases, emits `coraza_match` + `coraza` audit
   events, `X-WAF-Engine: Coraza` / `X-WAF-Rule: <id>` on blocks, and
@@ -91,8 +90,8 @@ Browser / curl ────────────────┬────�
   recommended configs and `unicode.mapping` are vendored under `waf/conf/`.
 - **TLS/HSM credentials:** five separate tokens (`app-direct-ec`,
   `waf-modsec-active-ec`, `waf-modsec-detect-ec`, `waf-coraza-active-ec`,
-  `waf-coraza-detect-ec`) in `runtime/tokens/`, copied from the Janus token
-  store and initialized fresh. Keygen uses Minnow's admin
+  `waf-coraza-detect-ec`) in `runtime/tokens/`, initialized from the bundled
+  token store. Keygen uses Minnow's admin
   `crypto keygen pkcs11 ... EC-P256`; CSRs are signed by Minnow's PKCS#11
   provider via `crypto sign-hex pkcs11 ... ECDSA-RAW`; the local ECDSA P-384
   demo CA signs them; `pkcs11-tool` imports each X.509 cert into the token
@@ -104,10 +103,8 @@ Browser / curl ────────────────┬────�
   development headers for Minnow's OpenSSL backend.
 - The shared SoftHSM runtime from [`../pkcs11-hsm/hsm`](../pkcs11-hsm/hsm)
   (already in this repository; override `HSM_SHARED_DIR` if moved).
-- For building the third-party libraries from source on first run (cached
-  under the git-ignored `local/third-party-waf/`; this workspace already has
-  them built as `prefix/lib/libmodsecurity.so.3` and
-  `prefix/lib/libcoraza.so`):
+- For building the third-party libraries from source on first run (build
+  outputs are cached in the git-ignored `local/third-party-waf/` directory):
   - C/C++ compiler, CMake, Make, `pkg-config`, `libpcre2-dev`, `libxml2-dev`,
     `autoconf`/`automake`/`libtool`;
   - Go 1.26+ (libcoraza `go.mod` requires Go 1.26) and network access to
@@ -139,7 +136,7 @@ sh scripts/start.sh
 #    Browsers will warn about the local demo CA; trust/import
 #    runtime/demo-ca/demo-ca.crt or use curl --cacert.
 
-# 4) Automatic end-to-end verification (156 checks; resets + starts + stops):
+# 4) Automatic end-to-end verification (resets + starts + stops):
 sh scripts/probe.sh
 
 # Stop everything:
@@ -216,7 +213,7 @@ before running scripts, e.g. `CORAZA_ACTIVE_TLS_PORT=11445 sh scripts/start.sh`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HSM_SHARED_DIR` | `../pkcs11-hsm/hsm` | Shared SoftHSM runtime copied from Janus CryptoBOM |
+| `HSM_SHARED_DIR` | `../pkcs11-hsm/hsm` | Shared bundled SoftHSM runtime |
 | `HSM_PIN`, `HSM_SO_PIN` | `1234`, `5678` | SoftHSM user/SO PINs |
 | `RESET_TOKENS` | `1` | Reset `runtime/tokens` and recreate tokens in setup |
 | `PKCS11_SLOT_MODE` | `token` | `token` (`pkcs11:token=...;id=...`) or `slot` (`pkcs11:slot=N;id=...`) |
@@ -347,11 +344,10 @@ curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
 
 ## Automatic end-to-end probe
 
-`sh scripts/probe.sh` (156 checks; ~30–60 s with libs already built; longer on
-first library compile) runs setup unless `PROBE_SKIP_SETUP=1`, starts all
+`sh scripts/probe.sh` runs setup unless `PROBE_SKIP_SETUP=1`, starts all
 listeners and verifies:
 
-- **HSM:** copied Janus token + 5 tokens on distinct slots; each token has
+- **HSM:** bundled base token + 5 example tokens on distinct slots; each token has
   private key + public key + X.509 cert with matching CKA_ID; certs verify
   against the demo CA and carry `localhost`/`127.0.0.1` SANs; HSM
   `crypto public-key` equals each cert's public key; no `.key` files under

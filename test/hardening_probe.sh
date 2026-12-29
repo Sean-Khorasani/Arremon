@@ -1,5 +1,5 @@
 #!/bin/sh
-# P7 hardening smoke: deterministic ASan/UBSan parser fuzzing, static analysis
+# Hardening smoke: deterministic ASan/UBSan parser fuzzing, static analysis
 # over core + modules, valgrind module load/unload/reload leak sanity, and a
 # ThreadSanitizer async/admin smoke over the built module fixtures.
 set -eu

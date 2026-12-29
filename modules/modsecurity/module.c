@@ -1,4 +1,4 @@
-/* Optional native ModSecurity (libmodsecurity v3) bridge module (P5 ecosystem).
+/* Optional native ModSecurity (libmodsecurity v3) bridge module.
  *
  * Loads libmodsecurity3 at runtime with dlopen() — there is no build-time or
  * core dependency. Rules are loaded from a ModSecurity rules file in each

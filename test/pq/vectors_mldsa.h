@@ -9,8 +9,8 @@
  * raw). Messages are already formatted as M' per FIPS 204. externalMu tests
  * are out of scope for the M'-based internal API.
  *
- * Generated file - do not edit by hand. Regenerate by re-running the
- * extraction + header-generation steps described in PHASE3_PROGRESS.md.
+ * Generated file - do not edit by hand. Regenerate with the repository
+ * ACVP vector extraction and header-generation tooling.
  */
 #ifndef VECTORS_MLDSA_H
 #define VECTORS_MLDSA_H

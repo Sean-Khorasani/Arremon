@@ -1,5 +1,5 @@
 #!/bin/sh
-# Initialize (or reset) the copied Janus SoftHSM runtime with the example tokens.
+# Initialize (or reset) the bundled SoftHSM runtime with the example tokens.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
@@ -8,15 +8,15 @@ mkdir -p "$SOCKET_DIR" 2>/dev/null || true; mkdir -p "$RUNTIME" "$RUNTIME/tokens
          "$RUNTIME/logs" "$RUNTIME/admin" "$RUNTIME/csr" "$ACME_WEBROOT" \
          "$DEMO_CA_DIR" "$ACME_CA_RUNTIME"
 
-[ -x "$HSM_UTIL" ] || { echo "missing copied SoftHSM utility: $HSM_UTIL" >&2; exit 1; }
-[ -f "$HSM_LIB" ] || { echo "missing copied SoftHSM module: $HSM_LIB" >&2; exit 1; }
+[ -x "$HSM_UTIL" ] || { echo "missing bundled SoftHSM utility: $HSM_UTIL" >&2; exit 1; }
+[ -f "$HSM_LIB" ] || { echo "missing bundled SoftHSM module: $HSM_LIB" >&2; exit 1; }
 
 if [ "${RESET_TOKENS:-1}" = "1" ] || [ ! -f "$RUNTIME/tokens/.initialized" ]; then
     rm -rf "$RUNTIME/tokens"
     rm -f "$RUNTIME"/certs/* "$RUNTIME"/csr/* "$RUNTIME"/logs/* "$RUNTIME"/admin/*.sock 2>/dev/null || true
     rm -rf "$RUNTIME/acme-webroot"
     mkdir -p "$RUNTIME/tokens" "$RUNTIME/certs" "$RUNTIME/csr" "$RUNTIME/logs" "$RUNTIME/acme-webroot"
-    # Start from the Janus CryptoBOM HSM token store copied into hsm/linux-tokens.
+    # Start from the bundled base token store under hsm/linux-tokens.
     if [ -d "$HSM_DIR/linux-tokens" ]; then
         cp -a "$HSM_DIR/linux-tokens/." "$RUNTIME/tokens/"
     fi

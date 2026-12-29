@@ -741,7 +741,7 @@ def main():
                     backend_port, version='v2', vary=False)
         rep = admin_cmd(admin, 'reload ' + conf)
         check('admin-reload-ok', rep.startswith('OK'), rep.strip()[:120])
-        # Existing P3 keep-alive connection: template must be invalidated.
+        # Existing keep-alive connection: template must be invalidated.
         p3_updated = False
         for _ in range(30):
             st, hdr, body, _ = request(p3, path='/index.html', sock=p3sock,

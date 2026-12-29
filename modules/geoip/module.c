@@ -1,4 +1,4 @@
-/* Static CIDR / geo-label access policy module (P6 ecosystem).
+/* Static CIDR / geo-label access policy module.
  *
  * Config (global or site module block):
  *   geo_file <path>            lines: <cidr> <label>   (IPv4/IPv6 CIDRs)

@@ -1,4 +1,4 @@
-/* External authorization / forward-auth module (T3 sidecar client).
+/* External authorization / forward-auth sidecar client module.
  *
  * Calls an HTTP auth service (Authelia/Authentik/oauth2-proxy/OPA/custom)
  * with cloned request metadata, copies selected response headers on 2xx, or

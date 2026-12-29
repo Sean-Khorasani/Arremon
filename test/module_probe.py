@@ -1418,7 +1418,7 @@ def test_admin_module_verbs():
           r.startswith('OK') and lm2.get('test_kv', {}).get('configured') is False,
           (r, lj2[:300]))
     # Kill all workers; restarted workers must reload the committed overlay
-    # from SHM during startup (P7 worker-kill/restart path).
+    # from SHM during startup (worker-kill/restart path).
     badf = os.path.join(odir, 'broken.so')
     with open(badf, 'wb') as f:
         f.write(b'not a shared object with a valid manifest')

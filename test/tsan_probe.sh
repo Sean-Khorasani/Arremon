@@ -1,5 +1,5 @@
 #!/bin/sh
-# P7 TSan smoke: build an instrumented core and run async + admin module
+# TSan smoke: build an instrumented core and run async + admin module
 # load/unload tests under a ThreadSanitizer wrapper. Requires gcc/clang TSan
 # runtime and system OpenSSL headers; skips when TSan cannot start.
 set -u

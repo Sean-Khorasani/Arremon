@@ -1,8 +1,10 @@
 # Minnow Module SDK
 
 Native modules are C shared objects built only against `include/minnow/*.h`
-(see `docs/MODULES.md` and `docs/ABI.md`). Sandboxed T2 plugins are WASI 0.3
-Component Model guests built against the WIT world in `sdk/wit/`.
+(see [`docs/MODULES.md`](../docs/MODULES.md) and
+[`docs/ABI.md`](../docs/ABI.md)). Sandboxed WebAssembly plugins are WASI 0.3
+Component Model guests built against the WIT world in `sdk/wit/`; the host
+contract is documented in [`docs/WASM.md`](../docs/WASM.md).
 
 ## WASM component world
 
@@ -54,13 +56,13 @@ components use the same WIT world; any toolchain that emits a WASI 0.3
 Component Model binary for `minnow-filter` works. JavaScript tooling is not
 bundled in the repository or CI.
 
-## Choosing a tier
+## Choosing an extension model
 
-* **T1 native module** — trusted, fastest, full C ABI; use for protocol/crypto/
-  auth side effects and first-party features.
-* **T2 WASM component** — untrusted/customer request logic, near-native AOT
-  speed, capability-limited host imports; good for header/body policy, tenancy
-  customisation and feature flags.
-* **T3 sidecar (`extproc`)** — any language/isolated process; use for WAF
-  engines, OPA, external auth or when a separate failure/runtime boundary is
-  required.
+* **Native module** — trusted, fastest, full C ABI; suitable for
+  protocol/crypto/auth integrations and first-party features.
+* **WebAssembly component** — untrusted or tenant-supplied request logic with
+  near-native AOT speed and capability-limited host imports; suitable for
+  header/body policy, tenancy customization and feature flags.
+* **Sidecar (`extproc`)** — any language or isolated process; suitable for
+  external authorization/policy services or when a separate failure and
+  runtime boundary is required.

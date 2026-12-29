@@ -2194,7 +2194,7 @@ for grp in expect-100-interim-before-body expect-100-curl-libcurl-post expect-10
 done
 fuser -k 18140/tcp 18141/tcp >/dev/null 2>&1 || true
 
-# --- Phase 5 compression: gzip, negotiation, sidecars & upstream gzip ------
+# --- Compression: gzip, negotiation, sidecars and upstream gzip -------------
 echo
 echo "--- Compression (gzip, precompressed sidecars, upstream gzip) ---"
 GZROOT=$TMP/gzroot

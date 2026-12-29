@@ -1,4 +1,4 @@
-/* WebTransport UDP proxy handler module (P6 ecosystem).
+/* WebTransport UDP proxy handler module.
  *
  * Bridges WebTransport stream frames and datagrams to a configured UDP
  * upstream. Bidirectional client streams and datagrams exchange one datagram

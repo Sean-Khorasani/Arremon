@@ -1,4 +1,4 @@
-/* AJP/1.3 upstream protocol module (P6 ecosystem, ABI v1.12).
+/* AJP/1.3 upstream protocol provider module (ABI v1.12).
  *
  * Config: module ajp { }  (global-only, no directives)
  * Route:  upstream ajp /app 127.0.0.1:8009  (or unix socket)

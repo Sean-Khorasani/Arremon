@@ -1,7 +1,7 @@
-# PKCS#11 / SoftHSM TLS web app + WAF reverse proxy
+# PKCS#11 / SoftHSM TLS Web App and WAF Reverse Proxy
 
-Two coupled, fully local labs built on the **copied Janus CryptoBOM SoftHSM
-runtime** and Minnow's generic PKCS#11 crypto provider:
+Two coupled local labs built on the **bundled SoftHSM 2.7.0 PQC runtime**
+and Minnow's generic PKCS#11 crypto provider:
 
 1. **`webapp/`** — an intentionally vulnerable Python web application served
    by Minnow over four TLS listeners whose ECDSA and ML-DSA-65 private keys
@@ -32,19 +32,17 @@ the Minnow/OpenSSL build prefixes.
 ```text
 examples/pkcs11-hsm/
 ├── config.env                 # all knobs (tokens, IDs, algorithms, ports, paths)
-├── hsm/                       # curated copy of Janus_CryptoBOM/HSM Linux runtime
-│   ├── runtime/               # SoftHSM 2.7.0 PQC module + tools + OpenSSL 3.5 libcrypto
-│   ├── linux-tokens/          # original JanusTestToken token store
-│   ├── config/                # original Janus softhsm2*.conf files
-│   ├── README.janus.md        # original Janus HSM documentation
-│   └── README.md              # what was copied and why
+├── hsm/                       # bundled SoftHSM 2.7.0 PQC runtime and base token store
+│   ├── runtime/               # SoftHSM PQC module + tools + OpenSSL 3.5 libcrypto
+│   ├── linux-tokens/          # base SoftHSM token store
+│   └── README.md              # runtime contents and notes
 ├── demo-ca/
 │   ├── init-ca.sh             # local ECDSA P-384 root CA for manual issuance
 │   ├── sign-csr.sh            # signs ECDSA or ML-DSA CSRs with OpenSSL >= 3.5
 │   └── acme/                  # Pebble RFC 8555 demo CA (build/start/stop)
 ├── scripts/
 │   ├── setup.sh               # one-shot end-to-end setup
-│   ├── init-hsm.sh            # reset/copy Janus token store + init 7 tokens
+│   ├── init-hsm.sh            # reset bundled token store + init 7 tokens
 │   ├── keygen.sh              # Minnow PKCS#11 keygen for all 7 identities
 │   ├── make-csr.py            # CSR built/signed through Minnow admin socket
 │   ├── manual-issue.sh        # CSR -> demo CA -> HSM X.509 object
@@ -56,7 +54,7 @@ examples/pkcs11-hsm/
 │   ├── build-minnow.sh        # OpenSSL-backend Minnow in runtime/bin/minnow
 │   ├── bootstrap-server.sh    # short-lived admin-only Minnow for key/CSR ops
 │   ├── soc-summary.py         # aggregates WAF SOC alert JSONL logs
-│   ├── probe.sh / probe.py    # 77-check end-to-end verification
+│   ├── probe.sh / probe.py    # end-to-end verification
 │   └── stop-all.sh
 ├── webapp/                    # vulnerable app + Minnow TLS front (4 listeners)
 ├── waf-proxy/                 # WAF proxy configs, start/stop, 15 rules
@@ -65,29 +63,29 @@ examples/pkcs11-hsm/
 
 ## Prerequisites
 
-- Linux x86_64 (the copied Janus SoftHSM binaries are x86_64) with
-  `pkcs11-tool`, Python 3, `curl`, `sha256sum` and standard build tools.
+- Linux x86_64 (the bundled SoftHSM binaries are x86_64) with `pkcs11-tool`,
+  Python 3, `curl`, `sha256sum` and standard build tools.
 - **OpenSSL ≥ 3.5 CLI with ML-DSA support** for the manual demo CA and CSR
-  checks. `scripts/env.sh` auto-detects `$HOME/.local/bin/openssl`,
-  `$HOME/.local/openssl-4.1.1/bin/openssl`, `/usr/local/bin/openssl` and the
-  system `openssl`, and can be overridden with `DEMO_OPENSSL=...`.
-- **OpenSSL ≥ 3.5 development files** for Minnow's OpenSSL backend (the example
-  defaults to `MINNOW_OPENSSL_PREFIX=$HOME/.local/openssl-4.1.1`, override it
-  for your install). ML-DSA TLS listeners require OpenSSL with ML-DSA support;
-  the example is verified with OpenSSL 4.1.1 and system OpenSSL 3.0.13 also
-  builds/tests the classical paths.
-- **Go** for the vendored Pebble ACME CA. The script requests
+  checks. `scripts/env.sh` auto-detects common OpenSSL installations under
+  `$HOME/.local`, `/usr/local` and the system `PATH`; override with
+  `DEMO_OPENSSL=...` when needed.
+- **OpenSSL ≥ 3.5 development files** for Minnow's OpenSSL backend. Set
+  `MINNOW_OPENSSL_PREFIX` to the OpenSSL installation to use. ML-DSA TLS
+  listeners require OpenSSL with ML-DSA support; classical paths also work
+  with system OpenSSL 3.x.
+- **Go** for the bundled Pebble ACME CA. The build requests
   `GOTOOLCHAIN=go1.27.0` (the default `ACME_PEBBLE_VERSION`, required for
-  Pebble to accept ML-DSA CSRs); `build.sh` falls back to a cached
-  `<repo>/local/pebble-mldsa` when that toolchain is unavailable.
-- The repo's `third-party/pebble` source snapshot (vendored in this tree).
+  Pebble to accept ML-DSA CSRs); `demo-ca/acme/build.sh` uses a cached local
+  Pebble binary when available.
+- The vendored `third-party/pebble` source snapshot included in this
+  repository.
 
 ## Quick start
 
 ```sh
 cd examples/pkcs11-hsm
 
-# 1) Reset tokens from the copied Janus store, build Minnow (OpenSSL backend)
+# 1) Reset tokens from the bundled store, build Minnow (OpenSSL backend)
 #    + modules, render configs, create demo CA, generate all 7 HSM key pairs,
 #    issue 5 manual certs and import X.509 objects, bootstrap 2 ACME certs.
 sh scripts/setup.sh
@@ -110,7 +108,7 @@ sh scripts/stop-all.sh
 ```
 
 Or run the automated end-to-end verification (resets tokens, runs setup,
-starts/stops everything and checks 77 invariants):
+starts/stops everything and runs the checks):
 
 ```sh
 sh scripts/probe.sh
@@ -119,14 +117,14 @@ sh scripts/probe.sh
 # PROBE_ACME_RENEW_INTERVAL=5 sh scripts/probe.sh
 ```
 
-The probe writes `HSM-PASS ...` / `HSM-FAIL ...` lines and ends with
-`HSM probe: 77 passed, 0 failed`.
+The probe prints `HSM-PASS ...` / `HSM-FAIL ...` lines, finishes with a
+summary line, and exits nonzero if any check fails.
 
 ## HSM layout (tokens = separate SoftHSM slots)
 
-`scripts/init-hsm.sh` copies the original `JanusTestToken` token store from
-`hsm/linux-tokens/` into `runtime/tokens/` and initializes seven additional
-tokens (one per identity, so every key pair is isolated in its own slot).
+`scripts/init-hsm.sh` initializes `runtime/tokens/` from the bundled base
+token store in `hsm/linux-tokens/` and adds seven example tokens (one per
+identity, so every key pair is isolated in its own slot).
 `scripts/hsm-info.sh` prints the live 0-based initialized slot table:
 
 | Identity | SoftHSM token (slot) | CKA_ID | Key alg | Purpose | Cert / domain |
@@ -156,20 +154,18 @@ per-identity override such as `WAF_ACTIVE_EC_SLOT=4`) to emit
 PKCS#11 provider; values for all identities are rendered into
 `runtime/conf/pkcs11.env` after every `render-conf.sh` run.
 
-### Copied Janus SoftHSM runtime
+### Bundled SoftHSM runtime
 
-The original `/home/shahin/src/Janus_CryptoBOM/HSM` tree is ~4.9 GB because it
-also contains full OpenSSL/SoftHSM build trees and Windows binaries. This
-example copies the curated Linux runtime needed for PQC:
+The example includes the Linux runtime needed for ML-DSA/PQC testing:
 
 - `hsm/runtime/lib/softhsm/libsofthsm2.so` — SoftHSM **2.7.0** built against
   OpenSSL 3.5 with ML-DSA (`CKM_ML_DSA_KEY_PAIR_GEN`, `CKM_ML_DSA`).
 - `hsm/runtime/bin/softhsm2-util`, `softhsm2-keyconv` — matching tools.
-- `hsm/runtime/lib/libcrypto.so.3` — the OpenSSL 3.5 runtime that the copied
-  module links against (loaded with `LD_LIBRARY_PATH` by `scripts/env.sh`).
-- `hsm/linux-tokens/` — the original `JanusTestToken` token directory.
-- `hsm/config/` and `hsm/README.janus.md` — original config/documentation for
-  provenance. See [`hsm/README.md`](hsm/README.md) for details.
+- `hsm/runtime/lib/libcrypto.so.3` — OpenSSL 3.5 runtime linked by the bundled
+  SoftHSM module (loaded with `LD_LIBRARY_PATH` by `scripts/env.sh`).
+- `hsm/linux-tokens/` — base token store used when initializing `runtime/`.
+
+See [`hsm/README.md`](hsm/README.md) for details.
 
 `runtime/` is generated per checkout and ignored by git; `setup.sh` resets it
 from `hsm/` when `RESET_TOKENS=1` (the default).
@@ -378,28 +374,28 @@ After changing configuration, rerun `sh scripts/setup.sh` (or
 | `*_TOKEN`, `*_SLOT`, `*_ID`, `*_LABEL`, `*_ALG`, `*_CERT`, `*_DOMAIN` | see table above | Per-identity token/slot override, CKA_ID, key label, algorithm (`EC-P256`, `EC-P384`, `EC-P521`, `RSA-2048/3072/4096`, `ML-DSA-44/65/87`), cert file and domain |
 | `RESET_TOKENS` | `1` | Reset `runtime/tokens` from `hsm/linux-tokens` and re-init tokens |
 | `DEMO_OPENSSL` | auto-detected ≥3.5 | OpenSSL CLI with ML-DSA for demo CA/CSR checks |
-| `MINNOW_OPENSSL_PREFIX` | `$HOME/.local/openssl-4.1.1` | OpenSSL prefix used to build `runtime/bin/minnow` |
+| `MINNOW_OPENSSL_PREFIX` | `$HOME/.local/openssl-4.1.1` (override) | OpenSSL prefix used to build `runtime/bin/minnow` |
 | `MINNOW_MODULE_DIR` | `<repo>/build/modules` | Minnow module shared libraries |
 | `ACME_DOMAIN`, `ACME_CA_LISTEN`, `ACME_CA_MANAGEMENT`, `ACME_CA_TLS_PORT`, `ACME_CA_DIRECTORY` | `acme.test`, `127.0.0.1:14020`, `127.0.0.1:15020`, `15003`, `https://127.0.0.1:14020/dir` | Pebble demo CA listener/management/directory |
 | `ACME_CHALLENGE_PORT` | `15002` | HTTP-01 challenge responder port Pebble validates |
 | `ACME_RENEW_INTERVAL` | `20` | Seconds between ACME renewal attempts in the running webapp |
-| `ACME_PEBBLE_VERSION` | `go1.27.0` | Go toolchain used to build Pebble (`local/pebble-mldsa` fallback) |
+| `ACME_PEBBLE_VERSION` | `go1.27.0` | Go toolchain used to build Pebble (cached binary fallback supported) |
 | `WEBAPP_BIND`, `WEBAPP_BACKEND_PORT`, `WEBAPP_HTTP_PORT` | `127.0.0.1`, `9100`, `8480` | Bind/backend/redirect ports |
 | `WEB_TLS_PORT_MANUAL_EC`, `WEB_TLS_PORT_ACME_EC`, `WEB_TLS_PORT_MANUAL_MLDSA`, `WEB_TLS_PORT_ACME_MLDSA` | `8443`, `8444`, `8445`, `8446` | Webapp TLS listeners |
 | `WAF_ACTIVE_TLS_PORT`, `WAF_PASSIVE_TLS_PORT`, `WAF_MLDSA_TLS_PORT` | `9443`, `9444`, `9445` | WAF TLS listeners |
 | `BOOTSTRAP_HTTP_PORT` | `18090` | Helper admin server HTTP port |
-| `SOCKET_DIR`, `WEBAPP_ADMIN`, `WAF_ACTIVE_ADMIN`, `WAF_PASSIVE_ADMIN`, `BOOTSTRAP_ADMIN`, `ACME_BOOTSTRAP_ADMIN` | `/tmp/minnow-hsm/*.sock` | Unix admin sockets (kept under `/tmp`; WSL mounts may reject bind on `/mnt/*`) |
+| `SOCKET_DIR`, `WEBAPP_ADMIN`, `WAF_ACTIVE_ADMIN`, `WAF_PASSIVE_ADMIN`, `BOOTSTRAP_ADMIN`, `ACME_BOOTSTRAP_ADMIN` | `/tmp/minnow-hsm/*.sock` | Unix admin sockets (kept under `/tmp`; some mounts reject `bind(2)`) |
 
 WAF rules, severity/action/response body/headers live in
 [`waf-proxy/rules.conf`](waf-proxy/rules.conf) and
 [`waf-proxy/minnow.conf.in`](waf-proxy/minnow.conf.in).
 
-## Verification evidence
+## Automated verification
 
-`scripts/probe.sh` (77 checks) verifies end-to-end:
+`scripts/probe.sh` verifies end-to-end:
 
-- setup succeeds; copied Janus token + 7 example tokens initialized; distinct
-  token slots per identity;
+- setup succeeds; bundled base token plus 7 example tokens initialized with
+  distinct token slots per identity;
 - each of the 7 tokens contains private key + public key + X.509 certificate
   objects with the expected CKA_ID (same ID for key/cert);
 - manual certs verify against the demo CA; ACME chains verify against the
@@ -438,9 +434,9 @@ ps -ef | grep -E 'minnow|pebble|webapp/app.py' | grep -v grep
 
 ## Troubleshooting
 
-- **`bind` failed for Unix socket under `/mnt/d/...`** — WSL/DrvFs mount
-  restrictions; keep `SOCKET_DIR=/tmp/minnow-hsm` (default) or another local
-  filesystem.
+- **`bind` failed for a Unix socket on a network/WSL mount** — WSL/DrvFs
+  mount restrictions; keep `SOCKET_DIR=/tmp/minnow-hsm` (default) or another
+  local filesystem.
 - **Port already in use** — stop other examples (`examples/tls_demo`,
   `tls_pq_demo`, `microservices_gateway`, `http2_demo` share 8443–8446) or
   override the `*_TLS_PORT` variables in `config.env`; `scripts/stop-all.sh`
@@ -449,8 +445,8 @@ ps -ef | grep -E 'minnow|pebble|webapp/app.py' | grep -v grep
   OpenSSL 4.x (or 3.5+) and point `DEMO_OPENSSL` / `MINNOW_OPENSSL_PREFIX` at
   it.
 - **Pebble build fails** — ensure Go is installed and `GOTOOLCHAIN=go1.27.0`
-  can be downloaded, or place a prebuilt ML-DSA-capable Pebble at
-  `local/pebble-mldsa` in the repo root.
+  can be downloaded, or provide a prebuilt ML-DSA-capable Pebble binary in the
+  local build cache.
 - **Stale tokens/ports after aborted run** — `sh scripts/stop-all.sh`, then
   rerun `RESET_TOKENS=1 sh scripts/setup.sh`.
 - **`tls_key` ML-DSA start fails on an older OpenSSL build** — the OpenSSL

@@ -163,7 +163,7 @@ fuzz-afl: test/fuzz_target_afl
 analyze:
 	@sh test/static_analysis.sh
 
-# P7 hardening smoke: fuzz-lite + static analysis + valgrind + TSan.
+# Hardening smoke: fuzz-lite + static analysis + valgrind + TSan.
 test-hardening: $(TARGET) modules
 	@sh test/hardening_probe.sh ./$(TARGET)
 
@@ -274,7 +274,7 @@ install: $(TARGET) modules
 	install -d $(DESTDIR)$(PREFIX)/include/minnow
 	install -m 644 include/minnow/*.h $(DESTDIR)$(PREFIX)/include/minnow/
 	install -d $(DESTDIR)$(PREFIX)/share/doc/minnow
-	install -m 644 docs/MODULES.md docs/ABI.md $(DESTDIR)$(PREFIX)/share/doc/minnow/
+	install -m 644 docs/*.md $(DESTDIR)$(PREFIX)/share/doc/minnow/
 
 clean:
 	rm -f $(OBJS) src/tls/tls_mbedtls.o src/tls/tls_openssl.o src/header_end_x86_64.o test/pq/test_pq test/pq/test_dsa test/test_hpack_h2 test/test_qpack test/test_http3 test/test_deflate test/test_quic_recovery test/test_quic test/test_quic_crypto test/fuzz_lite test/fuzz_target test/fuzz_target_afl test/test_memory test/test_simd test/test_gateway $(TARGET) $(TLS_STAMP)
