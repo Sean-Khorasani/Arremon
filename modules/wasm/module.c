@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 
 #include "wasm_exec.h"
+#include "wasmtime_c.h"
 #include "../common/modcfg.h"
 
 #define WASM_MAX_FILE      (4u * 1024u * 1024u)
@@ -47,18 +48,37 @@ enum {
     CAP_RESP_BODY    = 1u << 4,
     CAP_KV           = 1u << 5,
     CAP_TIME         = 1u << 6,
-    CAP_RESPOND      = 1u << 7
+    CAP_RESPOND      = 1u << 7,
+    CAP_METRICS      = 1u << 8,
+    CAP_ASYNC        = 1u << 9
+};
+
+enum {
+    WASM_BACKEND_AUTO = 0,
+    WASM_BACKEND_INTERPRETER = 1,
+    WASM_BACKEND_COMPONENT = 2,
+    WASM_BACKEND_PROXY = 3,
+    WASM_BACKEND_MVP = 4 /* resolved site config kind */
 };
 
 typedef struct {
     const mf_host_api *host;
+    WasmtimeApi *wt;
+    MwRuntime *rt;
 } WasmCtx;
 
 typedef struct {
+    WasmCtx *ctx;
+    int backend; /* WASM_BACKEND_MVP / COMPONENT / PROXY */
     WasmModule *mod;
     WasmInstance *inst;
+    MwModule *wt_mod;
+    MwInstance *wt_inst;
+    uint32_t hooks;
     uint32_t fuel;
     uint32_t caps;
+    uint32_t timeout_ms;
+    uint32_t max_instances;
 } WasmSiteCfg;
 
 typedef struct {
@@ -112,8 +132,13 @@ typedef struct {
     uint32_t memory_pages;
     uint32_t max_wasm_bytes;
     uint32_t caps;
+    uint32_t timeout_ms;
+    uint32_t max_instances;
+    int backend;
     int has_path;
+    int memory_pages_set;
     char path[WASM_MAX_PATH_LEN];
+    char cache_dir[WASM_MAX_PATH_LEN];
 } WasmParse;
 
 static int parse_u32(const char *s, uint32_t min, uint32_t max, uint32_t *out) {
@@ -136,6 +161,8 @@ static int parse_cap(const char *s, uint32_t *caps) {
     else if (!strcmp(s, "kv")) *caps |= CAP_KV;
     else if (!strcmp(s, "time")) *caps |= CAP_TIME;
     else if (!strcmp(s, "respond")) *caps |= CAP_RESPOND;
+    else if (!strcmp(s, "metrics")) *caps |= CAP_METRICS;
+    else if (!strcmp(s, "async")) *caps |= CAP_ASYNC;
     else return -1;
     return 0;
 }
@@ -173,6 +200,7 @@ static int parse_cfg_text(const char *text, size_t len, WasmParse *pf,
                                   WASM_MAX_PAGES);
                 return MF_STATUS_ERR;
             }
+            pf->memory_pages_set = 1;
         } else if (!strcmp(argv[0], "max_wasm_bytes")) {
             if (ac != 2 ||
                 parse_u32(argv[1], 64, WASM_MAX_FILE, &pf->max_wasm_bytes)) {
@@ -194,6 +222,43 @@ static int parse_cfg_text(const char *text, size_t len, WasmParse *pf,
                                       "wasm: unknown capability '%s'", argv[i]);
                     return MF_STATUS_ERR;
                 }
+            }
+        } else if (!strcmp(argv[0], "backend")) {
+            if (ac != 2) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: backend requires auto|interpreter|component|proxy_wasm");
+                return MF_STATUS_ERR;
+            }
+            if (!strcmp(argv[1], "auto")) pf->backend = WASM_BACKEND_AUTO;
+            else if (!strcmp(argv[1], "interpreter") || !strcmp(argv[1], "mvp"))
+                pf->backend = WASM_BACKEND_INTERPRETER;
+            else if (!strcmp(argv[1], "component")) pf->backend = WASM_BACKEND_COMPONENT;
+            else if (!strcmp(argv[1], "proxy_wasm") || !strcmp(argv[1], "proxy-wasm"))
+                pf->backend = WASM_BACKEND_PROXY;
+            else {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: unknown backend '%s'", argv[1]);
+                return MF_STATUS_ERR;
+            }
+        } else if (!strcmp(argv[0], "cache_dir") ||
+                   !strcmp(argv[0], "aot_cache_dir")) {
+            if (ac != 2 || strlen(argv[1]) >= sizeof(pf->cache_dir)) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: %s requires one path", argv[0]);
+                return MF_STATUS_ERR;
+            }
+            snprintf(pf->cache_dir, sizeof(pf->cache_dir), "%s", argv[1]);
+        } else if (!strcmp(argv[0], "timeout_ms")) {
+            if (ac != 2 || parse_u32(argv[1], 1, 600000u, &pf->timeout_ms)) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: timeout_ms must be 1..600000");
+                return MF_STATUS_ERR;
+            }
+        } else if (!strcmp(argv[0], "max_instances")) {
+            if (ac != 2 || parse_u32(argv[1], 1, 64, &pf->max_instances)) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: max_instances must be 1..64");
+                return MF_STATUS_ERR;
             }
         } else {
             if (err) snprintf(err->message, sizeof(err->message),
@@ -545,8 +610,9 @@ static int wasm_hostcall(void *user, WasmInstance *inst, const char *module,
 
 /* ----------------------------------------------------------- filter */
 
-static mf_flow run_hook(WasmCtx *ctx, WasmSiteCfg *cfg, const char *export_name,
-                        mf_request *req, mf_response *resp) {
+static mf_flow run_mvp_hook(WasmCtx *ctx, WasmSiteCfg *cfg,
+                            const char *export_name, mf_request *req,
+                            mf_response *resp) {
     WasmExec ex;
     int64_t ret = 0;
     int has_ret = 0;
@@ -577,16 +643,342 @@ static mf_flow run_hook(WasmCtx *ctx, WasmSiteCfg *cfg, const char *export_name,
     return MF_FLOW_CONTINUE;
 }
 
+static int ensure_wasmtime(WasmCtx *ctx, mf_error *err) {
+    char eb[256] = "";
+    if (!ctx->wt) {
+        ctx->wt = wasmtime_api_open(eb, sizeof(eb));
+        if (!ctx->wt) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: %.220s", eb);
+            return -1;
+        }
+    }
+    if (!ctx->rt) {
+        ctx->rt = ctx->wt->runtime_new(eb, sizeof(eb));
+        if (!ctx->rt) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: %.220s", eb);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int bytes_contain(const uint8_t *buf, size_t len, const char *needle) {
+    size_t nl = strlen(needle), i;
+    if (!buf || !nl || len < nl) return 0;
+    for (i = 0; i + nl <= len; i++) {
+        if (buf[i] == (uint8_t)needle[0] &&
+            !memcmp(buf + i, needle, nl))
+            return 1;
+    }
+    return 0;
+}
+
+static int path_ends_with(const char *path, const char *suffix) {
+    size_t pl, sl;
+    if (!path || !suffix) return 0;
+    pl = strlen(path);
+    sl = strlen(suffix);
+    return pl >= sl && !strcmp(path + pl - sl, suffix);
+}
+
+static int resolve_backend(int requested, const uint8_t *bytes, size_t len,
+                           const char *path) {
+    if (requested != WASM_BACKEND_AUTO) return requested;
+    if (path_ends_with(path, ".cwasm")) return WASM_BACKEND_COMPONENT;
+    if (len >= 8 && !memcmp(bytes, "\0asm", 4) &&
+        bytes[4] == 0x0d && bytes[5] == 0x00 && bytes[6] == 0x01 &&
+        bytes[7] == 0x00)
+        return WASM_BACKEND_COMPONENT;
+    if (bytes_contain(bytes, len, "proxy_on_request_headers") ||
+        bytes_contain(bytes, len, "proxy_on_response_headers") ||
+        bytes_contain(bytes, len, "proxy_on_request_body") ||
+        bytes_contain(bytes, len, "proxy_log"))
+        return WASM_BACKEND_PROXY;
+    return WASM_BACKEND_INTERPRETER;
+}
+
+static mf_flow map_wt_flow(int flow) {
+    switch (flow) {
+    case MW_FLOW_CONTINUE: return MF_FLOW_CONTINUE;
+    case MW_FLOW_MODIFIED: return MF_FLOW_MODIFIED;
+    case MW_FLOW_DENY: return MF_FLOW_DENY;
+    case MW_FLOW_ERROR: return MF_FLOW_ERROR;
+    default: return MF_FLOW_ERROR;
+    }
+}
+
+static void wt_warn(WasmCtx *ctx, const char *prefix, const char *msg) {
+    char buf[512];
+    if (!ctx || !ctx->host || !ctx->host->log) return;
+    snprintf(buf, sizeof(buf), "wasm: %s%s", prefix ? prefix : "",
+             msg ? msg : "error");
+    ctx->host->log(MF_LOGLEVEL_WARN, buf);
+}
+
+typedef struct {
+    WasmCtx *ctx;
+    WasmSiteCfg *cfg;
+    mf_request *req;
+    WasmSnapshot *snap;
+    MwHost mw_host;
+    int flow;
+    int rc;
+    char err[256];
+} WasmAsyncJob;
+
+static void wt_async_work(void *arg) {
+    WasmAsyncJob *j = (WasmAsyncJob *)arg;
+    char err[256] = "";
+    int flow = 0;
+    int rc;
+    wasm_snapshot_host(j->snap, &j->mw_host);
+    rc = j->ctx->wt->call_request_headers(j->cfg->wt_inst, &j->mw_host,
+                                          &flow, err, sizeof(err));
+    j->rc = rc;
+    j->flow = flow;
+    snprintf(j->err, sizeof(j->err), "%s", err);
+}
+
+static void wt_async_done(void *arg) {
+    WasmAsyncJob *j = (WasmAsyncJob *)arg;
+    WasmCtx *ctx = j->ctx;
+    mf_flow fl = MF_FLOW_CONTINUE;
+    int alive = 1;
+    if (ctx->host->req_is_alive)
+        alive = ctx->host->req_is_alive(j->req);
+    if (j->rc < 0) {
+        wt_warn(ctx, "async hook error: ", j->err);
+        fl = MF_FLOW_ERROR;
+    } else if (j->rc > 0) {
+        fl = MF_FLOW_CONTINUE;
+    } else if (wasm_snapshot_responded(j->snap) ||
+               j->flow == MW_FLOW_DENY) {
+        fl = MF_FLOW_DENY;
+    } else if (j->flow == MW_FLOW_ERROR) {
+        fl = MF_FLOW_ERROR;
+    } else if (j->flow == MW_FLOW_MODIFIED) {
+        fl = MF_FLOW_MODIFIED;
+    }
+    if (alive) {
+        if (wasm_snapshot_replay(j->snap, j->req) != 0) {
+            wt_warn(ctx, "", "request mutation replay failed");
+            fl = MF_FLOW_ERROR;
+        }
+    }
+    if (ctx->host->req_resume) {
+        if (ctx->host->req_resume(j->req, fl) != 0)
+            wt_warn(ctx, "", "req_resume failed");
+    }
+    wasm_snapshot_free(j->snap);
+    free(j);
+}
+
 static mf_flow wasm_on_request(mf_module *m, mf_site_cfg *cfgp,
                                mf_request *req) {
-    return run_hook((WasmCtx *)m, (WasmSiteCfg *)cfgp, "on_request_headers",
-                    req, NULL);
+    WasmCtx *ctx = (WasmCtx *)m;
+    WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
+    if (!ctx || !cfg) return MF_FLOW_CONTINUE;
+    if (cfg->backend == WASM_BACKEND_MVP)
+        return run_mvp_hook(ctx, cfg, "on_request_headers", req, NULL);
+    if (!(cfg->hooks & MW_HOOK_REQ_HEADERS)) return MF_FLOW_CONTINUE;
+    if (cfg->backend == WASM_BACKEND_COMPONENT) {
+        WasmAsyncJob *job;
+        if (!ctx->host->async_submit || !ctx->host->req_resume ||
+            !ctx->host->req_header_count || !ctx->host->req_header_at)
+            return MF_FLOW_ERROR;
+        job = calloc(1, sizeof(*job));
+        if (!job) return MF_FLOW_ERROR;
+        job->ctx = ctx;
+        job->cfg = cfg;
+        job->req = req;
+        job->snap = wasm_snapshot_new(ctx->host, (mf_module *)ctx, req);
+        if (!job->snap) {
+            wt_warn(ctx, "", "cannot snapshot request for async component");
+            free(job);
+            return MF_FLOW_ERROR;
+        }
+        if (ctx->host->async_submit((mf_module *)ctx, wt_async_work,
+                                    wt_async_done, job) != 0) {
+            wt_warn(ctx, "", "async_submit failed");
+            wasm_snapshot_free(job->snap);
+            free(job);
+            return MF_FLOW_ERROR;
+        }
+        return MF_FLOW_PAUSE;
+    } else {
+        WasmLive live;
+        MwHost host;
+        int flow = 0;
+        char err[256] = "";
+        int rc;
+        memset(&live, 0, sizeof(live));
+        live.host = ctx->host;
+        live.mod = (mf_module *)ctx;
+        live.req = req;
+        wasm_live_host(&live, &host);
+        rc = ctx->wt->call_request_headers(cfg->wt_inst, &host, &flow, err,
+                                           sizeof(err));
+        if (rc < 0) {
+            wt_warn(ctx, "Proxy-Wasm request hook: ", err);
+            return MF_FLOW_ERROR;
+        }
+        if (rc > 0) return MF_FLOW_CONTINUE;
+        return map_wt_flow(flow);
+    }
+}
+
+static mf_flow wasm_on_request_body(mf_module *m, mf_site_cfg *cfgp,
+                                    mf_request *req, mf_stream_chunk *chunk) {
+    WasmCtx *ctx = (WasmCtx *)m;
+    WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
+    WasmLive live;
+    MwHost host;
+    unsigned char *out;
+    size_t out_len = 0;
+    int flow = 0, rc, end;
+    char err[256] = "";
+    mf_flow fl;
+    (void)req;
+    if (!ctx || !cfg || cfg->backend == WASM_BACKEND_MVP) return MF_FLOW_CONTINUE;
+    if (!chunk || !chunk->data || !chunk->len) return MF_FLOW_CONTINUE;
+    if (!(cfg->hooks & MW_HOOK_REQ_BODY)) return MF_FLOW_CONTINUE;
+    out = malloc(chunk->len);
+    if (!out) return MF_FLOW_ERROR;
+    memset(&live, 0, sizeof(live));
+    live.host = ctx->host;
+    live.mod = (mf_module *)ctx;
+    live.req = req;
+    live.chunk = chunk;
+    wasm_live_host(&live, &host);
+    end = (chunk->flags & MF_STREAM_FLAG_FIN) ? 1 : 0;
+    rc = ctx->wt->call_request_body(cfg->wt_inst, &host, chunk->data,
+                                    chunk->len, end, &flow, out, chunk->len,
+                                    &out_len, err, sizeof(err));
+    if (rc < 0) {
+        wt_warn(ctx, "request body hook: ", err);
+        free(out);
+        return MF_FLOW_ERROR;
+    }
+    if (rc > 0) {
+        free(out);
+        return MF_FLOW_CONTINUE;
+    }
+    if (out_len > 0) {
+        if (out_len != chunk->len) {
+            wt_warn(ctx, "", "streaming request body replacement changed length");
+            free(out);
+            return MF_FLOW_ERROR;
+        }
+        memcpy(chunk->data, out, out_len);
+    }
+    free(out);
+    fl = map_wt_flow(flow);
+    return fl;
 }
 
 static mf_flow wasm_on_response(mf_module *m, mf_site_cfg *cfgp,
                                 mf_request *req, mf_response *resp) {
-    return run_hook((WasmCtx *)m, (WasmSiteCfg *)cfgp, "on_response_headers",
-                    req, resp);
+    WasmCtx *ctx = (WasmCtx *)m;
+    WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
+    if (!ctx || !cfg) return MF_FLOW_CONTINUE;
+    if (cfg->backend == WASM_BACKEND_MVP)
+        return run_mvp_hook(ctx, cfg, "on_response_headers", req, resp);
+    if (!(cfg->hooks & MW_HOOK_RESP_HEADERS)) return MF_FLOW_CONTINUE;
+    {
+        WasmLive live;
+        MwHost host;
+        int flow = 0;
+        char err[256] = "";
+        int rc;
+        memset(&live, 0, sizeof(live));
+        live.host = ctx->host;
+        live.mod = (mf_module *)ctx;
+        live.req = req;
+        live.resp = resp;
+        wasm_live_host(&live, &host);
+        rc = ctx->wt->call_response_headers(cfg->wt_inst, &host, &flow, err,
+                                            sizeof(err));
+        if (rc < 0) {
+            wt_warn(ctx, "response hook: ", err);
+            return MF_FLOW_ERROR;
+        }
+        if (rc > 0) return MF_FLOW_CONTINUE;
+        return map_wt_flow(flow);
+    }
+}
+
+static mf_flow wasm_on_stream(mf_module *m, mf_site_cfg *cfgp,
+                              mf_request *req, mf_stream_chunk *chunk) {
+    WasmCtx *ctx = (WasmCtx *)m;
+    WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
+    WasmLive live;
+    MwHost host;
+    unsigned char *out;
+    size_t out_len = 0;
+    int flow = 0, rc, end;
+    char err[256] = "";
+    mf_flow fl;
+    if (!ctx || !cfg || cfg->backend == WASM_BACKEND_MVP) return MF_FLOW_CONTINUE;
+    if (!chunk || !chunk->data || !chunk->len) return MF_FLOW_CONTINUE;
+    if (chunk->flags & MF_STREAM_FLAG_FRAME) return MF_FLOW_CONTINUE;
+    if (chunk->direction != MF_STREAM_DIR_RESPONSE) return MF_FLOW_CONTINUE;
+    if (!(cfg->hooks & MW_HOOK_RESP_BODY)) return MF_FLOW_CONTINUE;
+    out = malloc(chunk->len);
+    if (!out) return MF_FLOW_ERROR;
+    memset(&live, 0, sizeof(live));
+    live.host = ctx->host;
+    live.mod = (mf_module *)ctx;
+    live.req = req;
+    live.chunk = chunk;
+    wasm_live_host(&live, &host);
+    end = (chunk->flags & MF_STREAM_FLAG_FIN) ? 1 : 0;
+    rc = ctx->wt->call_response_body(cfg->wt_inst, &host, chunk->data,
+                                     chunk->len, end, &flow, out, chunk->len,
+                                     &out_len, err, sizeof(err));
+    if (rc < 0) {
+        wt_warn(ctx, "response body stream hook: ", err);
+        free(out);
+        return MF_FLOW_ERROR;
+    }
+    if (rc > 0) {
+        free(out);
+        return MF_FLOW_CONTINUE;
+    }
+    if (out_len > 0) {
+        if (out_len != chunk->len) {
+            wt_warn(ctx, "", "streaming response body replacement changed length");
+            free(out);
+            return MF_FLOW_ERROR;
+        }
+        memcpy(chunk->data, out, out_len);
+    }
+    free(out);
+    fl = map_wt_flow(flow);
+    if (fl == MF_FLOW_DENY || fl == MF_FLOW_ERROR) return MF_FLOW_ERROR;
+    if (fl == MF_FLOW_MODIFIED) return MF_FLOW_MODIFIED;
+    return MF_FLOW_CONTINUE;
+}
+
+static void wasm_on_log(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
+                        int status, size_t bytes, uint64_t latency_us) {
+    WasmCtx *ctx = (WasmCtx *)m;
+    WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
+    WasmLive live;
+    MwHost host;
+    int flow = 0, rc;
+    char err[256] = "";
+    if (!ctx || !cfg || cfg->backend == WASM_BACKEND_MVP) return;
+    memset(&live, 0, sizeof(live));
+    live.host = ctx->host;
+    live.mod = (mf_module *)ctx;
+    live.req = req;
+    wasm_live_host(&live, &host);
+    rc = ctx->wt->call_response_end(cfg->wt_inst, &host, status,
+                                    (uint64_t)bytes, latency_us, &flow, err,
+                                    sizeof(err));
+    if (rc < 0) wt_warn(ctx, "response end hook: ", err);
 }
 
 /* ------------------------------------------------------------ config */
@@ -635,19 +1027,21 @@ static int load_wasm_file(const char *path, uint32_t max_bytes,
 static mf_status compile_cfg(mf_module *m, const mf_site_info *site,
                              const char *g, size_t gl, const char *s,
                              size_t sl, mf_site_cfg **out, mf_error *err) {
+    WasmCtx *ctx = (WasmCtx *)m;
     WasmParse pf;
-    WasmModule *wm = NULL;
-    WasmInstance *inst = NULL;
     WasmSiteCfg *cfg = NULL;
     uint8_t *bytes = NULL;
     size_t blen = 0, i;
     char werr[WASM_ERR_MAX] = {0};
-    int have_req = 0, have_resp = 0;
-    (void)m; (void)site;
+    int resolved;
+    (void)site;
     memset(&pf, 0, sizeof(pf));
     pf.fuel = 200000;
-    pf.memory_pages = 16;
+    pf.memory_pages = 32;
     pf.max_wasm_bytes = 1024u * 1024u;
+    pf.timeout_ms = 5000;
+    pf.max_instances = 4;
+    pf.backend = WASM_BACKEND_AUTO;
     if (parse_cfg_text(g, gl, &pf, err) != MF_STATUS_OK) return MF_STATUS_ERR;
     if (parse_cfg_text(s, sl, &pf, err) != MF_STATUS_OK) return MF_STATUS_ERR;
     if (!pf.has_path) {
@@ -657,80 +1051,160 @@ static mf_status compile_cfg(mf_module *m, const mf_site_info *site,
     }
     if (load_wasm_file(pf.path, pf.max_wasm_bytes, &bytes, &blen, err))
         return MF_STATUS_ERR;
-    wm = wasm_module_load(bytes, blen, pf.memory_pages, werr, sizeof(werr));
-    free(bytes);
-    if (!wm) {
-        if (err) snprintf(err->message, sizeof(err->message),
-                          "%.170s [%.60s]", werr, pf.path);
-        return MF_STATUS_ERR;
-    }
-    for (i = 0; i < wasm_module_import_count(wm); i++) {
-        const WasmImportInfo *ii = wasm_module_import(wm, (unsigned)i);
-        const ImportSpec *spec = ii ? find_import_spec(ii->module, ii->name) : NULL;
-        if (!spec || spec->nargs != ii->nargs ||
-            spec->nresults != ii->nresults) {
+    resolved = resolve_backend(pf.backend, bytes, blen, pf.path);
+    if (resolved == WASM_BACKEND_INTERPRETER) {
+        WasmModule *wm = NULL;
+        WasmInstance *inst = NULL;
+        int have_req = 0, have_resp = 0;
+        wm = wasm_module_load(bytes, blen, pf.memory_pages, werr, sizeof(werr));
+        free(bytes);
+        bytes = NULL;
+        if (!wm) {
             if (err) snprintf(err->message, sizeof(err->message),
-                              "wasm: unsupported import '%s.%s' signature",
-                              ii ? ii->module : "?", ii ? ii->name : "?");
+                              "%.170s [%.60s]", werr, pf.path);
+            return MF_STATUS_ERR;
+        }
+        for (i = 0; i < wasm_module_import_count(wm); i++) {
+            const WasmImportInfo *ii = wasm_module_import(wm, (unsigned)i);
+            const ImportSpec *spec =
+                ii ? find_import_spec(ii->module, ii->name) : NULL;
+            if (!spec || spec->nargs != ii->nargs ||
+                spec->nresults != ii->nresults) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: unsupported import '%s.%s' signature",
+                                  ii ? ii->module : "?", ii ? ii->name : "?");
+                wasm_module_free(wm);
+                return MF_STATUS_ERR;
+            }
+        }
+        if (wasm_module_has_export(wm, "on_request_headers")) {
+            uint32_t na = 0, nr = 0;
+            if (wasm_module_export_sig(wm, "on_request_headers", &na, &nr) ||
+                na != 0 || nr != 1) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: on_request_headers must be () -> i32");
+                wasm_module_free(wm);
+                return MF_STATUS_ERR;
+            }
+            have_req = 1;
+        }
+        if (wasm_module_has_export(wm, "on_response_headers")) {
+            uint32_t na = 0, nr = 0;
+            if (wasm_module_export_sig(wm, "on_response_headers", &na, &nr) ||
+                na != 0 || nr != 1) {
+                if (err) snprintf(err->message, sizeof(err->message),
+                                  "wasm: on_response_headers must be () -> i32");
+                wasm_module_free(wm);
+                return MF_STATUS_ERR;
+            }
+            have_resp = 1;
+        }
+        if (!have_req && !have_resp) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: module must export on_request_headers or "
+                              "on_response_headers");
             wasm_module_free(wm);
             return MF_STATUS_ERR;
         }
-    }
-    if (wasm_module_has_export(wm, "on_request_headers")) {
-        uint32_t na = 0, nr = 0;
-        if (wasm_module_export_sig(wm, "on_request_headers", &na, &nr) ||
-            na != 0 || nr != 1) {
-            if (err) snprintf(err->message, sizeof(err->message),
-                              "wasm: on_request_headers must be () -> i32");
+        inst = wasm_instance_new(wm, werr, sizeof(werr));
+        if (!inst) {
+            if (err) snprintf(err->message, sizeof(err->message), "%s", werr);
             wasm_module_free(wm);
             return MF_STATUS_ERR;
         }
-        have_req = 1;
-    }
-    if (wasm_module_has_export(wm, "on_response_headers")) {
-        uint32_t na = 0, nr = 0;
-        if (wasm_module_export_sig(wm, "on_response_headers", &na, &nr) ||
-            na != 0 || nr != 1) {
-            if (err) snprintf(err->message, sizeof(err->message),
-                              "wasm: on_response_headers must be () -> i32");
+        cfg = calloc(1, sizeof(*cfg));
+        if (!cfg) {
+            wasm_instance_free(inst);
             wasm_module_free(wm);
             return MF_STATUS_ERR;
         }
-        have_resp = 1;
+        cfg->ctx = ctx;
+        cfg->backend = WASM_BACKEND_MVP;
+        cfg->mod = wm;
+        cfg->inst = inst;
+        cfg->fuel = pf.fuel;
+        cfg->caps = pf.caps;
+        *out = (mf_site_cfg *)cfg;
+        return MF_STATUS_OK;
     }
-    if (!have_req && !have_resp) {
-        if (err) snprintf(err->message, sizeof(err->message),
-                          "wasm: module must export on_request_headers or "
-                          "on_response_headers");
-        wasm_module_free(wm);
-        return MF_STATUS_ERR;
+    {
+        MwModule *wt_mod = NULL;
+        MwInstance *wt_inst = NULL;
+        uint32_t mw_backend;
+        uint32_t hooks;
+        if (ensure_wasmtime(ctx, err)) {
+            free(bytes);
+            return MF_STATUS_ERR;
+        }
+        if (resolved == WASM_BACKEND_COMPONENT &&
+            (!ctx->host->req_header_count || !ctx->host->req_header_at)) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: component backend requires host ABI v1.8");
+            free(bytes);
+            return MF_STATUS_ERR;
+        }
+        mw_backend = resolved == WASM_BACKEND_COMPONENT
+                         ? MW_BACKEND_COMPONENT
+                         : MW_BACKEND_PROXY_WASM;
+        wt_mod = ctx->wt->module_load(ctx->rt, pf.path, bytes, blen,
+                                      mw_backend, pf.memory_pages,
+                                      pf.timeout_ms, pf.cache_dir, werr,
+                                      sizeof(werr));
+        free(bytes);
+        bytes = NULL;
+        if (!wt_mod) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: %.220s", werr[0] ? werr : "module load failed");
+            return MF_STATUS_ERR;
+        }
+        hooks = ctx->wt->module_hooks(wt_mod);
+        if (!hooks) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: module exports no supported hooks");
+            ctx->wt->module_free(wt_mod);
+            return MF_STATUS_ERR;
+        }
+        wt_inst = ctx->wt->instance_new(wt_mod, pf.caps, pf.max_instances,
+                                        pf.fuel, werr, sizeof(werr));
+        if (!wt_inst) {
+            if (err) snprintf(err->message, sizeof(err->message),
+                              "wasm: %.220s", werr[0] ? werr : "instantiation failed");
+            ctx->wt->module_free(wt_mod);
+            return MF_STATUS_ERR;
+        }
+        cfg = calloc(1, sizeof(*cfg));
+        if (!cfg) {
+            ctx->wt->instance_free(wt_inst);
+            ctx->wt->module_free(wt_mod);
+            return MF_STATUS_ERR;
+        }
+        cfg->ctx = ctx;
+        cfg->backend = resolved == WASM_BACKEND_COMPONENT
+                           ? WASM_BACKEND_COMPONENT
+                           : WASM_BACKEND_PROXY;
+        cfg->wt_mod = wt_mod;
+        cfg->wt_inst = wt_inst;
+        cfg->hooks = hooks;
+        cfg->fuel = pf.fuel;
+        cfg->caps = pf.caps;
+        cfg->timeout_ms = pf.timeout_ms;
+        cfg->max_instances = pf.max_instances;
+        *out = (mf_site_cfg *)cfg;
+        return MF_STATUS_OK;
     }
-    inst = wasm_instance_new(wm, werr, sizeof(werr));
-    if (!inst) {
-        if (err) snprintf(err->message, sizeof(err->message), "%s", werr);
-        wasm_module_free(wm);
-        return MF_STATUS_ERR;
-    }
-    cfg = calloc(1, sizeof(*cfg));
-    if (!cfg) {
-        wasm_instance_free(inst);
-        wasm_module_free(wm);
-        return MF_STATUS_ERR;
-    }
-    cfg->mod = wm;
-    cfg->inst = inst;
-    cfg->fuel = pf.fuel;
-    cfg->caps = pf.caps;
-    *out = (mf_site_cfg *)cfg;
-    return MF_STATUS_OK;
 }
 
 static void free_site_cfg(mf_module *m, mf_site_cfg *cfgp) {
+    WasmCtx *ctx = (WasmCtx *)m;
     WasmSiteCfg *cfg = (WasmSiteCfg *)cfgp;
-    (void)m;
     if (!cfg) return;
-    wasm_instance_free(cfg->inst);
-    wasm_module_free(cfg->mod);
+    if (cfg->backend == WASM_BACKEND_MVP) {
+        wasm_instance_free(cfg->inst);
+        wasm_module_free(cfg->mod);
+    } else if (ctx && ctx->wt) {
+        if (cfg->wt_inst) ctx->wt->instance_free(cfg->wt_inst);
+        if (cfg->wt_mod) ctx->wt->module_free(cfg->wt_mod);
+    }
     free(cfg);
 }
 
@@ -751,13 +1225,18 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
     ops.size = sizeof(ops);
     ops.version = 1;
     ops.name = "wasm";
-    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE;
+    ops.phases = MF_FILTER_PHASE_REQUEST | MF_FILTER_PHASE_RESPONSE |
+                 MF_FILTER_PHASE_REQUEST_BODY | MF_FILTER_PHASE_STREAM |
+                 MF_FILTER_PHASE_LOG;
     ops.priority = 25;
     ops.flags = MF_FILTER_FLAG_BODY | MF_FILTER_FLAG_RESP_MODIFY;
     ops.compile = compile_cfg;
     ops.free_site_cfg = free_site_cfg;
     ops.on_request = wasm_on_request;
     ops.on_response = wasm_on_response;
+    ops.on_request_body = wasm_on_request_body;
+    ops.on_stream = wasm_on_stream;
+    ops.on_log = wasm_on_log;
     if (host->register_filter((mf_module *)ctx, &ops, err) != MF_STATUS_OK) {
         free(ctx);
         return MF_STATUS_ERR;
@@ -767,7 +1246,11 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
 }
 
 static void mod_shutdown(mf_module *m) {
-    free(m);
+    WasmCtx *ctx = (WasmCtx *)m;
+    if (!ctx) return;
+    if (ctx->rt && ctx->wt) ctx->wt->runtime_free(ctx->rt);
+    if (ctx->wt) wasmtime_api_close(ctx->wt);
+    free(ctx);
 }
 
 static const mf_module_desc desc = {
@@ -776,8 +1259,8 @@ static const mf_module_desc desc = {
     .abi_minor = MF_ABI_MINOR,
     .id = "org.minnow.wasm",
     .name = "wasm",
-    .version = "0.1.0",
-    .description = "sandboxed WebAssembly filter host (MVP subset, capability-limited)",
+    .version = "0.2.0",
+    .description = "sandboxed WebAssembly filter host (MVP interpreter + optional wasmtime components/Proxy-Wasm)",
     .license = "MIT",
     .flags = 0,
     .init = mod_init,

@@ -71,7 +71,7 @@ LINK_OBJS := $(filter-out src/crypto/%,$(OBJS)) $(CRYPTO_LINK_OBJS)
 TARGET  := minnow
 CONF    := minnow.conf
 
-.PHONY: all clean test modules module-wasm test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
+.PHONY: all clean test modules module-wasm module-wasmtime test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
         fuzz-afl analyze coverage test-qa bench perf stability bench-matrix compare \
         examples release run install check FORCE
 
@@ -82,6 +82,11 @@ modules:
 
 module-wasm:
 	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules $(CURDIR)/build/modules/libminnow_mod_wasm.so
+
+# Optional wasmtime/WASI 0.3 component + Proxy-Wasm backend and fixtures
+# (requires Rust/cargo + wasm32-wasip2 and wasm32-unknown-unknown targets).
+module-wasmtime: module-wasm
+	@sh scripts/build_wasmtime_backend.sh
 
 # Track the selected backend (and OpenSSL prefix) so switching TLS_BACKEND
 # always relinks the binary and rebuilds the TLS object if the headers change.
