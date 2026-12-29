@@ -1,0 +1,29 @@
+[package]
+name = "minnow-wasmtime"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Optional wasmtime/WASI 0.3 Component Model and Proxy-Wasm helper for Minnow's wasm module"
+
+[lib]
+name = "minnow_wasmtime"
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmtime = { version = "=49.0.7", default-features = false, features = [
+    "cranelift",
+    "runtime",
+    "component-model",
+    "component-model-async",
+    "parallel-compilation",
+    "wat",
+] }
+wasmtime-wasi = { version = "=49.0.7", default-features = false, features = ["p2", "p3"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
