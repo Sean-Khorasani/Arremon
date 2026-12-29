@@ -48,6 +48,8 @@ libraries are dependencies of individual modules, never core:
 | `wasm` | `modules/wasm` | none (compact in-process WebAssembly MVP-subset interpreter; no wasmtime) |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
 | `test_crypto` | `modules/test_crypto` | fixture crypto provider with configurable sign latency (libcrypto) |
+| `test_http_client` | `modules/test_http_client` | host HTTP/2 + streaming client fixture used by `test/module_probe.py` |
+| `test_obs` | `modules/test_obs` | SHM arena, metrics, trace and audit fixture used by `test/module_probe.py` |
 | `test_async` | `modules/test_async` | async pause/resume fixture used by `test/module_probe.py` |
 | `test_kv` | `modules/test_kv` | cross-worker shared KV fixture used by `test/module_probe.py` |
 | `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
@@ -395,10 +397,12 @@ name. Other statuses return the auth service's status/body plus
 Use for Authelia/Authentik/oauth2-proxy/OPA/custom authz sidecars. The HTTP
 call runs on the host worker thread pool via `host->async_submit`, so a slow
 sidecar does not block the worker event loop; results are applied and the
-request resumed on the event-loop thread. **Current limitation:** the host
-HTTP client used by the worker is blocking for that job, so the request hook waits for
-the sidecar; run it on localhost/UDS with low latency. Async hooks are planned
-in the module ABI roadmap.
+request resumed on the event-loop thread. The blocking HTTP call is fine for
+an offload-pool job; modules needing HTTP/2, connection pooling, streaming
+callbacks or cancellation can use `host->http_request_ex` (`h2c://`, `h2://`
+with TLS ALPN h2, `MF_HTTP_FLAG_HTTP2`, `MF_HTTP_FLAG_INSECURE`/`ca_file`,
+pooled connections, HPACK, flow control, GOAWAY retirement, streaming
+status/header/body/trailer callbacks and `cancel_flag`).
 
 ### `otel` — OpenTelemetry metrics exporter
 
@@ -574,13 +578,23 @@ memory is allocated through host functions; `free_site_cfg` and `shutdown`
 must release everything. See `docs/ABI.md` and the example modules under
 `modules/`.
 
+### Host observability and SHM APIs
+
+Modules can allocate and share state across workers through the SHM arena
+(global `module_shm_size`, default `8m`; `shm_alloc`/`shm_free`/`shm_offset`/
+`shm_ptr`/`shm_lock`/`shm_unlock`), register shared counters, gauges and
+histograms (`metric_*`, rendered on `metrics_path` as
+`minnow_module_<name>`), extract/generate W3C trace context and child spans
+(`trace_*`, including `trace_inject_upstream` for proxy/FastCGI upstreams),
+and append audit JSONL records with `audit_event` to the global `audit_log`
+file. All are accessed via the public `include/minnow/abi.h` ABI (v1.7). See
+`docs/ABI.md` for signatures and semantics.
+
 ## Deliberately not done yet
 
 * wasmtime/WASI 0.3 Component Model backend, `.cwasm` AOT cache, streaming
   guest body/async hooks and Proxy-Wasm adapter for `mod-wasm` (the optional
   `wasm` module currently provides a dependency-free MVP-subset interpreter
   host with capability limits; see ADR 0006).
-* HTTP/2 module client (h2c/TLS pooling, streaming, cancellation) and host
-  SHM arena/metrics/trace APIs.
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
