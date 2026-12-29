@@ -952,7 +952,7 @@ can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
 `docs/MODULARITY_PLAN.md` for the architecture and remaining roadmap items
-(additional ecosystem modules and incremental admin hot-plug verbs).
+(additional ecosystem modules and further admin hot-plug verbs).
 
 ## Limitations and Scope
 

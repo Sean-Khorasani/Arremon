@@ -305,6 +305,59 @@ def test_headers_and_reload():
     srv.stop()
 
 
+def test_admin_module_verbs():
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    mod = """module test_headers {
+    request_header X-Mod-Injected yes
+}
+"""
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='adminverbs')
+    if not wait_port(p):
+        check('admin verbs: server started', False, srv.output()[-300:])
+        return
+    out = admin_cmd(srv.sock, 'module list --json')
+    try:
+        arr = json.loads(out)
+    except Exception:
+        arr = []
+    mods = {m.get('name'): m for m in arr if isinstance(m, dict)}
+    th = mods.get('test_headers', {})
+    check('admin verbs: module list --json returns structured metadata',
+          out.lstrip().startswith('[') and th.get('id') == 'org.minnow.test.headers' and
+          th.get('filters') and th['filters'][0].get('name') == 'headers',
+          out[:300])
+    info = admin_cmd(srv.sock, 'module info test_headers')
+    check('admin verbs: module info reports id/version/path/phases/sites',
+          'module test_headers' in info and 'id=org.minnow.test.headers' in info and
+          'phases=request' in info and 'active_sites=0' in info and
+          'path=' in info, info[:400])
+    bad = admin_cmd(srv.sock, 'module info no_such_module')
+    check('admin verbs: module info unknown name returns ERR',
+          bad.startswith('ERR'), bad[:200])
+    so = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
+    v = admin_cmd(srv.sock, 'module validate ' + so)
+    check('admin verbs: module validate verifies manifest/signature/ABI and loads metadata',
+          v.startswith('OK module test_headers') and 'filters=1' in v and
+          'filter headers' in v, v[:400])
+    vb = admin_cmd(srv.sock, 'module validate ' + os.path.join(TMP, 'missing.so'))
+    check('admin verbs: module validate missing file returns ERR',
+          vb.startswith('ERR'), vb[:200])
+    ul = admin_cmd(srv.sock, 'module unload test_headers')
+    ld = admin_cmd(srv.sock, 'module load ' + so)
+    check('admin verbs: module load/unload explain config-driven scope',
+          ul.startswith('ERR') and 'config' in ul and ld.startswith('ERR') and
+          'config' in ld, (ul, ld))
+    r = admin_cmd(srv.sock, 'module reload ' + srv.conf)
+    time.sleep(0.25)
+    st, h, b = request(p, '/api/echo')
+    check('admin verbs: module reload aliases atomic config/module reload',
+          r.startswith('OK') and st == 200, (r, st, b[:120]))
+    srv.stop()
+
+
 def test_waf_and_mitm():
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -3355,7 +3408,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_waf_and_mitm, test_auth_basic, test_oidc,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

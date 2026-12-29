@@ -2355,19 +2355,16 @@ static int copy_module_binary(const char *src, const char *sha_hex,
     return 0;
 }
 
-static int load_one_module(const Config *cfg, const char *name, Module *mod,
-                           char *err, size_t errlen) {
-    char path[1024] = "", sha[65] = "", runtime_path[512] = "";
+static int load_one_module_file(const Config *cfg, const char *path,
+                                const char *name, Module *mod,
+                                char *err, size_t errlen) {
+    char sha[65] = "", runtime_path[512] = "";
     void *dl;
     mf_module_entry_fn entry = NULL;
     const mf_module_desc *desc;
     mf_error merr = {0};
     mf_status st;
 
-    if (resolve_module_path(cfg, name, path, sizeof(path))) {
-        snprintf(err, errlen, "module '%s': library not found in module_dir", name);
-        return -1;
-    }
     if (sha256_file_hex(path, sha)) {
         snprintf(err, errlen, "module '%s': cannot read %s", name, path);
         return -1;
@@ -2425,30 +2422,42 @@ static int load_one_module(const Config *cfg, const char *name, Module *mod,
     return 0;
 }
 
-static void destroy_modset(MfModSet *set) {
-    unsigned i;
+static int load_one_module(const Config *cfg, const char *name, Module *mod,
+                           char *err, size_t errlen) {
+    char path[1024] = "";
+    if (resolve_module_path(cfg, name, path, sizeof(path))) {
+        snprintf(err, errlen, "module '%s': library not found in module_dir", name);
+        return -1;
+    }
+    return load_one_module_file(cfg, path, name, mod, err, errlen);
+}
+
+static void destroy_module(Module *m) {
     size_t j;
-    if (!set) return;
-    for (i = 0; i < set->nmods; i++) {
-        Module *m = &set->mods[i];
-        if (!m->initialized) continue;
-        for (j = 0; j < m->nfilters; j++) {
-            ModFilter *f = &m->filters[j];
-            if (f->ops.free_site_cfg) {
-                unsigned s;
-                for (s = 0; s < MF_MAX_SITES; s++) {
-                    if (f->site_cfg[s]) {
-                        f->ops.free_site_cfg(m->ctx, f->site_cfg[s]);
-                        f->site_cfg[s] = NULL;
-                    }
+    if (!m || !m->initialized) return;
+    for (j = 0; j < m->nfilters; j++) {
+        ModFilter *f = &m->filters[j];
+        if (f->ops.free_site_cfg) {
+            unsigned s;
+            for (s = 0; s < MF_MAX_SITES; s++) {
+                if (f->site_cfg[s]) {
+                    f->ops.free_site_cfg(m->ctx, f->site_cfg[s]);
+                    f->site_cfg[s] = NULL;
                 }
             }
         }
-        if (m->desc && m->desc->shutdown) m->desc->shutdown(m->ctx);
-        m->initialized = 0;
-        if (m->dl) dlclose(m->dl);
-        m->dl = NULL;
     }
+    if (m->desc && m->desc->shutdown) m->desc->shutdown(m->ctx);
+    m->initialized = 0;
+    if (m->dl) dlclose(m->dl);
+    m->dl = NULL;
+}
+
+static void destroy_modset(MfModSet *set) {
+    unsigned i;
+    if (!set) return;
+    for (i = 0; i < set->nmods; i++)
+        destroy_module(&set->mods[i]);
     free(set);
 }
 
@@ -3462,6 +3471,212 @@ int mf_modules_admin_list(Buffer *out) {
         for (j = 0; j < m->ncryptos; j++)
             buffer_printf(out, "  crypto %s\n", m->cryptos[j].name);
     }
+    return 0;
+}
+
+
+static void json_escape_buf(Buffer *out, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    buffer_puts(out, "\"");
+    for (; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            char esc[3] = { '\\', (char)*p, 0 };
+            buffer_puts(out, esc);
+        } else if (*p == '\n') buffer_puts(out, "\\n");
+        else if (*p == '\r') buffer_puts(out, "\\r");
+        else if (*p == '\t') buffer_puts(out, "\\t");
+        else if (*p < 0x20) buffer_printf(out, "\\u%04x", (unsigned)*p);
+        else {
+            char ch[2] = { (char)*p, 0 };
+            buffer_puts(out, ch);
+        }
+    }
+    buffer_puts(out, "\"");
+}
+
+static void format_phases(Buffer *out, uint32_t phases) {
+    static const struct { uint32_t bit; const char *name; } names[] = {
+        { MF_FILTER_PHASE_REQUEST, "request" },
+        { MF_FILTER_PHASE_RESPONSE, "response" },
+        { MF_FILTER_PHASE_LOG, "log" },
+        { MF_FILTER_PHASE_AUTHN, "authn" },
+        { MF_FILTER_PHASE_AUTHZ, "authz" },
+        { MF_FILTER_PHASE_UPSTREAM, "upstream" },
+        { MF_FILTER_PHASE_STREAM, "stream" },
+        { MF_FILTER_PHASE_TLS_HELLO, "tls_hello" },
+        { MF_FILTER_PHASE_REQUEST_BODY, "request_body" }
+    };
+    size_t i;
+    int first = 1;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (!(phases & names[i].bit)) continue;
+        buffer_printf(out, "%s%s", first ? "" : ",", names[i].name);
+        first = 0;
+    }
+    if (first) buffer_puts(out, "none");
+}
+
+static void admin_format_module_info(Buffer *out, const Module *m) {
+    size_t j;
+    buffer_printf(out, "module %s id=%s version=%s abi=%u.%u flags=%u\n",
+                  m->name, m->id, m->version, MF_ABI_MAJOR,
+                  (unsigned)(m->desc ? m->desc->abi_minor : 0),
+                  (unsigned)(m->desc ? m->desc->flags : 0));
+    buffer_printf(out, "path=%s sha256=%s\n", m->path, m->sha256);
+    buffer_printf(out, "filters=%u codecs=%u crypto=%u wt=%d\n",
+                  m->nfilters, m->ncodecs, m->ncryptos, m->has_wt);
+    for (j = 0; j < m->nfilters; j++) {
+        const ModFilter *f = &m->filters[j];
+        unsigned s, sites = 0, first_site = 1;
+        for (s = 0; s < MF_MAX_SITES; s++) if (f->active[s]) sites++;
+        buffer_printf(out, "  filter %s priority=%d flags=%u sites=%u phases=",
+                      f->ops.name ? f->ops.name : "?", f->ops.priority,
+                      f->ops.flags, sites);
+        format_phases(out, f->ops.phases);
+        buffer_puts(out, " active_sites=");
+        for (s = 0; s < MF_MAX_SITES; s++) {
+            if (!f->active[s]) continue;
+            buffer_printf(out, "%s%u", first_site ? "" : ",", s);
+            first_site = 0;
+        }
+        if (first_site) buffer_puts(out, "-");
+        buffer_puts(out, "\n");
+    }
+    for (j = 0; j < m->ncodecs; j++)
+        buffer_printf(out, "  codec %s\n", m->codecs[j].name);
+    for (j = 0; j < m->ncryptos; j++)
+        buffer_printf(out, "  crypto %s\n", m->cryptos[j].name);
+    if (m->has_wt)
+        buffer_printf(out, "  wt %s\n", m->wt.name ? m->wt.name : "handler");
+}
+
+int mf_modules_admin_info(Buffer *out, const char *name) {
+    MfModSet *set = g_active;
+    unsigned i;
+    if (!out || !name) return -1;
+    if (!set) return -1;
+    for (i = 0; i < set->nmods; i++) {
+        Module *m = &set->mods[i];
+        if (strcmp(m->name, name) != 0 && strcmp(m->id, name) != 0) continue;
+        admin_format_module_info(out, m);
+        return 0;
+    }
+    return -1;
+}
+
+int mf_modules_admin_list_json(Buffer *out) {
+    MfModSet *set = g_active;
+    unsigned i;
+    size_t j;
+    if (!out) return -1;
+    buffer_puts(out, "[");
+    if (set) {
+        for (i = 0; i < set->nmods; i++) {
+            Module *m = &set->mods[i];
+            if (i) buffer_puts(out, ",");
+            buffer_puts(out, "{\"name\":");
+            json_escape_buf(out, m->name);
+            buffer_puts(out, ",\"id\":");
+            json_escape_buf(out, m->id);
+            buffer_puts(out, ",\"version\":");
+            json_escape_buf(out, m->version);
+            buffer_puts(out, ",\"sha256\":");
+            json_escape_buf(out, m->sha256);
+            buffer_printf(out,
+                          ",\"abi_major\":%u,\"abi_minor\":%u,\"flags\":%u,"
+                          "\"wt\":%s,\"filters\":[",
+                          MF_ABI_MAJOR,
+                          (unsigned)(m->desc ? m->desc->abi_minor : 0),
+                          (unsigned)(m->desc ? m->desc->flags : 0),
+                          m->has_wt ? "true" : "false");
+            for (j = 0; j < m->nfilters; j++) {
+                ModFilter *f = &m->filters[j];
+                unsigned s, sites = 0;
+                for (s = 0; s < MF_MAX_SITES; s++) if (f->active[s]) sites++;
+                if (j) buffer_puts(out, ",");
+                buffer_puts(out, "{\"name\":");
+                json_escape_buf(out, f->ops.name ? f->ops.name : "?");
+                buffer_printf(out,
+                              ",\"priority\":%d,\"flags\":%u,"
+                              "\"phases_mask\":%u,\"sites\":%u}",
+                              f->ops.priority, f->ops.flags, f->ops.phases,
+                              sites);
+            }
+            buffer_puts(out, "],\"codecs\":[");
+            for (j = 0; j < m->ncodecs; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->codecs[j].name);
+            }
+            buffer_puts(out, "],\"crypto\":[");
+            for (j = 0; j < m->ncryptos; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->cryptos[j].name);
+            }
+            buffer_puts(out, "]}");
+        }
+    }
+    buffer_puts(out, "]");
+    return 0;
+}
+
+static int manifest_name_of(const char *path, char *name, size_t cap) {
+    char mpath[1100], line[512];
+    FILE *f;
+    snprintf(mpath, sizeof(mpath), "%s.manifest", path);
+    f = fopen(mpath, "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (!strncmp(line, "name=", 5) && line[5]) {
+            size_t nl = strlen(line + 5);
+            if (nl >= cap) nl = cap - 1;
+            memcpy(name, line + 5, nl);
+            name[nl] = 0;
+            fclose(f);
+            return 0;
+        }
+    }
+    fclose(f);
+    return -1;
+}
+
+static void infer_module_name(const char *path, char *name, size_t cap) {
+    const char *base = strrchr(path, '/');
+    size_t n;
+    base = base ? base + 1 : path;
+    if (!strncmp(base, "libminnow_mod_", 14)) base += 14;
+    snprintf(name, cap, "%s", base);
+    n = strlen(name);
+    if (n > 3 && !strcmp(name + n - 3, ".so")) name[n - 3] = 0;
+}
+
+int mf_modules_admin_validate(const Config *cfg, const char *path,
+                              Buffer *out, char *err, size_t errlen) {
+    char name[128] = "";
+    Module mod;
+    if (!cfg || !path || !*path) {
+        if (err && errlen) snprintf(err, errlen, "module validate requires a path");
+        return -1;
+    }
+    if (!file_exists_regular(path)) {
+        if (err && errlen) snprintf(err, errlen, "module file not found: %s", path);
+        return -1;
+    }
+    if (manifest_name_of(path, name, sizeof(name)) != 0)
+        infer_module_name(path, name, sizeof(name));
+    memset(&mod, 0, sizeof(mod));
+    if (load_one_module_file(cfg, path, name, &mod, err, errlen))
+        return -1;
+    if (out) {
+        buffer_printf(out,
+                      "OK module %s version=%s id=%s filters=%u codecs=%u "
+                      "crypto=%u wt=%d\n",
+                      mod.name, mod.version, mod.id, mod.nfilters,
+                      mod.ncodecs, mod.ncryptos, mod.has_wt);
+        admin_format_module_info(out, &mod);
+    }
+    destroy_module(&mod);
     return 0;
 }
 

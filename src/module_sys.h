@@ -141,6 +141,10 @@ int mf_modules_crypto_verify(const char *provider, const char *key_uri,
 
 /* Admin output: human-readable list of loaded modules. */
 int mf_modules_admin_list(Buffer *out);
+int mf_modules_admin_list_json(Buffer *out);
+int mf_modules_admin_info(Buffer *out, const char *name);
+int mf_modules_admin_validate(const Config *cfg, const char *path,
+                              Buffer *out, char *err, size_t errlen);
 
 /* WebTransport handler adapter (implemented in server.c, bound once). */
 typedef struct {

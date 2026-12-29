@@ -127,9 +127,17 @@ server {
   finish. Modules may spawn threads; `shutdown` must stop/join them.
 * Add/remove/change a `module` block and run `reload` to hot-plug or unplug a
   module.
-* Admin `module list` (CLI: `minnow module list`) prints loaded modules,
-  versions, hashes, filters and active site counts. There are no `module
-  load/unload` admin verbs yet; configuration reload is the activation path.
+* Admin module verbs: `module list [--json]` (loaded modules/versions/hashes,
+  filters, codecs/crypto and active sites), `module info <name|id>` (ABI,
+  path, flags, per-filter phases/priority/sites/codecs/crypto/WT),
+  `module validate <path>` (manifest hash/Ed25519 signature, ABI/descriptor
+  checks and metadata/filter registration; does not activate the module), and
+  `module reload [config-path]` (alias for the atomic two-phase config/module
+  reload, picking up rebuilt module binaries/manifests). The CLI `minnow
+  module ...` routes to the running admin socket. `module load` without a
+  config block and `module unload` of a configured module are not enabled;
+  add/remove the `module <name> { ... }` block and run `reload` (or `module
+  reload`) to activate/unplug atomically.
 * Verification: libraries are copied to content-addressed paths so overwriting
   the original file cannot change a mapped module. Unsigned modules without a
   manifest are rejected unless `allow_unsigned_modules 1`.

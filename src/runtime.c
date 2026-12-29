@@ -846,6 +846,44 @@ static void fmt_addr(const Address *a, char *out, size_t cap) {
 #define CTL_U32(i, field) \
     ((unsigned)__atomic_load_n(&mf_ctl->sites[i].field, __ATOMIC_RELAXED))
 
+static void admin_do_reload(Buffer *out, const char *path) {
+    char err[256];
+    if (!path) path = mf_config_path();
+    mf_notify("RELOADING=1\nSTATUS=reloading configuration");
+    if (!path) {
+        mf_notify("READY=1\nSTATUS=reload failed: no config path");
+        buffer_printf(out, "ERR no config path (pass one)\n");
+    } else if (mf_cfg_validate(path, err, sizeof(err)) == 0) {
+        /* Publish a two-phase transaction: every worker stages config +
+         * modules independently, the master coordinates commit/abort based
+         * on the per-worker acks, then workers swap under mf_cfg_lock(). */
+        mf_ctl_set_config(path);
+        {
+            char rerr[512] = "";
+            uint64_t tx = mf_ctl_reload_txgen();
+            int rw = 0;
+            /* admin_event() holds mf_cfg_lock across command dispatch;
+             * this worker's data thread needs that lock to stage the new
+             * config/modules, so drop it while waiting on the all-worker
+             * transaction. */
+            mf_cfg_unlock();
+            if (mf_ctl && tx && mf_ctl->worker_count)
+                rw = mf_ctl_reload_wait(tx, rerr, sizeof(rerr), 5000);
+            mf_cfg_lock();
+            if (rw != 0) {
+                mf_notify("READY=1\nSTATUS=configuration reload failed");
+                buffer_printf(out, "ERR reload failed: %s\n", rerr);
+            } else {
+                mf_notify("READY=1\nSTATUS=configuration published");
+                buffer_printf(out, "OK config reloaded (path=%s)\n", path);
+            }
+        }
+    } else {
+        mf_notify("READY=1\nSTATUS=configuration reload failed");
+        buffer_printf(out, "ERR %s\n", err);
+    }
+}
+
 int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
     const char *cmd = line;
     const char *arg;
@@ -1108,41 +1146,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
             }
         }
     } else if (!strcmp(word, "reload")) {
-        const char *path = arg ? arg : mf_config_path();
-        char err[256];
-        mf_notify("RELOADING=1\nSTATUS=reloading configuration");
-        if (!path) {
-            mf_notify("READY=1\nSTATUS=reload failed: no config path");
-            buffer_printf(out, "ERR no config path (pass one)\n");
-        } else if (mf_cfg_validate(path, err, sizeof(err)) == 0) {
-            /* Publish a two-phase transaction: every worker stages config +
-             * modules independently, the master coordinates commit/abort based
-             * on the per-worker acks, then workers swap under mf_cfg_lock(). */
-            mf_ctl_set_config(path);
-            {
-                char rerr[512] = "";
-                uint64_t tx = mf_ctl_reload_txgen();
-                int rw = 0;
-                /* admin_event() holds mf_cfg_lock across command dispatch;
-                 * this worker's data thread needs that lock to stage the new
-                 * config/modules, so drop it while waiting on the all-worker
-                 * transaction. */
-                mf_cfg_unlock();
-                if (mf_ctl && tx && mf_ctl->worker_count)
-                    rw = mf_ctl_reload_wait(tx, rerr, sizeof(rerr), 5000);
-                mf_cfg_lock();
-                if (rw != 0) {
-                    mf_notify("READY=1\nSTATUS=configuration reload failed");
-                    buffer_printf(out, "ERR reload failed: %s\n", rerr);
-                } else {
-                    mf_notify("READY=1\nSTATUS=configuration published");
-                    buffer_printf(out, "OK config reloaded (path=%s)\n", path);
-                }
-            }
-        } else {
-            mf_notify("READY=1\nSTATUS=configuration reload failed");
-            buffer_printf(out, "ERR %s\n", err);
-        }
+        admin_do_reload(out, arg);
     } else if (!strcmp(word, "cache")) {
         if (!arg || strncmp(arg, "flush", 5)) {
             buffer_puts(out, "ERR usage: cache flush [site]");
@@ -1183,10 +1187,51 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
             buffer_puts(out, "ERR usage: acme [list|clear]");
         }
     } else if (!strcmp(word, "module")) {
-        if (!arg || !strcmp(arg, "list") || !strcmp(arg, "info")) {
-            mf_modules_admin_list(out);
+        char *args[8];
+        int na = 0;
+        char *p = (char *)arg;
+        while (p && *p && na < 8) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            args[na++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = 0;
+        }
+        if (na == 0 || !strcmp(args[0], "list")) {
+            if (na >= 2 && !strcmp(args[1], "--json")) {
+                mf_modules_admin_list_json(out);
+            } else if (na <= 1) {
+                mf_modules_admin_list(out);
+            } else {
+                buffer_puts(out, "ERR usage: module list [--json]");
+            }
+        } else if (!strcmp(args[0], "info")) {
+            if (na < 2) {
+                buffer_puts(out, "ERR usage: module info <name|id>");
+            } else if (mf_modules_admin_info(out, args[1]) != 0) {
+                buffer_printf(out, "ERR unknown module: %s", args[1]);
+            }
+        } else if (!strcmp(args[0], "validate")) {
+            if (na < 2) {
+                buffer_puts(out, "ERR usage: module validate <path>");
+            } else {
+                char verr[256] = "";
+                if (mf_modules_admin_validate(&cfg, args[1], out, verr,
+                                              sizeof(verr)) != 0)
+                    buffer_printf(out, "ERR %s",
+                                  verr[0] ? verr : "module validation failed");
+            }
+        } else if (!strcmp(args[0], "reload")) {
+            admin_do_reload(out, na >= 2 ? args[1] : NULL);
+        } else if (!strcmp(args[0], "unload")) {
+            buffer_puts(out,
+                        "ERR module unload requires removing its config block and reloading");
+        } else if (!strcmp(args[0], "load")) {
+            buffer_puts(out,
+                        "ERR module load without config is not enabled; configure module <name> and reload");
         } else {
-            buffer_puts(out, "ERR usage: module list");
+            buffer_puts(out, "ERR usage: module list [--json]|info <name>|"
+                             "validate <path>|reload [config]");
         }
     } else if (!strcmp(word, "crypto")) {
         /* crypto sign <provider> <key-uri> <alg> <data>
@@ -1246,7 +1291,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
         buffer_puts(out, "commands: ping list status <site> stats conns "
                         "pause <site> resume <site> enable <site> "
                         "drain <site> undrain <site> cache flush [site] acme [list|clear] quit "
-                        "module list crypto sign|verify ... "
+                        "module list [--json]|info <name>|validate <path>|reload [config] crypto sign|verify ... "
                         "log_level [silent|error|warn|info|debug] "
                         "log_format [common|json] reload [path]");
     } else {
