@@ -1,0 +1,4 @@
+# Generated runtime state (logs, sqlite, uploads, rendered configs)
+/runtime/
+__pycache__/
+*.py[cod]

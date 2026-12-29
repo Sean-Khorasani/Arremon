@@ -1,0 +1,2 @@
+Welcome to the WAF Lab file viewer.
+This benign file is safe to read through /download?file=files/welcome.txt.

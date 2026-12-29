@@ -1,6 +1,6 @@
 # Minnow Modules
 
-Minnow 0.6+ has a native, hot-pluggable module system. Core stays a small
+Minnow 0.8+ has a native, hot-pluggable module system. Core stays a small
 single binary; optional capabilities (WAF, ACME, OIDC/JWT, LDAP, PKCS#11
 crypto providers, OpenTelemetry export, forward-auth, regex rewriting,
 dynamic Brotli/Zstd, WebTransport handlers) are modules loaded from

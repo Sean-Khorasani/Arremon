@@ -826,7 +826,7 @@ builds and `make modules` stay dependency-free. See `docs/MODULES.md`,
 
 ## Releases and Example Bundles
 
-Release verification covers four Linux variants, six self-contained example
+Release verification covers four Linux variants, twelve self-contained example
 bundles, and full + minimal `.deb`/`.rpm` packages. The full package includes
 the binary, modules, manifests and public module headers; the minimal package
 installs only the core binary, default config and man page.
@@ -838,25 +838,31 @@ and writes zip archives:
 ```text
 release/
 ├── linux-x86_64/
-│   ├── minnow-0.6-linux-x86_64-mbedtls-3.6.5-static/
+│   ├── minnow-0.8-linux-x86_64-mbedtls-3.6.5-static/
 │   │   ├── minnow        # stripped, fully static executable
 │   │   ├── minnow.conf
 │   │   ├── README.md
 │   │   └── SHA256SUMS
-│   ├── minnow-0.6-linux-x86_64-openssl-3.0.13-dynamic/
-│   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-dynamic/
-│   ├── minnow-0.6-linux-x86_64-openssl-4.1.1-zlib-dynamic/
+│   ├── minnow-0.8-linux-x86_64-openssl-3.0.13-dynamic/
+│   ├── minnow-0.8-linux-x86_64-openssl-4.1.1-dynamic/
+│   ├── minnow-0.8-linux-x86_64-openssl-4.1.1-zlib-dynamic/
 │   └── packages/
-│       ├── minnow_0.6_amd64.deb          # full (modules + headers)
-│       ├── minnow-minimal_0.6_amd64.deb  # core only
+│       ├── minnow_0.8_amd64.deb          # full (modules + headers)
+│       ├── minnow-minimal_0.8_amd64.deb  # core only
 │       └── minnow*.rpm
 ├── bundles/
-│   ├── minnow-0.6-static-site-linux-x86_64/
-│   ├── minnow-0.6-core-only-linux-x86_64/
-│   ├── minnow-0.6-modular-static-linux-x86_64/
-│   ├── minnow-0.6-web-app-linux-x86_64/
-│   ├── minnow-0.6-api-gateway-linux-x86_64/
-│   └── minnow-0.6-reverse-proxy-linux-x86_64/
+│   ├── minnow-0.8-static-site-linux-x86_64/
+│   ├── minnow-0.8-core-only-linux-x86_64/
+│   ├── minnow-0.8-modular-static-linux-x86_64/
+│   ├── minnow-0.8-embedded-waf-linux-x86_64/
+│   ├── minnow-0.8-third-party-waf-linux-x86_64/
+│   ├── minnow-0.8-pkcs11-hsm-linux-x86_64/
+│   ├── minnow-0.8-tls-pq-demo-linux-x86_64/
+│   ├── minnow-0.8-dict-delta-demo-linux-x86_64/
+│   ├── minnow-0.8-zero-downtime-reload-linux-x86_64/
+│   ├── minnow-0.8-web-app-linux-x86_64/
+│   ├── minnow-0.8-api-gateway-linux-x86_64/
+│   └── minnow-0.8-reverse-proxy-linux-x86_64/
 ├── *.zip                  # one archive per variant and per bundle
 ├── SHA256SUMS             # checksums for every archive and package
 └── README.md
@@ -868,11 +874,19 @@ release/
   libraries discovered on the host.
 - Each example bundle includes its own `minnow` binary, preconfigured
   `minnow.conf`, `start.sh`, `stop.sh`, README and required application files.
-- The six example bundles cover a **core-only static site**, a **modular
-  static site** (`auth_basic`/`waf`/`ratelimit_shared`), a **static showcase
+- The twelve example bundles cover a **core-only static site**, a **modular
+  static site** (`auth_basic`/`waf`/`ratelimit_shared`), an **embedded
+  WAF lab** (in-tree `waf` active/passive + browser test matrix), a
+  **third-party WAF lab** (ModSecurity + OWASP Coraza + CRS 4.32.0 + HSM
+  TLS), a **PKCS#11/SoftHSM HSM lab** (SoftHSM runtime/tokens/tools,
+  ECDSA/ML-DSA TLS, manual CA + local Pebble ACME + WAF), a **TLS/PQ
+  showcase** (HTTP→HTTPS, SNI, ML-KEM/ML-DSA), an **RFC 9842 dictionary
+  delta demo**, a **zero-downtime reload demo**, a **static showcase
   website**, a **web app** (React UI + Node.js backend), an **API gateway**
   (TLS SNI + API keys/rate limits/header transforms) and a **reverse proxy**
-  with live SSE streaming.
+  with live SSE streaming. The HSM/WAF/PQ bundles are self-contained with
+  pre-generated tokens/certs, bundled tools/libraries, rules, docs and
+  `HOWTO.md` quickstarts.
 - Set `RELEASE_DIR=/path`, `EXTRA_OPENSSL_PREFIXES="/opt/ssl ..."` or `JOBS=N`
   to customize a release build.
 - `bash scripts/build_deb.sh [TLS_BACKEND] [VERSION]` and
@@ -938,7 +952,7 @@ third-party/    vendored mbedTLS and ACME test/reference tooling
 
 ## Examples
 
-Twenty runnable examples live under [`examples/`](examples/README.md), each
+Twenty-one runnable examples live under [`examples/`](examples/README.md), each
 with its own README and start scripts. Start with the three standalone/module
 stepping stones:
 
@@ -963,6 +977,7 @@ stepping stones:
 | 8098 | `examples/dict_delta_demo/` | RFC 9842 dictionary-compressed JS bundle delta |
 | 8443–8446, 9443–9445 | `examples/pkcs11-hsm/` | SoftHSM/PKCS#11 HSM TLS (ECDSA + ML-DSA, manual CA + ACME) and active/passive WAF reverse proxy |
 | 10443–10447 | `examples/third-party-waf/` | Two third-party WAF engines (ModSecurity + OWASP Coraza) offloaded by Minnow modules, OWASP CRS 4.32, interactive vulnerable app + test console, HSM TLS |
+| 8086–8088 | `examples/embedded-waf/` | Minnow in-tree WAF module active/passive with the interactive 15-case app + test console |
 | — | `examples/all-in-one/` | All sample front doors in one config |
 
 See [`examples/README.md`](examples/README.md) for setup details.

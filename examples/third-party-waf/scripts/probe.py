@@ -29,6 +29,8 @@ CORAZA_LIB = os.environ["WAF_CORAZA_LIB"]
 sys.path.insert(0, str(EX / "app"))
 from lab_cases import CASES, BENIGN_CHECKS, render_case_for_request  # noqa: E402
 
+PKCS11_TOOL = os.environ.get("PKCS11_TOOL", "pkcs11-tool")
+
 PASS = 0
 FAIL = 0
 IDENTITIES = [
@@ -121,7 +123,7 @@ def cert_pub_der_hex(path):
 
 
 def pkcs11_objects(token):
-    cp = run(["pkcs11-tool", "--module", HSM_LIB, "--token-label", token,
+    cp = run([PKCS11_TOOL, "--module", HSM_LIB, "--token-label", token,
               "--login", "--pin", HSM_PIN, "-O"], timeout=30)
     return (cp.stdout or "") + (cp.stderr or "")
 

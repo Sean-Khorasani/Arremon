@@ -15,6 +15,9 @@ import urllib.parse
 from pathlib import Path
 
 ENV = os.environ
+# The demo renews every 20s by default; give the probe's HSM import + reload
+# assertions enough headroom that a second renewal cannot race the check.
+ENV["ACME_RENEW_INTERVAL"] = ENV.get("ACME_RENEW_INTERVAL", "60")
 EX = Path(ENV["EX_ROOT"])
 RT = Path(ENV["RUNTIME"])
 MINNOW = ENV["MINNOW_BIN"]
@@ -27,6 +30,8 @@ WEBAPP_ADMIN = ENV["WEBAPP_ADMIN"]
 WAF_ACTIVE_ADMIN = ENV["WAF_ACTIVE_ADMIN"]
 WAF_PASSIVE_ADMIN = ENV["WAF_PASSIVE_ADMIN"]
 PKCS11_ENV = RT / "conf" / "pkcs11.env"
+
+PKCS11_TOOL = os.environ.get("PKCS11_TOOL", "pkcs11-tool")
 
 PASS = 0
 FAIL = 0
@@ -79,7 +84,7 @@ def load_shell_env(path):
 
 
 def pkcs11_objects(token):
-    cp = run(["pkcs11-tool", "--module", HSM_LIB, "--token-label", token,
+    cp = run([PKCS11_TOOL, "--module", HSM_LIB, "--token-label", token,
               "--login", "--pin", HSM_PIN, "-O"], timeout=30)
     return (cp.stdout or "") + (cp.stderr or "")
 

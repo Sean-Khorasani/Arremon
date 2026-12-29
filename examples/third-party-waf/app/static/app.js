@@ -4,12 +4,25 @@
   const statusEl = document.getElementById('matrix-status');
   const btnAll = document.getElementById('run-all');
 
+  function endpointKeys() {
+    return Object.keys(state.endpoints);
+  }
+
+  function renderHead() {
+    const tr = document.getElementById('matrix-head');
+    if (!tr) return;
+    const labels = endpointKeys().length
+      ? endpointKeys().map(k => state.endpoints[k].label || k)
+      : ['Direct (no WAF)', 'ModSecurity · active', 'ModSecurity · detect', 'Coraza · active', 'Coraza · detect'];
+    tr.innerHTML = '<th>Case</th>' + labels.map(l => `<th>${escapeHtml(l)}</th>`).join('') + '<th></th>';
+  }
+
   function cellHtml(caseId, key, meta) {
     const r = (state.results[caseId] || {})[key];
     if (!r) return '<div class="cell loading">…</div>';
     if (r.error) return `<div class="cell bad"><div class="code">ERR</div><div class="sub">${escapeHtml(r.error.slice(0, 90))}</div></div>`;
     const title = JSON.stringify({ headers: r.headers, snippet: r.body_snippet, marker: r.marker_seen }, null, 2);
-    const mode = key === 'direct' ? 'direct' : (key.endsWith('_active') ? 'active' : 'detect');
+    const mode = meta.kind || (key === 'direct' ? 'direct' : (key.endsWith('_active') ? 'active' : 'detect'));
     let expectedBlocked = false;
     if (mode === 'active') {
       const c = state.cases.find(c => c.id === caseId);
@@ -26,13 +39,15 @@
   }
 
   function render() {
+    renderHead();
     tbody.innerHTML = '';
     for (const c of state.cases) {
       const tr = document.createElement('tr');
       tr.dataset.case = c.id;
       tr.innerHTML = `<td><div class="case-name">${escapeHtml(c.name)}</div>
         <div class="case-meta">${escapeHtml(c.category)} · ${escapeHtml(c.cwe || '')}</div></td>`;
-      for (const key of ['direct', 'modsec_active', 'modsec_detect', 'coraza_active', 'coraza_detect']) {
+      const keys = endpointKeys().length ? endpointKeys() : ['direct', 'modsec_active', 'modsec_detect', 'coraza_active', 'coraza_detect'];
+      for (const key of keys) {
         const td = document.createElement('td');
         td.innerHTML = cellHtml(c.id, key, state.endpoints[key] || {});
         tr.appendChild(td);

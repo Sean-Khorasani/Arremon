@@ -8,6 +8,9 @@ mkdir -p "$(dirname "$MINNOW_BIN")" "$RUNTIME/logs"
 if [ "${SKIP_BUILD:-0}" = "1" ] && [ -x "$MINNOW_BIN" ]; then
     exit 0
 fi
+if [ ! -f "$MINNOW_ROOT/Makefile" ] && [ -x "$MINNOW_BIN" ]; then
+    exit 0
+fi
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 if [ -n "${MINNOW_OPENSSL_PREFIX:-}" ] && [ -f "$MINNOW_OPENSSL_PREFIX/include/openssl/opensslv.h" ]; then
     set -- TLS_BACKEND=openssl OPENSSL_PREFIX="$MINNOW_OPENSSL_PREFIX" TARGET="$MINNOW_BIN"

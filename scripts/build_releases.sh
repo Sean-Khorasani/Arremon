@@ -365,9 +365,29 @@ for p in "${OPENSSL_PREFIXES[@]}"; do
         LDFLAGS="$REL_LDFLAGS"
 done
 
+# Locate the OpenSSL 4.x runtime/binary built above for HSM-TLS example bundles.
+OPENSSL4_PREFIX=""
+OPENSSL4_BIN=""
+for p in "${OPENSSL_PREFIXES[@]}"; do
+    if [ -f "$p/lib/libssl.so.4" ] || [ -f "$p/lib/libcrypto.so.4" ]; then
+        OPENSSL4_PREFIX="$p"
+        break
+    fi
+done
+if [ -n "$OPENSSL4_PREFIX" ]; then
+    for b in "$OUT/$PLATFORM"/*/minnow; do
+        [ -x "$b" ] || continue
+        if "$b" --version 2>/dev/null | grep -q 'OpenSSL 4'; then
+            OPENSSL4_BIN="$b"
+            break
+        fi
+    done
+fi
+
 # --- example bundles ---------------------------------------------------------
 BUNDLE_NAMES=()
 CLEANUP_BUNDLES=()
+THIRD_PARTY_LIBDIR="${MINNOW_THIRD_PARTY_LIBDIR:-$ROOT/local/third-party-waf/prefix/lib}"
 
 # Extend cleanup() to stop any bundle left running after a failed test.
 cleanup() {
@@ -1124,6 +1144,554 @@ EOF
     finalize_bundle "$dir" "$name"
 }
 
+# --- additional bundle helpers (embedded WAF, third-party WAF, PKCS#11 HSM) ---
+copy_modules_for() {
+    local dir="$1"; shift
+    mkdir -p "$dir/modules"
+    local m
+    for m in "$@"; do
+        [ -f "$ROOT/build/modules/libminnow_mod_${m}.so" ] || die "missing module $m for bundle"
+        cp "$ROOT/build/modules/libminnow_mod_${m}.so" "$dir/modules/"
+        if [ -f "$ROOT/build/modules/libminnow_mod_${m}.so.manifest" ]; then
+            cp "$ROOT/build/modules/libminnow_mod_${m}.so.manifest" "$dir/modules/"
+        fi
+    done
+}
+
+copy_hsm_runtime() {
+    local dir="$1"
+    [ -x "$ROOT/examples/pkcs11-hsm/hsm/runtime/bin/softhsm2-util" ] || \
+        die "missing copied Janus SoftHSM runtime under examples/pkcs11-hsm/hsm"
+    cp -a "$ROOT/examples/pkcs11-hsm/hsm" "$dir/hsm"
+    chmod -R u+w "$dir/hsm" 2>/dev/null || true
+}
+
+copy_openssl4_runtime() {
+    local dir="$1"
+    [ -n "$OPENSSL4_PREFIX" ] && [ -n "$OPENSSL4_BIN" ] || \
+        die "an OpenSSL 4.x prefix build is required for HSM TLS example bundles"
+    mkdir -p "$dir/lib" "$dir/tools/openssl"
+    local sslcrypto
+    for sslcrypto in libssl.so.4 libcrypto.so.4; do
+        if [ -f "$OPENSSL4_PREFIX/lib/$sslcrypto" ]; then
+            cp -L "$OPENSSL4_PREFIX/lib/$sslcrypto" "$dir/lib/$sslcrypto"
+            chmod 644 "$dir/lib/$sslcrypto"
+        elif [ -f "$OPENSSL4_PREFIX/lib/${sslcrypto%.so.4}.so" ]; then
+            cp -L "$OPENSSL4_PREFIX/lib/${sslcrypto%.so.4}.so" "$dir/lib/$sslcrypto"
+            chmod 644 "$dir/lib/$sslcrypto"
+        fi
+    done
+    cp -L "$OPENSSL4_PREFIX/bin/openssl" "$dir/tools/openssl/openssl"
+    chmod 755 "$dir/tools/openssl/openssl"
+    if [ -d "$OPENSSL4_PREFIX/lib/ossl-modules" ]; then
+        mkdir -p "$dir/lib/ossl-modules"
+        cp -a "$OPENSSL4_PREFIX/lib/ossl-modules/." "$dir/lib/ossl-modules/"
+        chmod -R u+w "$dir/lib/ossl-modules" 2>/dev/null || true
+    fi
+}
+
+copy_pkcs11_tool() {
+    local dir="$1"
+    local tool; tool=$(command -v pkcs11-tool 2>/dev/null || true)
+    [ -n "$tool" ] || die "pkcs11-tool not found on PATH (needed for HSM X.509 import in bundles)"
+    mkdir -p "$dir/tools/bin" "$dir/tools/lib"
+    cp -L "$tool" "$dir/tools/bin/pkcs11-tool"
+    chmod 755 "$dir/tools/bin/pkcs11-tool"
+    local lib base
+    for lib in $(ldd "$tool" | awk '/=> \//{print $3}'); do
+        base=${lib##*/}
+        case "$base" in
+            libc.so.*|ld-linux*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|libcrypto.so.*|libssl.so.*) continue ;;
+        esac
+        cp -L "$lib" "$dir/tools/lib/$base"
+    done
+    cat > "$dir/tools/pkcs11-tool" <<'WRAP'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+LD_LIBRARY_PATH="$HERE/../hsm/runtime/lib:$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$HERE/bin/pkcs11-tool" "$@"
+WRAP
+    chmod 755 "$dir/tools/pkcs11-tool"
+}
+
+make_embedded_waf_bundle() {
+    local slug="embedded-waf"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$MBEDTLS_BIN" "$dir/minnow"; chmod +x "$dir/minnow"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    cp "$ROOT/examples/embedded-waf/README.md" "$dir/README.md"
+    cp "$ROOT/examples/embedded-waf/config.env" "$dir/config.env"
+    cp -a "$ROOT/examples/embedded-waf/app" "$dir/app"
+    cp -a "$ROOT/examples/embedded-waf/waf-proxy" "$dir/waf-proxy"
+    cp -a "$ROOT/examples/embedded-waf/scripts" "$dir/scripts"
+    copy_modules_for "$dir" waf
+    cat > "$dir/start.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/scripts/start.sh" "$@"
+EOF
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/scripts/stop-all.sh" "$@"
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — Embedded WAF Bundle: quick start
+
+This bundle runs Minnow's **in-tree `waf` module** in active (blocking) and
+passive (detect/alert) modes in front of a deliberately vulnerable Python lab
+app, with a browser-based 15-case test matrix.
+
+## Run
+
+Requires Linux x86_64 with POSIX shell, `python3`, `curl` and `fuser`.
+
+```sh
+sh start.sh
+# direct app (no WAF)       : http://localhost:8088/
+# embedded WAF active       : http://localhost:8086/
+# embedded WAF passive      : http://localhost:8087/
+sh stop.sh
+```
+
+Open `http://localhost:8086/` (active) or `http://localhost:8087/` (passive)
+in a browser, or use `curl`:
+
+```sh
+# Active blocks SQLi with 403 JSON + X-WAF-Engine: Minnow-Embedded-WAF
+curl -i 'http://localhost:8086/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27FLAG%27%20--%20'
+# Passive allows the vulnerable response while auditing an alert
+curl -i 'http://localhost:8087/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27FLAG%27%20--%20'
+# Response DLP rule (active blocks /debug/config, passive logs it)
+curl -i http://localhost:8086/debug/config
+```
+
+## Included files
+
+| Path | Contents |
+|---|---|
+| `minnow` | Stripped fully-static core binary (vendored mbedTLS 3.6.5) |
+| `modules/libminnow_mod_waf.so` (+ `.manifest`) | Embedded Minnow `waf` module |
+| `app/` | Vulnerable Python app + browser matrix UI (stdlib only) |
+| `waf-proxy/` | `rules.conf` (15 rules) and active/passive/direct config templates |
+| `scripts/` | `env.sh`, `render-conf.sh`, `start.sh`, `stop-all.sh` |
+| `config.env` | Configurable ports, bind address, admin sockets |
+| `README.md` | Full example documentation (also describes the paired third-party WAF lab) |
+
+Logs are JSONL under `runtime/logs/` (`active-access.jsonl`,
+`active-alerts.jsonl`, `passive-access.jsonl`, `passive-alerts.jsonl`,
+`direct-access.jsonl`, `backend.log`). Minnow metrics are at
+`http://localhost:8086/__minnow_metrics` and `http://localhost:8087/__minnow_metrics`.
+
+For the ModSecurity + OWASP Coraza version with SoftHSM TLS offload see the
+separate `minnow-@VERSION@-third-party-waf-@PLATFORM@.zip` bundle.
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g; s/@PLATFORM@/${PLATFORM}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
+make_third_party_waf_bundle() {
+    local slug="third-party-waf"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    [ -f "$THIRD_PARTY_LIBDIR/libmodsecurity.so.3" ] && [ -f "$THIRD_PARTY_LIBDIR/libcoraza.so" ] || {
+        say "Third-party WAF libraries missing; building them for the bundle"
+        sh "$ROOT/examples/third-party-waf/scripts/build-third-party-waf.sh" || \
+            die "third-party WAF libraries unavailable (run examples/third-party-waf/scripts/setup.sh)"
+    }
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    cp "$ROOT/examples/third-party-waf/README.md" "$dir/README.md"
+    cp "$ROOT/examples/third-party-waf/config.env" "$dir/config.env"
+    cp -a "$ROOT/examples/third-party-waf/docs" "$dir/docs"
+    cp -a "$ROOT/examples/third-party-waf/app" "$dir/app"
+    cp -a "$ROOT/examples/third-party-waf/waf" "$dir/waf"
+    cp -a "$ROOT/examples/third-party-waf/scripts" "$dir/scripts"
+    copy_hsm_runtime "$dir"
+    copy_openssl4_runtime "$dir"
+    copy_pkcs11_tool "$dir"
+    copy_modules_for "$dir" pkcs11 modsecurity coraza
+    cp -L "$THIRD_PARTY_LIBDIR/libmodsecurity.so.3" "$dir/lib/libmodsecurity.so.3"
+    cp -L "$THIRD_PARTY_LIBDIR/libcoraza.so" "$dir/lib/libcoraza.so"
+    if [ -f "$THIRD_PARTY_LIBDIR/libyajl.so.2" ]; then
+        cp -L "$THIRD_PARTY_LIBDIR/libyajl.so.2" "$dir/lib/libyajl.so.2"
+    fi
+    mkdir -p "$dir/runtime/bin" "$dir/runtime/certs" "$dir/runtime/csr" \
+             "$dir/runtime/tokens" "$dir/runtime/demo-ca" "$dir/runtime/logs" \
+             "$dir/runtime/run" "$dir/runtime/tmp" "$dir/runtime/lab-data"
+    cp -L "$OPENSSL4_BIN" "$dir/runtime/bin/minnow"
+    chmod 755 "$dir/runtime/bin/minnow"
+    cp -a "$ROOT/examples/third-party-waf/runtime/tokens/." "$dir/runtime/tokens/"
+    cp -a "$ROOT/examples/third-party-waf/runtime/certs/." "$dir/runtime/certs/"
+    if [ -d "$ROOT/examples/third-party-waf/runtime/csr" ]; then
+        cp -a "$ROOT/examples/third-party-waf/runtime/csr/." "$dir/runtime/csr/" 2>/dev/null || true
+    fi
+    cp -a "$ROOT/examples/third-party-waf/runtime/demo-ca/." "$dir/runtime/demo-ca/"
+    chmod -R u+w "$dir/runtime"
+    rm -rf "$dir/runtime/run"/*.pid "$dir/runtime/logs"/* 2>/dev/null || true
+    cat > "$dir/start.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/scripts/start.sh" "$@"
+EOF
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/scripts/stop-all.sh" "$@"
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — Third-Party WAF Bundle: quick start
+
+This self-contained bundle runs **ModSecurity 3.0.19** (`libmodsecurity.so.3`)
+and **OWASP Coraza 3.9.0** (`libcoraza.so`) as native Minnow modules in active
+(block) and detect-only modes, fronted by Minnow HTTPS listeners whose EC
+private keys live in **SoftHSM 2.7.0** tokens. Both engines load **OWASP CRS
+4.32.0** plus the lab custom rules.
+
+## Run
+
+Requires Linux x86_64 with POSIX shell, `python3`, `curl`, and the standard
+glibc/libstdc++/libxml2/PCRE2 runtime libraries (the OpenSSL 4, SoftHSM,
+`pkcs11-tool` and WAF libraries are bundled).
+
+```sh
+sh start.sh
+# direct app (no WAF)        : https://localhost:10443/
+# ModSecurity active         : https://localhost:10444/
+# Coraza active              : https://localhost:10445/
+# ModSecurity detect-only    : https://localhost:10446/
+# Coraza detect-only         : https://localhost:10447/
+sh stop.sh
+```
+
+The demo CA certificate is `runtime/demo-ca/demo-ca.crt`. In a browser, trust
+it or accept the warning for `https://localhost:<port>/`. With `curl`:
+
+```sh
+CA=runtime/demo-ca/demo-ca.crt
+curl -sS --cacert $CA https://localhost:10443/healthz
+curl -sS -i --cacert $CA 'https://localhost:10444/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27FLAG%27%20--%20'
+# ^ 403 "Blocked by ModSecurity"; same request on :10446 returns 200 (logged alert)
+curl -sS -i --cacert $CA 'https://localhost:10445/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27FLAG%27%20--%20'
+# ^ 403 "Blocked by Coraza" + X-WAF-Engine: Coraza / X-WAF-Rule
+```
+
+A live 15-case × 5-endpoint test matrix runs automatically in the dashboard
+UI; it can be re-run with the **Run all tests** button.
+
+## Included binaries, tokens and tools
+
+| Path | Contents |
+|---|---|
+| `runtime/bin/minnow` | Stripped OpenSSL 4.1.1-backend Minnow binary (HSM external TLS keys) |
+| `modules/` | `pkcs11`, `modsecurity`, `coraza` modules + manifests |
+| `lib/` | `libmodsecurity.so.3`, `libcoraza.so`, `libyajl.so.2`, OpenSSL `libssl.so.4`/`libcrypto.so.4`, `ossl-modules/legacy.so` |
+| `tools/openssl/openssl` | OpenSSL 4.1.1 CLI (uses bundled `lib/`) |
+| `tools/pkcs11-tool` | `pkcs11-tool` wrapper + bundled dependencies |
+| `hsm/` | Copied Janus SoftHSM 2.7.0 runtime (`libsofthsm2.so`, `softhsm2-util`, `libcrypto.so.3`), original `linux-tokens`, config, READMEs |
+| `runtime/tokens/` | Pre-initialized SoftHSM tokens with five HSM EC keys + imported X.509 certs |
+| `runtime/certs/`, `runtime/demo-ca/` | Demo CA + the five listener certificates |
+| `app/`, `waf/`, `scripts/` | Vulnerable app + UI, vendored CRS 4.32.0 + custom rules, helpers |
+| `docs/waf-research.md` | Top-5 open-source WAF research and selection rationale |
+| `README.md` | Full example documentation (architecture, config, logs, customization) |
+
+The SoftHSM PIN is `1234` (SO PIN `5678`). The original token store is kept in
+`hsm/linux-tokens/`. `scripts/setup.sh` can regenerate keys/certs inside the
+bundle, but the bundle is preconfigured and starts immediately with
+`sh start.sh`. Logs and audit JSONL are written under `runtime/logs/`
+(`*-access.jsonl`, `*-audit.jsonl`, `*-stdout.log`, `backend.log`); see
+`README.md` for the logging table. Prometheus metrics are on
+`/__minnow_metrics` of each listener.
+
+The bundle is ready to extract anywhere; `scripts/env.sh` detects the bundle
+layout and rewrites SoftHSM config paths at start, so no absolute build-host
+paths are required.
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g; s/@PLATFORM@/${PLATFORM}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
+make_pkcs11_hsm_bundle() {
+    local slug="pkcs11-hsm"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    [ -x "$ROOT/examples/pkcs11-hsm/runtime/bin/pebble" ] || \
+        die "missing examples/pkcs11-hsm/runtime/bin/pebble; run examples/pkcs11-hsm/scripts/setup.sh first"
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    cp "$ROOT/examples/pkcs11-hsm/README.md" "$dir/README.md"
+    cp "$ROOT/examples/pkcs11-hsm/config.env" "$dir/config.env"
+    cp -a "$ROOT/examples/pkcs11-hsm/demo-ca" "$dir/demo-ca"
+    cp -a "$ROOT/examples/pkcs11-hsm/webapp" "$dir/webapp"
+    cp -a "$ROOT/examples/pkcs11-hsm/waf-proxy" "$dir/waf-proxy"
+    cp -a "$ROOT/examples/pkcs11-hsm/scripts" "$dir/scripts"
+    copy_hsm_runtime "$dir"
+    copy_openssl4_runtime "$dir"
+    copy_pkcs11_tool "$dir"
+    copy_modules_for "$dir" pkcs11 acme waf
+    mkdir -p "$dir/runtime/bin" "$dir/runtime/certs" "$dir/runtime/csr" \
+             "$dir/runtime/tokens" "$dir/runtime/demo-ca" "$dir/runtime/acme-ca" \
+             "$dir/runtime/acme-webroot" "$dir/runtime/logs" "$dir/runtime/run" \
+             "$dir/runtime/tmp" "$dir/runtime/conf"
+    cp -L "$OPENSSL4_BIN" "$dir/runtime/bin/minnow"
+    cp -L "$ROOT/examples/pkcs11-hsm/runtime/bin/pebble" "$dir/runtime/bin/pebble"
+    chmod 755 "$dir/runtime/bin/minnow" "$dir/runtime/bin/pebble"
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/tokens/." "$dir/runtime/tokens/"
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/certs/." "$dir/runtime/certs/"
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/csr/." "$dir/runtime/csr/" 2>/dev/null || true
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/demo-ca/." "$dir/runtime/demo-ca/"
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/acme-ca/." "$dir/runtime/acme-ca/" 2>/dev/null || true
+    cp -a "$ROOT/examples/pkcs11-hsm/runtime/acme-webroot/." "$dir/runtime/acme-webroot/" 2>/dev/null || true
+    rm -f "$dir/runtime/acme-ca/pebble.pid" "$dir/runtime/run"/*.pid
+    rm -rf "$dir/runtime/logs"/*
+    chmod -R u+w "$dir/runtime"
+    cat > "$dir/start.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+set -e
+sh "$HERE/webapp/start.sh"
+sh "$HERE/waf-proxy/start.sh"
+EOF
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/scripts/stop-all.sh" "$@"
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — PKCS#11/SoftHSM HSM Lab Bundle: quick start
+
+This self-contained bundle demonstrates:
+- seven SoftHSM 2.7.0 PQC tokens/slots with ECDSA and ML-DSA key pairs
+- four HSM-backed TLS webapp listeners (manual CA + ACME ECDSA/ML-DSA)
+- active/passive embedded Minnow `waf` reverse proxies with HSM TLS keys
+- local demo CA (manual CSR -> cert -> X.509 HSM import) and local Pebble
+  ACME demo CA with automatic renewal
+
+## Run
+
+Requires Linux x86_64 with POSIX shell, `python3`, `curl`, `fuser`; the
+SoftHSM runtime/tools, OpenSSL 4 CLI, `pkcs11-tool`, Pebble and pre-generated
+tokens/certs are bundled. Add `127.0.0.1 acme.test` to `/etc/hosts` for the
+local ACME demo CA (Pebble validates `acme.test`).
+
+```sh
+sh start.sh
+# direct/manual TLS listeners: https://app.hsm.test:8443/  (acme.test:8444,
+#   app.hsm.test:8445, localhost:8446; use --cacert runtime/demo-ca/demo-ca.crt)
+# active WAF:  https://waf.hsm.test:9443/
+# passive WAF: https://waf.hsm.test:9444/
+# ML-DSA WAF:  https://waf-mldsa.hsm.test:9445/
+sh stop.sh
+```
+
+Quick smoke checks:
+
+```sh
+CA=runtime/demo-ca/demo-ca.crt
+curl -sS --cacert $CA --resolve app.hsm.test:8443:127.0.0.1 \
+  https://app.hsm.test:8443/healthz
+curl -sS -i --cacert $CA --resolve waf.hsm.test:9443:127.0.0.1 \
+  'https://waf.hsm.test:9443/search?q=%27%20UNION%20SELECT%201,2,3,4%20--%20'
+# ^ 403 from the embedded WAF; same request on :9444 returns 200 (passive)
+```
+
+DNS names are mapped with `curl --resolve` / `openssl s_client -servername`;
+browser users can use the same hostnames via `/etc/hosts` or `curl`.
+
+## Included binaries, tokens and tools
+
+| Path | Contents |
+|---|---|
+| `runtime/bin/minnow` | Stripped OpenSSL 4.1.1-backend Minnow binary (HSM external TLS keys, ML-DSA) |
+| `runtime/bin/pebble` | Local Pebble ACME demo CA binary (Go 1.27 build) |
+| `modules/` | `pkcs11`, `acme`, `waf` modules + manifests |
+| `lib/` | OpenSSL 4.1.1 `libssl.so.4`/`libcrypto.so.4` + `ossl-modules/legacy.so` |
+| `tools/openssl/openssl` | OpenSSL 4.1.1 CLI (ML-DSA CSR/demo CA operations) |
+| `tools/pkcs11-tool` | `pkcs11-tool` wrapper + bundled dependencies |
+| `hsm/` | Copied Janus SoftHSM 2.7.0 runtime, original `linux-tokens` store, configs and READMEs |
+| `runtime/tokens/` | Pre-initialized seven-token SoftHSM store with keys + imported X.509 certs |
+| `runtime/certs/`, `runtime/demo-ca/`, `runtime/acme-ca/` | Certificates, demo root CA, ACME runtime |
+| `webapp/`, `waf-proxy/`, `demo-ca/`, `scripts/` | App, embedded WAF proxies/rules, CA + ACME scripts, probes |
+| `README.md`, `webapp/README.md`, `waf-proxy/README.md` | Full documentation (architecture, flows, logs, configuration) |
+
+SoftHSM PIN `1234`, SO PIN `5678`. The bundle starts from pre-generated tokens
+and certs; `scripts/setup.sh` can regenerate them inside the bundle. Note that
+starting the bundled Pebble process creates a new ephemeral ACME CA root, so
+the start script automatically re-issues and re-imports the two ACME certs
+(requires `acme.test` resolved to loopback). Logs and ACME/SOC JSONL are under
+`runtime/logs/`; see `README.md` for the full logging/configuration reference.
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g; s/@PLATFORM@/${PLATFORM}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
+make_tls_pq_demo_bundle() {
+    local slug="tls-pq-demo"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    [ -n "$OPENSSL4_BIN" ] || die "OpenSSL 4 binary required for tls-pq-demo bundle"
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp -L "$OPENSSL4_BIN" "$dir/minnow"; chmod 755 "$dir/minnow"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    copy_openssl4_runtime "$dir"
+    cp "$ROOT/examples/tls_pq_demo/README.md" "$dir/README.md"
+    cp "$ROOT/examples/tls_pq_demo/gen-certs.sh" "$dir/gen-certs.sh"
+    cp "$ROOT/examples/tls_pq_demo/minnow.conf" "$dir/minnow.conf"
+    cp "$ROOT/examples/tls_pq_demo/minnow-pq.conf" "$dir/minnow-pq.conf"
+    cp "$ROOT/examples/tls_pq_demo/probe.sh" "$dir/probe.sh"
+    cp -a "$ROOT/examples/tls_pq_demo/certs" "$dir/certs"
+    cp -a "$ROOT/examples/tls_pq_demo/site" "$dir/site"
+    chmod -R u+w "$dir/certs" 2>/dev/null || true
+    cp "$ROOT/examples/tls_pq_demo/start.sh" "$dir/start-demo.sh"
+    sed -i 's|ROOT=$(CDPATH= cd -- "$HERE/../.." \&\& pwd)|ROOT="$HERE"|' "$dir/start-demo.sh"
+    chmod +x "$dir/start-demo.sh" "$dir/gen-certs.sh" "$dir/probe.sh"
+    cat > "$dir/start.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export OPENSSL="$HERE/tools/openssl/openssl"
+export PQ_OPENSSL="$HERE/tools/openssl/openssl"
+export OPENSSL_CONF=/dev/null
+exec sh "$HERE/start-demo.sh" "$@"
+EOF
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$HERE/minnow" ] && [ -S /tmp/minnow-tls-pq-admin.sock ]; then
+    "$HERE/minnow" --admin /tmp/minnow-tls-pq-admin.sock quit >/dev/null 2>&1 || true
+fi
+fuser -k 8094/tcp 8444/tcp >/dev/null 2>&1 || true
+rm -f /tmp/minnow-tls-pq-admin.sock
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — TLS/PQ Showcase Bundle: quick start
+
+Minnow OpenSSL 4.1.1 build serving HTTP→HTTPS redirect on `:8094` and an HTTPS
+SNI listener on `:8444` with ECDSA/RSA and ML-DSA-44/65/87 dual certificates.
+
+## Run
+
+Requires Linux x86_64 and `curl`. OpenSSL 4.1.1 runtime and CLI are bundled.
+
+```sh
+sh start.sh pq      # PQ dual-certificate config (needs bundled OpenSSL 4)
+sh start.sh         # classical-only config
+sh stop.sh
+```
+
+Quick checks:
+
+```sh
+curl -s -D - -o /dev/null http://127.0.0.1:8094/
+curl -s --cacert certs/ecdsa.crt --resolve ecdsa.local:8444:127.0.0.1 https://ecdsa.local:8444/
+LD_LIBRARY_PATH=$PWD/lib ./tools/openssl/openssl s_client -connect 127.0.0.1:8444 \
+  -servername mldsa44.local -sigalgs mldsa44 </dev/null | head
+sh probe.sh pq
+```
+
+Logs: `/tmp/minnow/tls_pq_demo.log`. Admin socket: `/tmp/minnow-tls-pq-admin.sock`.
+See `README.md` for the full SNI/PQ matrix and manual examples.
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
+make_dict_delta_demo_bundle() {
+    local slug="dict-delta-demo"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$MBEDTLS_BIN" "$dir/minnow"; chmod 755 "$dir/minnow"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    cp "$ROOT/examples/dict_delta_demo/README.md" "$dir/README.md"
+    cp "$ROOT/examples/dict_delta_demo/make_sidecars.py" "$dir/make_sidecars.py"
+    cp "$ROOT/examples/dict_delta_demo/probe.py" "$dir/probe.py"
+    cp "$ROOT/examples/dict_delta_demo/start.sh" "$dir/start.sh"
+    sed -i 's|ROOT=$(CDPATH= cd -- "$HERE/../.." \&\& pwd)|ROOT="$HERE"|' "$dir/start.sh"
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+fuser -k 8098/tcp >/dev/null 2>&1 || true
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh" "$dir/probe.py"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — RFC 9842 Dictionary Delta Bundle: quick start
+
+Demonstrates `use_as_dictionary` with precompressed `.dcz`/`.dcb` sidecars.
+Requires Python 3 and system `libzstd.so.1` / `libbrotlidec.so.1` for the
+verification probe.
+
+```sh
+sh start.sh
+python3 probe.py
+sh stop.sh
+```
+
+Server runs on `http://127.0.0.1:8098/`; runtime files are under
+`/tmp/minnow/dict_delta_demo/`. See `README.md` for details.
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
+make_zero_downtime_reload_bundle() {
+    local slug="zero-downtime-reload"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$MBEDTLS_BIN" "$dir/minnow"; chmod 755 "$dir/minnow"
+    cp "$ROOT/LICENSE" "$dir/LICENSE"
+    cp "$ROOT/examples/zero_downtime_reload/README.md" "$dir/README.md"
+    cp "$ROOT/examples/zero_downtime_reload/minnow.conf" "$dir/minnow.conf"
+    cp "$ROOT/examples/zero_downtime_reload/minnow-reloaded.conf" "$dir/minnow-reloaded.conf"
+    cp "$ROOT/examples/zero_downtime_reload/start.sh" "$dir/start-demo.sh"
+    cp "$ROOT/examples/zero_downtime_reload/reload.sh" "$dir/reload.sh"
+    cp "$ROOT/examples/zero_downtime_reload/reload-demo.sh" "$dir/reload-demo.sh"
+    cp -a "$ROOT/examples/zero_downtime_reload/site-a" "$dir/site-a"
+    cp -a "$ROOT/examples/zero_downtime_reload/site-b" "$dir/site-b"
+    local f
+    for f in start-demo.sh reload.sh reload-demo.sh; do
+        sed -i 's|ROOT=$(CDPATH= cd -- "$HERE/../.." \&\& pwd)|ROOT="$HERE"|' "$dir/$f"
+        chmod +x "$dir/$f"
+    done
+    cat > "$dir/start.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$HERE/start-demo.sh" "$@"
+EOF
+    cat > "$dir/stop.sh" <<'EOF'
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$HERE/minnow" ] && [ -S /tmp/minnow-reload-admin.sock ]; then
+    "$HERE/minnow" --admin /tmp/minnow-reload-admin.sock quit >/dev/null 2>&1 || true
+fi
+fuser -k 8092/tcp >/dev/null 2>&1 || true
+rm -f /tmp/minnow-reload-admin.sock
+EOF
+    chmod +x "$dir/start.sh" "$dir/stop.sh"
+    cat > "$dir/HOWTO.md" <<'EOF'
+# Minnow @VERSION@ — Zero-Downtime Reload Bundle: quick start
+
+Demonstrates atomic per-worker config reload and an in-place `root` swap from
+`site-a` to `site-b` with no failed requests.
+
+```sh
+sh start.sh
+sh reload-demo.sh      # live reload traffic test (site-a -> site-b, zero errors)
+sh reload.sh           # manually reload minnow-reloaded.conf
+sh stop.sh
+```
+EOF
+    sed -i "s/@VERSION@/${VERSION}/g" "$dir/HOWTO.md"
+    finalize_bundle "$dir" "$name"
+}
+
 # --- smoke-test a bundle's start/stop lifecycle ------------------------------
 assert_port_closed() {
     local port="$1" i=0
@@ -1292,11 +1860,153 @@ test_reverse_proxy_bundle() {
     say "Tested bundle reverse-proxy: UI, API proxy, live SSE stream, lifecycle"
 }
 
+test_embedded_waf_bundle() {
+    local slug="embedded-waf"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    curl -fsS --noproxy '*' "http://127.0.0.1:8088/healthz" | grep -q '"ok"' || { echo "embedded-waf healthz failed"; return 1; }
+    curl -fsS --noproxy '*' "http://127.0.0.1:8088/" | grep -q 'Embedded Minnow WAF Lab' || { echo "embedded-waf UI title bad"; return 1; }
+    local code body
+    code=$(curl -sS --noproxy '*' -o /tmp/minnow-bundle-embedded-body -D /tmp/minnow-bundle-embedded-hdr -w '%{http_code}' \
+        'http://127.0.0.1:8086/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27FLAG%27%20--%20')
+    [ "$code" = "403" ] || { echo "embedded-waf active SQLi expected 403 got $code"; rm -f /tmp/minnow-bundle-embedded-*; return 1; }
+    grep -q 'blocked_by_waf' /tmp/minnow-bundle-embedded-body || { echo "embedded-waf deny body bad"; rm -f /tmp/minnow-bundle-embedded-*; return 1; }
+    grep -qi '^X-WAF-Engine: Minnow-Embedded-WAF' /tmp/minnow-bundle-embedded-hdr || { echo "embedded-waf engine header missing"; rm -f /tmp/minnow-bundle-embedded-*; return 1; }
+    rm -f /tmp/minnow-bundle-embedded-*
+    body=$(curl -fsS --noproxy '*' 'http://127.0.0.1:8087/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27LAB_FLAG_SQLI%27%20--%20')
+    printf '%s' "$body" | grep -q 'LAB_FLAG_SQLI' || { echo "embedded-waf passive SQLi should pass"; return 1; }
+    code=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/debug/config)
+    [ "$code" = "403" ] || { echo "embedded-waf active DLP expected 403 got $code"; return 1; }
+    curl -fsS --noproxy '*' http://127.0.0.1:8087/debug/config | grep -q 'AKIAIOSFODNN7EXAMPLE' || { echo "embedded-waf passive DLP should pass"; return 1; }
+    grep -q '"event":"waf_block"' "$dir/runtime/logs/active-alerts.jsonl" || { echo "embedded-waf active audit missing"; return 1; }
+    grep -q '"event":"waf_alert"' "$dir/runtime/logs/passive-alerts.jsonl" || { echo "embedded-waf passive audit missing"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    for p in 8086 8087 8088 9210; do assert_port_closed "$p" || { echo "embedded-waf port $p still open"; return 1; }; done
+    say "Tested bundle embedded-waf: UI, active 403 JSON/headers, passive allow, DLP, audit logs, stop"
+}
+
+test_third_party_waf_bundle() {
+    local slug="third-party-waf"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    local ca="$dir/runtime/demo-ca/demo-ca.crt"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    local code body
+    for p in 10443 10444 10445 10446 10447; do
+        code=$(curl -sS --noproxy '*' --cacert "$ca" -o /dev/null -w '%{http_code}' "https://localhost:$p/healthz")
+        [ "$code" = "200" ] || { echo "third-party-waf :$p healthz expected 200 got $code"; return 1; }
+    done
+    curl -fsS --noproxy '*' --cacert "$ca" https://localhost:10443/ | grep -q 'Third-Party WAF Lab' || { echo "third-party-waf UI title bad"; return 1; }
+    code=$(curl -sS --noproxy '*' --cacert "$ca" -o /tmp/minnow-bundle-tpwaf-body -w '%{http_code}' \
+        'https://localhost:10444/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27LAB_FLAG_SQLI%27%20--%20')
+    [ "$code" = "403" ] && grep -q 'Blocked by ModSecurity' /tmp/minnow-bundle-tpwaf-body || { echo "third-party-waf ModSecurity active block bad"; rm -f /tmp/minnow-bundle-tpwaf-body; return 1; }
+    code=$(curl -sS --noproxy '*' --cacert "$ca" -o /tmp/minnow-bundle-tpwaf-body -w '%{http_code}' \
+        'https://localhost:10445/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27LAB_FLAG_SQLI%27%20--%20')
+    [ "$code" = "403" ] && grep -q 'Blocked by Coraza' /tmp/minnow-bundle-tpwaf-body || { echo "third-party-waf Coraza active block bad"; rm -f /tmp/minnow-bundle-tpwaf-body; return 1; }
+    rm -f /tmp/minnow-bundle-tpwaf-body
+    body=$(curl -fsS --noproxy '*' --cacert "$ca" 'https://localhost:10446/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27LAB_FLAG_SQLI%27%20--%20')
+    printf '%s' "$body" | grep -q 'LAB_FLAG_SQLI' || { echo "third-party-waf ModSecurity detect should pass"; return 1; }
+    body=$(curl -fsS --noproxy '*' --cacert "$ca" 'https://localhost:10447/search?q=%27%20UNION%20SELECT%2099%2C%27x%27%2C%27admin%27%2C%27LAB_FLAG_SQLI%27%20--%20')
+    printf '%s' "$body" | grep -q 'LAB_FLAG_SQLI' || { echo "third-party-waf Coraza detect should pass"; return 1; }
+    code=$(curl -sS --noproxy '*' --cacert "$ca" -o /dev/null -w '%{http_code}' https://localhost:10445/debug/config)
+    [ "$code" = "403" ] || { echo "third-party-waf Coraza DLP expected 403 got $code"; return 1; }
+    grep -q '"event":"modsecurity_match"' "$dir/runtime/logs/modsec-detect-audit.jsonl" || { echo "third-party-waf ModSecurity audit missing"; return 1; }
+    grep -q '"event":"coraza_match"' "$dir/runtime/logs/coraza-detect-audit.jsonl" || { echo "third-party-waf Coraza audit missing"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    for p in 9200 10443 10444 10445 10446 10447; do assert_port_closed "$p" || { echo "third-party-waf port $p still open"; return 1; }; done
+    say "Tested bundle third-party-waf: HSM TLS listeners, ModSecurity/Coraza active+detect, DLP, audit, stop"
+}
+
+test_pkcs11_hsm_bundle() {
+    local slug="pkcs11-hsm"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    local ca="$dir/runtime/demo-ca/demo-ca.crt"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    local code body
+    body=$(curl -fsS --noproxy '*' --cacert "$ca" --resolve app.hsm.test:8443:127.0.0.1 https://app.hsm.test:8443/healthz)
+    printf '%s' "$body" | grep -q 'vulnerable-lab' || { echo "pkcs11-hsm webapp health bad: $body"; return 1; }
+    body=$(curl -fsS --noproxy '*' --cacert "$dir/runtime/certs/acme-ca-root.pem" --resolve acme.test:8444:127.0.0.1 https://acme.test:8444/healthz)
+    printf '%s' "$body" | grep -q 'vulnerable-lab' || { echo "pkcs11-hsm ACME webapp health bad: $body"; return 1; }
+    code=$(curl -sS --noproxy '*' --cacert "$ca" --resolve waf.hsm.test:9443:127.0.0.1 -o /tmp/minnow-bundle-p11-body -w '%{http_code}' \
+        'https://waf.hsm.test:9443/search?q=%27%20UNION%20SELECT%201,2,3,4%20--%20')
+    [ "$code" = "403" ] && grep -q 'blocked_by_waf' /tmp/minnow-bundle-p11-body || { echo "pkcs11-hsm WAF active block bad"; rm -f /tmp/minnow-bundle-p11-body; return 1; }
+    rm -f /tmp/minnow-bundle-p11-body
+    body=$(curl -fsS --noproxy '*' --cacert "$ca" --resolve waf.hsm.test:9444:127.0.0.1 \
+        'https://waf.hsm.test:9444/search?q=%27%20UNION%20SELECT%201,2,3,4%20--%20')
+    printf '%s' "$body" | grep -q 'UNION SELECT' || { echo "pkcs11-hsm WAF passive should pass"; return 1; }
+    grep -q 'waf_block' "$dir/runtime/logs/waf-active-alerts.jsonl" || { echo "pkcs11-hsm WAF audit missing"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    for p in 9100 8443 8444 8445 8446 9443 9444 9445; do assert_port_closed "$p" || { echo "pkcs11-hsm port $p still open"; return 1; }; done
+    say "Tested bundle pkcs11-hsm: HSM TLS webapp, active/passive WAF, audit, stop"
+}
+
+test_tls_pq_demo_bundle() {
+    local slug="tls-pq-demo"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" pq >/dev/null
+    local code
+    code=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8094/)
+    [ "$code" = "301" ] || { echo "tls-pq-demo HTTP redirect expected 301 got $code"; return 1; }
+    code=$(curl -sS --noproxy '*' --cacert "$dir/certs/ecdsa.crt" --resolve ecdsa.local:8444:127.0.0.1 -o /dev/null -w '%{http_code}' https://ecdsa.local:8444/)
+    [ "$code" = "200" ] || { echo "tls-pq-demo HTTPS expected 200 got $code"; return 1; }
+    grep -q 'pq_auth=1' /tmp/minnow/tls_pq_demo.log || { echo "tls-pq-demo ML-DSA auth capability missing"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    assert_port_closed 8094 || { echo "tls-pq-demo port 8094 still open"; return 1; }
+    assert_port_closed 8444 || { echo "tls-pq-demo port 8444 still open"; return 1; }
+    say "Tested bundle tls-pq-demo: redirect, PQ-capable OpenSSL 4 binary/certs, SNI HTTPS, stop"
+}
+
+test_dict_delta_demo_bundle() {
+    local slug="dict-delta-demo"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    sh "$dir/start.sh" >/dev/null
+    local out
+    out=$(python3 "$dir/probe.py" 2>&1) || { echo "dict-delta-demo probe failed: $out"; sh "$dir/stop.sh" >/dev/null; return 1; }
+    printf '%s' "$out" | grep -q 'PASS: RFC 9842' || { echo "dict-delta-demo probe bad: $out"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    assert_port_closed 8098 || { echo "dict-delta-demo port still open"; return 1; }
+    say "Tested bundle dict-delta-demo: dictionary negotiation + dcz/dcb decode, stop"
+}
+
+test_zero_downtime_reload_bundle() {
+    local slug="zero-downtime-reload"
+    local name="minnow-${VERSION}-${slug}-${PLATFORM}"
+    local dir="$OUT/bundles/$name"
+    CLEANUP_BUNDLES+=("$dir")
+    sh "$dir/stop.sh" >/dev/null 2>&1 || true
+    local out
+    out=$(sh "$dir/reload-demo.sh" 2>&1) || { echo "zero-downtime-reload demo failed: $out"; sh "$dir/stop.sh" >/dev/null; return 1; }
+    printf '%s' "$out" | grep -q 'PASS: zero failed requests' || { echo "zero-downtime-reload output bad: $out"; return 1; }
+    sh "$dir/stop.sh" >/dev/null
+    assert_port_closed 8092 || { echo "zero-downtime-reload port still open"; return 1; }
+    say "Tested bundle zero-downtime-reload: live reload site-a -> site-b, zero failures"
+}
+
 if [ "$SKIP_BUNDLES" != "1" ]; then
     say "Creating example bundles (binary: $MBEDTLS_BIN)"
     make_static_site_bundle
     make_core_only_bundle
     make_modular_static_bundle
+    make_embedded_waf_bundle
+    make_third_party_waf_bundle
+    make_pkcs11_hsm_bundle
+    make_tls_pq_demo_bundle
+    make_dict_delta_demo_bundle
+    make_zero_downtime_reload_bundle
     make_web_app_bundle
     make_api_gateway_bundle
     make_reverse_proxy_bundle
@@ -1304,6 +2014,12 @@ if [ "$SKIP_BUNDLES" != "1" ]; then
         test_static_site_bundle || die "bundle test failed: static-site"
         test_core_only_bundle || die "bundle test failed: core-only"
         test_modular_static_bundle || die "bundle test failed: modular-static"
+        test_embedded_waf_bundle || die "bundle test failed: embedded-waf"
+        test_third_party_waf_bundle || die "bundle test failed: third-party-waf"
+        test_pkcs11_hsm_bundle || die "bundle test failed: pkcs11-hsm"
+        test_tls_pq_demo_bundle || die "bundle test failed: tls-pq-demo"
+        test_dict_delta_demo_bundle || die "bundle test failed: dict-delta-demo"
+        test_zero_downtime_reload_bundle || die "bundle test failed: zero-downtime-reload"
         test_web_app_bundle || die "bundle test failed: web-app"
         test_api_gateway_bundle || die "bundle test failed: api-gateway"
         test_reverse_proxy_bundle || die "bundle test failed: reverse-proxy"

@@ -157,9 +157,12 @@ def fetch_url(url, timeout=6):
         conn.close()
 
 
-def probe_endpoint(port, method, path, headers, body):
-    ctx = ssl.create_default_context(cafile=CA_FILE)
-    conn = http.client.HTTPSConnection("localhost", port, timeout=10, context=ctx)
+def probe_endpoint(port, method, path, headers, body, scheme="https"):
+    if scheme == "http":
+        conn = http.client.HTTPConnection("localhost", port, timeout=10)
+    else:
+        ctx = ssl.create_default_context(cafile=CA_FILE)
+        conn = http.client.HTTPSConnection("localhost", port, timeout=10, context=ctx)
     try:
         conn.request(method, path, body=body, headers=headers)
         r = conn.getresponse()
@@ -173,9 +176,9 @@ def probe_endpoint(port, method, path, headers, body):
         conn.close()
 
 
-def evaluate_case(case, ep_key, ep_port):
+def evaluate_case(case, ep_key, ep_port, ep_scheme="https"):
     method, path, headers, body = render_case_for_request(case)
-    res = probe_endpoint(ep_port, method, path, headers, body)
+    res = probe_endpoint(ep_port, method, path, headers, body, ep_scheme)
     body_text = res.get("body", "")
     headers = res.get("headers", {})
     expect = case.get("direct_expect", {})
@@ -185,7 +188,7 @@ def evaluate_case(case, ep_key, ep_port):
     if "header_contains" in expect:
         k, needle = expect["header_contains"]
         marker = needle.lower() in headers.get(k.lower(), "").lower()
-    blocked = "Blocked by ModSecurity" in body_text or "Blocked by Coraza" in body_text
+    blocked = ("Blocked by " in body_text) or ("blocked_by_waf" in body_text)
     return {
         "status": res.get("status", 0),
         "blocked": blocked,
@@ -206,11 +209,11 @@ def run_cases(selected_id=None):
     jobs = []
     for c in cases:
         for key, meta in ep.items():
-            jobs.append((c["id"], key, meta["port"], c))
+            jobs.append((c["id"], key, meta["port"], c, meta.get("scheme", "https")))
     results = {c["id"]: {} for c in cases}
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-        fut = {pool.submit(evaluate_case, c, key, port): (cid, key)
-               for cid, key, port, c in jobs}
+        fut = {pool.submit(evaluate_case, c, key, port, scheme): (cid, key)
+               for cid, key, port, c, scheme in jobs}
         for f in concurrent.futures.as_completed(fut):
             cid, key = fut[f]
             try:
@@ -270,8 +273,19 @@ class Handler(BaseHTTPRequestHandler):
             idx = (STATIC_DIR / "index.html").read_text()
             links = []
             for key, meta in endpoints().items():
-                links.append(f'<a class="ep-link" href="https://localhost:{meta["port"]}/" target="_blank" rel="noopener">{html.escape(meta["label"])} ↗</a>')
-            self.send_bytes(200, idx.replace("__WAF_LINKS__", " ".join(links)))
+                scheme = meta.get("scheme", "https")
+                links.append(f'<a class="ep-link" href="{scheme}://localhost:{meta["port"]}/" target="_blank" rel="noopener">{html.escape(meta["label"])} ↗</a>')
+            page_title = os.environ.get("LAB_PAGE_TITLE", "WAF Lab · ModSecurity vs OWASP Coraza behind Minnow + HSM")
+            heading = os.environ.get("LAB_HEADING", "Third-Party WAF Lab")
+            lead = os.environ.get("LAB_LEAD",
+                "A deliberately vulnerable app protected by two independent open-source WAF engines — "
+                "<strong>ModSecurity 3</strong> (C++) and <strong>OWASP Coraza</strong> (Go) — each in active "
+                "(blocking) and detect-only (alerting) modes, with HTTPS keys held in SoftHSM tokens.")
+            idx = (idx.replace("__PAGE_TITLE__", html.escape(page_title))
+                      .replace("__LAB_HEADING__", html.escape(heading))
+                      .replace("__LAB_LEAD__", lead)
+                      .replace("__WAF_LINKS__", " ".join(links)))
+            self.send_bytes(200, idx)
             return
         if path.startswith("/static/"):
             rel = path[len("/static/"):]

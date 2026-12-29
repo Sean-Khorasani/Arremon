@@ -1,6 +1,6 @@
 # Examples
 
-Twenty self-contained sample projects that exercise `Minnow` from a
+Twenty-one self-contained sample projects that exercise `Minnow` from a
 core-only static server up to full multi-module deployments. Each folder has
 its own README, config and run scripts; nothing depends on npm packages being
 installed (prebuilt frontend assets are included where needed).
@@ -68,6 +68,9 @@ comparison of the top five open-source WAF projects, a built-in live test
 matrix UI, JSONL SOC logs, Prometheus metrics and a 156-check `scripts/probe.sh`.
 It builds/fetches its third-party libraries into the git-ignored
 `local/third-party-waf/` cache and has its own `setup.sh`/`start.sh`/`stop-all.sh`.
+The paired [`embedded-waf/`](embedded-waf/README.md) example runs the same
+15-case browser test matrix against Minnow's in-tree `waf` module active/passive
+with no third-party engine or HSM dependency.
 
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
@@ -94,6 +97,7 @@ Minnow to quit through its admin socket before falling back to `fuser`.
 | [`http2_demo/`](http2_demo/README.md) | HTTP/2 multiplexing demo | C server `:8096` (h2c) / `:8446` (TLS ALPN h2) | none | `start.sh` |
 | [`pkcs11-hsm/`](pkcs11-hsm/README.md) | PKCS#11/SoftHSM TLS + WAF lab (manual CA + ACME, ECDSA + ML-DSA) | C server `:8443`–`:8446` (TLS), WAF `:9443`–`:9445` | Python vulnerable app `:9100` | `scripts/setup.sh`, `scripts/probe.sh`, `webapp/start.sh`, `waf-proxy/start.sh`, `scripts/stop-all.sh` |
 | [`third-party-waf/`](third-party-waf/README.md) | Third-party WAF offload lab: ModSecurity + OWASP Coraza (active/detect) + OWASP CRS 4.32, TLS on SoftHSM, interactive app + test console | C server `:10443` direct / `:10444` ModSec active / `:10445` Coraza active / `:10446` ModSec detect / `:10447` Coraza detect (TLS) | Python lab app + `/lab/run` backend `:9200` | `scripts/setup.sh`, `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
+| [`embedded-waf/`](embedded-waf/README.md) | Embedded Minnow WAF lab (active block + passive detect) with interactive vulnerable app + test matrix | C server `:8086` active / `:8087` passive / `:8088` direct (HTTP) | Python lab app + `/lab/run` backend `:9210` | `scripts/start.sh`, `scripts/stop-all.sh` |
 | [`dict_delta_demo/`](dict_delta_demo/README.md) | RFC 9842 compression dictionary delta (`dcb`/`dcz`) | C server `:8098` (HTTP) | none (Python ctypes uses system libzstd/libbrotli offline) | `start.sh`, `probe.py`, `make_sidecars.py` |
 | [`microservices_gateway/`](microservices_gateway/README.md) | API gateway + canary | C server `:8095` → redirect, `:8445` (TLS) | two Python JSON microservices `:9101`, `:9102` | `start.sh` |
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |

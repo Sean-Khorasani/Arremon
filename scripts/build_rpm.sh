@@ -4,7 +4,8 @@
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TLS=${1:-mbedtls}
-VER=${2:-0.6}
+VER=${2:-$(sed -n 's/^#define MF_VERSION "\([^"]*\)".*/\1/p' "$ROOT/src/common.h" | head -n1)}
+[ -n "$VER" ] || VER=0.8
 if ! command -v rpmbuild >/dev/null 2>&1; then
     echo "rpmbuild not installed; skipping (.rpm build unavailable)" >&2
     exit 2

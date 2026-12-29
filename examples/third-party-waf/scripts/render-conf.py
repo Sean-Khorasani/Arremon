@@ -198,11 +198,11 @@ render_template(engine_dir / "bootstrap.conf.in", conf_dir / "bootstrap.conf", e
 # Endpoint metadata for the app test console
 import json
 endpoints = {
-    "direct": {"label": "Direct (no WAF)", "port": int(vals["APP_DIRECT_TLS_PORT"])},
-    "modsec_active": {"label": "ModSecurity · active (block)", "port": int(vals["MODSEC_ACTIVE_TLS_PORT"])},
-    "modsec_detect": {"label": "ModSecurity · detect-only", "port": int(vals["MODSEC_DETECT_TLS_PORT"])},
-    "coraza_active": {"label": "Coraza · active (block)", "port": int(vals["CORAZA_ACTIVE_TLS_PORT"])},
-    "coraza_detect": {"label": "Coraza · detect-only", "port": int(vals["CORAZA_DETECT_TLS_PORT"])},
+    "direct": {"label": "Direct (no WAF)", "port": int(vals["APP_DIRECT_TLS_PORT"]), "scheme": "https", "kind": "direct"},
+    "modsec_active": {"label": "ModSecurity · active (block)", "port": int(vals["MODSEC_ACTIVE_TLS_PORT"]), "scheme": "https", "kind": "active"},
+    "modsec_detect": {"label": "ModSecurity · detect-only", "port": int(vals["MODSEC_DETECT_TLS_PORT"]), "scheme": "https", "kind": "detect"},
+    "coraza_active": {"label": "Coraza · active (block)", "port": int(vals["CORAZA_ACTIVE_TLS_PORT"]), "scheme": "https", "kind": "active"},
+    "coraza_detect": {"label": "Coraza · detect-only", "port": int(vals["CORAZA_DETECT_TLS_PORT"]), "scheme": "https", "kind": "detect"},
 }
 (conf_dir / "endpoints.json").write_text(json.dumps(endpoints, indent=2) + "\n")
 print("rendered configs under", conf_dir, "and rules under", waf_conf_dir)

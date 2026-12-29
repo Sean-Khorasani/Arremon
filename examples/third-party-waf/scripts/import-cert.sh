@@ -5,6 +5,7 @@
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
+PKCS11_TOOL="${PKCS11_TOOL:-pkcs11-tool}"
 token=$1; id=$2; cert=$3; label=${4:-cert-$id}; pin=${5:-$HSM_PIN}
 [ -f "$cert" ] || { echo "missing certificate $cert" >&2; exit 1; }
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tpwaf-cert-XXXXXX")
@@ -15,13 +16,13 @@ if grep -q 'BEGIN CERTIFICATE' "$cert" 2>/dev/null; then
 else
     cp "$cert" "$der"
 fi
-pkcs11-tool --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" \
+"$PKCS11_TOOL" --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" \
     --delete-object --type cert --id "$id" >/dev/null 2>&1 || true
-out=$(pkcs11-tool --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" \
+out=$("$PKCS11_TOOL" --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" \
     --write-object "$der" --type cert --id "$id" --label "$label" 2>&1) || {
     echo "$out" >&2; exit 1;
 }
-list=$(pkcs11-tool --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" -O 2>/dev/null)
+list=$("$PKCS11_TOOL" --module "$HSM_LIB" --token-label "$token" --login --pin "$pin" -O 2>/dev/null)
 printf '%s\n' "$list" | grep -q "Certificate Object" || {
     echo "import-cert: no certificate object visible on token $token" >&2; exit 1;
 }

@@ -51,7 +51,7 @@ of curl/Python/OpenSSL checks covering:
 - the probes below, plus the ML-KEM and ML-DSA known-answer tests.
 
 The final line is `passed: N failed: 0`; the suite exits nonzero on any
-failure. The 0.6 tree runs 1,036 checks on this host (752 core/example + 284
+failure. The 0.8 tree runs 1,036 checks on this host (752 core/example + 284
 module checks) when the optional wasmtime/Proxy-Wasm helper and fixtures are
 built with `make module-wasmtime`; without that optional helper the suite runs
 1,010 checks (752 core/example + 258 module checks, with one explicit skip for
@@ -178,6 +178,6 @@ default to the version in `src/common.h`, or take an explicit second
 argument) and write them to `release/<platform>/packages/`.
 `release/SHA256SUMS` lists checksums for all archives and packages.
 
-Release verification: `RELEASE_DIR=/tmp/out scripts/build_releases.sh` builds all variants, smoke-tests the six example bundles (`core-only`, `modular-static`, `static-site`, `web-app`, `api-gateway`, `reverse-proxy`), builds full `.deb`/`.rpm` packages (binary, modules, manifests and public headers) plus `minnow-minimal` packages (core binary, config and man page only), and writes zipped archives plus `SHA256SUMS` including package checksums. The modular-static bundle includes `auth_basic`/`waf`/`ratelimit_shared` libraries and manifests next to the fully static mbedTLS binary; its `start.sh` exports `MF_MODULE_DIR` to the bundled `modules/` directory. `make` strips the core binary by default (~1.24 MB on x86_64); `make KEEP_SYMBOLS=1` keeps symbols for debugging.
+Release verification: `RELEASE_DIR=/tmp/out scripts/build_releases.sh` builds all variants, smoke-tests the twelve example bundles (`core-only`, `modular-static`, `embedded-waf`, `third-party-waf`, `pkcs11-hsm`, `tls-pq-demo`, `dict-delta-demo`, `zero-downtime-reload`, `static-site`, `web-app`, `api-gateway`, `reverse-proxy`), builds full `.deb`/`.rpm` packages (binary, modules, manifests and public headers) plus `minnow-minimal` packages (core binary, config and man page only), and writes zipped archives plus `SHA256SUMS` including package checksums. The modular-static bundle includes `auth_basic`/`waf`/`ratelimit_shared` libraries and manifests next to the fully static mbedTLS binary; its `start.sh` exports `MF_MODULE_DIR` to the bundled `modules/` directory. `make` strips the core binary by default (~1.24 MB on x86_64); `make KEEP_SYMBOLS=1` keeps symbols for debugging.
 
-Individual package variants can also be built directly: `bash scripts/build_deb.sh mbedtls 0.6` (full) and `MINNOW_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.6` (minimal); the RPM script uses the same `MINNOW_VARIANT=minimal` switch. Container definitions are split the same way: `Dockerfile` is the minimal core image and `Dockerfile.full` copies `build/modules/` and `include/minnow/` and sets `MF_MODULE_DIR=/usr/local/lib/minnow/modules`.
+Individual package variants can also be built directly: `bash scripts/build_deb.sh mbedtls 0.8` (full) and `MINNOW_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.8` (minimal); the RPM script uses the same `MINNOW_VARIANT=minimal` switch. Container definitions are split the same way: `Dockerfile` is the minimal core image and `Dockerfile.full` copies `build/modules/` and `include/minnow/` and sets `MF_MODULE_DIR=/usr/local/lib/minnow/modules`.

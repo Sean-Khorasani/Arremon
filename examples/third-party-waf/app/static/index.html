@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WAF Lab · ModSecurity vs OWASP Coraza behind Minnow + HSM</title>
+  <title>__PAGE_TITLE__</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -11,10 +11,8 @@
   <div class="hero-inner">
     <div>
       <p class="eyebrow">Minnow reverse proxy · SoftHSM TLS offload · OWASP CRS 4.32</p>
-      <h1>Third-Party WAF Lab</h1>
-      <p class="lead">A deliberately vulnerable app protected by two independent open-source WAF engines —
-      <strong>ModSecurity 3</strong> (C++) and <strong>OWASP Coraza</strong> (Go) — each in active
-      (blocking) and detect-only (alerting) modes, with HTTPS keys held in SoftHSM tokens.</p>
+      <h1>__LAB_HEADING__</h1>
+      <p class="lead">__LAB_LEAD__</p>
     </div>
     <div class="endpoint-links">
       <span class="small">Open this dashboard through:</span>
@@ -38,10 +36,7 @@
     <div id="matrix-status" class="status">Loading cases…</div>
     <div class="table-wrap">
       <table id="matrix">
-        <thead><tr>
-          <th>Case</th><th>Direct (no WAF)</th><th>ModSecurity · active</th>
-          <th>ModSecurity · detect</th><th>Coraza · active</th><th>Coraza · detect</th><th></th>
-        </tr></thead>
+        <thead><tr id="matrix-head"><th>Case</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
