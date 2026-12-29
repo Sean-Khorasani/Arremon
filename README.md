@@ -22,7 +22,7 @@ the C library and the selected TLS implementation.
 | **API gateway** | API keys, per-IP/API-key/client token-bucket rate limits, HMAC-SHA256 request signing with bounded replay cache, and request/response transformations |
 | **TLS & post-quantum** | mbedTLS 3.6.5 or OpenSSL backends, SNI virtual hosts, ALPN, session tickets, OCSP stapling and live staple refresh, ML-KEM groups, ML-DSA dual certificates, ECH, TLS certificate compression, ACME HTTP-01 challenge serving and HSM/PKCS#11-held EC/RSA/ML-DSA TLS keys |
 | **Operations** | Multi-site virtual hosting, runtime stats/connections, pause/drain, live log-level changes, zero-downtime config reloads, certificate-change reloads with renewal hooks, HTTP/2 server push and graceful shutdown |
-| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF + optional ModSecurity bridge (structured active/passive rules, SOC JSONL audit + metrics, inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01 with HSM-key CSR/renewal, OIDC/JWT + browser PKCE login, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto/keygen provider, Vault secrets, Redis sessions, upstream protocols (SCGI/uWSGI/AJP), LB policies, disk cache, shared rate limiter, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers/proxy |
+| **Extensible modules** | Hot-pluggable native modules via a stable C ABI: WAF + optional ModSecurity/Coraza native bridges (structured active/passive rules, SOC JSONL audit + metrics, inline request/response inspection, TLS-terminating reverse-proxy rewriting), ACME HTTP-01 with HSM-key CSR/renewal, OIDC/JWT + browser PKCE login, LDAP/AD, Basic auth, forward-auth sidecar client, PKCS#11 crypto/keygen provider, Vault secrets, Redis sessions, upstream protocols (SCGI/uWSGI/AJP), LB policies, disk cache, shared rate limiter, OpenTelemetry export, regex rewriting, dynamic Brotli/Zstd codecs, WebTransport handlers/proxy |
 | **Reliability** | Strict request and header bounds, fail-closed configuration validation, graceful timeout handling and predictable resource usage |
 
 ## Quick Start
@@ -735,8 +735,9 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (1,024 checks with the optional wasmtime/Proxy-Wasm helper built; 998 without it, including 16 example-project smoke checks): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation, standalone/modular examples, and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity dlopen bridge, shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
+| `make test` | Full integration suite (1,036 checks with the optional wasmtime/Proxy-Wasm helper built; 1,010 without it, including 16 example-project smoke checks): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation, standalone/modular examples, and the module system including LB/cache/session/upstream-provider modules, browser OIDC PKCE login, optional ModSecurity/Coraza dlopen bridges (Coraza gated on local libcoraza build), shared rate limiter, Vault secret provider, WebTransport UDP proxy, WASM components/Proxy-Wasm |
 | `sh examples/pkcs11-hsm/scripts/probe.sh` | 77-check PKCS#11/SoftHSM lab: 7 tokens/slots, ECDSA/ML-DSA keygen via Minnow, manual CSR → demo CA → X.509 HSM objects (same CKA_ID), local Pebble ACME issuance/renewal with HSM keys, live TLS on 8443–8446, active/passive WAF proxies on 9443–9445, SOC JSONL logs and metrics |
+| `sh examples/third-party-waf/scripts/probe.sh` | 156-check third-party WAF lab: 5 SoftHSM tokens with HSM external-key TLS listeners, ModSecurity 3 + OWASP Coraza modules (active block + detect-only) running OWASP CRS 4.32.0, 15-case vulnerability matrix with audit/rule-ID checks, 9 benign flows, interactive app UI/test-console API, SOC JSONL logs and Prometheus metrics |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -937,7 +938,7 @@ third-party/    vendored mbedTLS and ACME test/reference tooling
 
 ## Examples
 
-Nineteen runnable examples live under [`examples/`](examples/README.md), each
+Twenty runnable examples live under [`examples/`](examples/README.md), each
 with its own README and start scripts. Start with the three standalone/module
 stepping stones:
 
@@ -961,6 +962,7 @@ stepping stones:
 | 8096, 8446 | `examples/http2_demo/` | h2c + TLS ALPN HTTP/2, gzip and precompressed assets |
 | 8098 | `examples/dict_delta_demo/` | RFC 9842 dictionary-compressed JS bundle delta |
 | 8443–8446, 9443–9445 | `examples/pkcs11-hsm/` | SoftHSM/PKCS#11 HSM TLS (ECDSA + ML-DSA, manual CA + ACME) and active/passive WAF reverse proxy |
+| 10443–10447 | `examples/third-party-waf/` | Two third-party WAF engines (ModSecurity + OWASP Coraza) offloaded by Minnow modules, OWASP CRS 4.32, interactive vulnerable app + test console, HSM TLS |
 | — | `examples/all-in-one/` | All sample front doors in one config |
 
 See [`examples/README.md`](examples/README.md) for setup details.
@@ -969,7 +971,7 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 Minnow supports optional hot-pluggable modules loaded from `module_dir`:
 `modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
-`pkcs11`, `otel`, `regex`, `geoip`, `log_http`, `lb_policy`, `cache_disk`, `cache_policy`, `session_redis`, `scgi`, `uwsgi`, `ajp`, `modsecurity`, `secret_vault`, `ratelimit_shared`, `wt_proxy`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
+`pkcs11`, `otel`, `regex`, `geoip`, `log_http`, `lb_policy`, `cache_disk`, `cache_policy`, `session_redis`, `scgi`, `uwsgi`, `ajp`, `modsecurity`, `coraza`, `secret_vault`, `ratelimit_shared`, `wt_proxy`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
 (interpreter plus optional wasmtime component/Proxy-Wasm backend) and test
 fixtures (`test_headers`, `test_async`, `test_kv`, `test_stream`,
 `test_tls_hello`, `test_request_body`). Build them with `make modules` and

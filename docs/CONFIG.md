@@ -101,7 +101,10 @@ live in [`examples/core-only/`](../examples/core-only/README.md),
 [`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md), with a
 full SoftHSM/PKCS#11 TLS + active/passive WAF deployment in
 [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md); see
-[`docs/MODULES.md`](MODULES.md) for every module directive.
+[`docs/MODULES.md`](MODULES.md) for every module directive. A real
+third-party WAF deployment (ModSecurity + OWASP Coraza + CRS under Minnow
+with HSM TLS) lives in
+[`examples/third-party-waf/`](../examples/third-party-waf/README.md).
 
 `minnow reload` stages config/modules per worker, then commits or aborts the
 transaction across all workers as a unit; failed module compiles keep the

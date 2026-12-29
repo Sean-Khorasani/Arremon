@@ -2657,6 +2657,178 @@ def test_modsecurity_module():
                 pass
 
 
+def test_coraza_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_coraza.so')):
+        skip('coraza module', 'libminnow_mod_coraza.so not built')
+        return
+    lib = os.environ.get('MINNOW_TEST_CORAZA_LIB') or os.path.join(
+        ROOT, 'local', 'third-party-waf', 'prefix', 'lib', 'libcoraza.so')
+    if not os.path.exists(lib):
+        skip('coraza module', 'libcoraza.so not built (run examples/third-party-waf build script)')
+        return
+    rules = os.path.join(TMP, 'coraza_rules.conf')
+    with open(rules, 'w') as f:
+        f.write('SecRuleEngine On\n'
+                'SecRequestBodyAccess On\n'
+                'SecResponseBodyAccess On\n'
+                'SecResponseBodyMimeType text/plain text/html application/json\n'
+                'SecRule REQUEST_URI "@contains attack" '
+                '"id:1001,phase:1,log,deny,status:403,msg:\'uri attack\'"\n'
+                'SecRule ARGS:q "@contains sqli" '
+                '"id:1002,phase:2,log,deny,status:403,msg:\'query sqli\'"\n'
+                'SecRule REQUEST_BODY "@contains reqbodybad" '
+                '"id:1003,phase:2,log,deny,status:403,msg:\'body attack\'"\n'
+                'SecRule RESPONSE_BODY "@contains leaksecret" '
+                '"id:1004,phase:4,log,deny,status:403,msg:\'response leak\'"\n')
+    rules_detect = rules + '.detect'
+    with open(rules_detect, 'w') as f:
+        f.write(open(rules).read().replace('SecRuleEngine On', 'SecRuleEngine DetectionOnly'))
+    bp = free_port()
+
+    def backend(method, path, headers, body):
+        if b'leak' in path.encode():
+            return 200, {'Content-Type': 'text/plain'}, b'response leaksecret data'
+        if method == 'POST':
+            return 200, {'Content-Type': 'text/plain'}, b'echo:' + body
+        return 200, {'Content-Type': 'text/plain'}, b'clean response'
+
+    start_http_backend(bp, backend)
+    audit = os.path.join(TMP, 'coraza-audit.jsonl')
+    srv = None
+    try:
+        mod_block = ('audit_log %s\nmodule coraza {\n'
+                     '    library %s\n'
+                     '    rules_file %s\n'
+                     '    mode block\n'
+                     '    allow_path /allowed\n'
+                     '}\n' % (audit, lib, rules))
+        p, conf = base_conf(
+            extra_global=mod_block,
+            server_extra=('    metrics_path /metrics\n'
+                          '    proxy /api 127.0.0.1:%d\n' % bp))
+        srv = Server(conf, name='coraza-block')
+        if not wait_port(p):
+            check('coraza: block server started', False, srv.output()[-400:])
+            return
+        st, _h, b = request(p, '/api/ok')
+        check('coraza: clean request allowed', st == 200 and b == b'clean response', (st, b))
+        st, h, b = request(p, '/api/attack')
+        check('coraza: URI rule blocks with 403 + engine/rule headers',
+              st == 403 and b == b'Blocked by Coraza\n' and
+              h.get('x-waf-engine') == 'Coraza' and h.get('x-waf-rule') == '1001',
+              (st, h, b))
+        st, h, b = request(p, '/api/q?q=sqli')
+        check('coraza: query ARGS rule blocks with 403',
+              st == 403 and h.get('x-waf-rule') == '1002', (st, h, b))
+        st, h, b = request(p, '/api/echo', method='POST', body=b'reqbodybad',
+                           headers={'Content-Type': 'application/x-www-form-urlencoded'})
+        check('coraza: request body rule blocks with 403',
+              st == 403 and b == b'Blocked by Coraza\n' and h.get('x-waf-rule') == '1003',
+              (st, h, b))
+        st, h, b = request(p, '/api/leak')
+        check('coraza: response body rule blocks with 403',
+              st == 403 and b == b'Blocked by Coraza\n' and h.get('x-waf-rule') == '1004',
+              (st, h, b))
+        st, _h, b = request(p, '/allowed/attack')
+        check('coraza: allow_path bypasses inspection', st != 403, (st, b))
+        st, _h, mb = request(p, '/metrics')
+        txt = mb.decode('utf-8', 'replace')
+        vals = {}
+        for line in txt.splitlines():
+            for metric in ('coraza_requests_total', 'coraza_matches_total',
+                           'coraza_blocked_total'):
+                full = 'minnow_module_' + metric
+                if line.startswith(full):
+                    try:
+                        vals[metric] = float(line.rsplit(' ', 1)[1])
+                    except Exception:
+                        pass
+        check('coraza: request/match/block metrics registered',
+              st == 200 and vals.get('coraza_requests_total', 0) >= 5 and
+              vals.get('coraza_matches_total', 0) >= 4 and
+              vals.get('coraza_blocked_total', 0) >= 4, vals)
+        try:
+            lines = [json.loads(x) for x in open(audit) if x.strip()]
+        except Exception:
+            lines = []
+        check('coraza: JSONL audit records matches + blocked intervention with rule id',
+              any(e.get('event') == 'coraza_match' and 'id=1002' in e.get('detail', '')
+                  for e in lines) and
+              any(e.get('event') == 'coraza_match' and 'id=1004' in e.get('detail', '')
+                  for e in lines) and
+              any(e.get('event') == 'coraza' and 'blocked=1' in e.get('detail', '') and
+                  'rule_id=1002' in e.get('detail', '') for e in lines),
+              [e.get('event', '') + ':' + e.get('detail', '')[:50] for e in lines[-6:]])
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        check('coraza: module list reports active filter',
+              any(f.get('name') == 'coraza'
+                  for f in lm.get('coraza', {}).get('filters', [])), lj[:400])
+        srv.stop()
+        srv = None
+
+        audit2 = os.path.join(TMP, 'coraza-detect-audit.jsonl')
+        mod_detect = ('audit_log %s\nmodule coraza {\n'
+                      '    library %s\n'
+                      '    rules_file %s\n'
+                      '    mode detect\n'
+                      '}\n' % (audit2, lib, rules_detect))
+        p2, conf2 = base_conf(
+            extra_global=mod_detect,
+            server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        srv = Server(conf2, name='coraza-detect')
+        if wait_port(p2):
+            st1, _h1, b1 = request(p2, '/api/attack')
+            st2, _h2, b2 = request(p2, '/api/leak')
+            check('coraza: detect mode logs but does not block',
+                  st1 == 200 and st2 == 200 and b'leaksecret' in b2, (st1, b1, st2, b2))
+            time.sleep(0.05)
+            try:
+                lines2 = [json.loads(x) for x in open(audit2) if x.strip()]
+            except Exception:
+                lines2 = []
+            check('coraza: detect mode audit captures matched rules without block event',
+                  any(e.get('event') == 'coraza_match' and 'id=1001' in e.get('detail', '')
+                      for e in lines2) and
+                  any(e.get('event') == 'coraza_match' and 'id=1004' in e.get('detail', '')
+                      for e in lines2) and
+                  not any(e.get('event') == 'coraza' and 'blocked=1' in e.get('detail', '')
+                          for e in lines2),
+                  [e.get('event', '') for e in lines2[-4:]])
+        else:
+            check('coraza: detect server started', False, srv.output()[-300:])
+        srv.stop()
+        srv = None
+
+        conf_bad = ('module coraza {\n'
+                    '    library /nonexistent/libcoraza.so\n'
+                    '    rules_file %s\n'
+                    '}\n' % rules)
+        p3, c3 = base_conf(extra_global=conf_bad)
+        srv = Server(c3, name='coraza-badlib', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('coraza: missing library fails config compile cleanly',
+              rc not in (None, 0) and 'coraza' in out and 'cannot load library' in out,
+              (rc, out[-300:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+
+
 def test_extproc():
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -5553,7 +5725,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_waf_rules_soc, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_secret_provider_module,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_waf_rules_soc, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_coraza_module, test_secret_provider_module,
              test_ratelimit_shared_module, test_wt_proxy_module, test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

@@ -36,6 +36,7 @@ MODULES := \
   uwsgi:uwsgi \
   ajp:ajp \
   modsecurity:modsecurity \
+  coraza:coraza \
   secret_vault:secret_vault \
   ratelimit_shared:ratelimit_shared \
   wt_proxy:wt_proxy \
@@ -75,6 +76,7 @@ LIBS_scgi :=
 LIBS_uwsgi :=
 LIBS_ajp :=
 LIBS_modsecurity := -ldl
+LIBS_coraza := -ldl
 LIBS_secret_vault :=
 LIBS_ratelimit_shared :=
 LIBS_wt_proxy :=

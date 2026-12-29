@@ -1,6 +1,6 @@
 # Examples
 
-Nineteen self-contained sample projects that exercise `Minnow` from a
+Twenty self-contained sample projects that exercise `Minnow` from a
 core-only static server up to full multi-module deployments. Each folder has
 its own README, config and run scripts; nothing depends on npm packages being
 installed (prebuilt frontend assets are included where needed).
@@ -57,6 +57,18 @@ Pebble ACME issuance/renewal, and a Minnow WAF reverse proxy with active
 needs an OpenSSL ≥ 3.5 CLI/toolchain, Go for Pebble and the copied SoftHSM
 runtime; `examples/run_all.sh` does not auto-start it.
 
+For third-party WAF offload, see
+[`third-party-waf/`](third-party-waf/README.md): a user-interactive,
+deliberately vulnerable app behind Minnow TLS listeners whose private keys are
+in SoftHSM, protected by real **ModSecurity 3** (`libmodsecurity`) and
+**OWASP Coraza** (`libcoraza`) modules loaded through Minnow's native module
+ABI, each with active (block) and detect-only (alert/log) listeners running
+OWASP CRS 4.32.0. The folder includes a deep [`docs/waf-research.md`](third-party-waf/docs/waf-research.md)
+comparison of the top five open-source WAF projects, a built-in live test
+matrix UI, JSONL SOC logs, Prometheus metrics and a 156-check `scripts/probe.sh`.
+It builds/fetches its third-party libraries into the git-ignored
+`local/third-party-waf/` cache and has its own `setup.sh`/`start.sh`/`stop-all.sh`.
+
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
 and is safe to re-run. Runtime logs go to `/tmp/minnow/`. `stop.sh` asks
@@ -81,6 +93,7 @@ Minnow to quit through its admin socket before falling back to `fuser`.
 | [`tls_pq_demo/`](tls_pq_demo/README.md) | HTTP→HTTPS + classical/PQC TLS | C server `:8094` → redirect, `:8444` (TLS) | none | `start.sh`, `probe.sh`, `gen-certs.sh` |
 | [`http2_demo/`](http2_demo/README.md) | HTTP/2 multiplexing demo | C server `:8096` (h2c) / `:8446` (TLS ALPN h2) | none | `start.sh` |
 | [`pkcs11-hsm/`](pkcs11-hsm/README.md) | PKCS#11/SoftHSM TLS + WAF lab (manual CA + ACME, ECDSA + ML-DSA) | C server `:8443`–`:8446` (TLS), WAF `:9443`–`:9445` | Python vulnerable app `:9100` | `scripts/setup.sh`, `scripts/probe.sh`, `webapp/start.sh`, `waf-proxy/start.sh`, `scripts/stop-all.sh` |
+| [`third-party-waf/`](third-party-waf/README.md) | Third-party WAF offload lab: ModSecurity + OWASP Coraza (active/detect) + OWASP CRS 4.32, TLS on SoftHSM, interactive app + test console | C server `:10443` direct / `:10444` ModSec active / `:10445` Coraza active / `:10446` ModSec detect / `:10447` Coraza detect (TLS) | Python lab app + `/lab/run` backend `:9200` | `scripts/setup.sh`, `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
 | [`dict_delta_demo/`](dict_delta_demo/README.md) | RFC 9842 compression dictionary delta (`dcb`/`dcz`) | C server `:8098` (HTTP) | none (Python ctypes uses system libzstd/libbrotli offline) | `start.sh`, `probe.py`, `make_sidecars.py` |
 | [`microservices_gateway/`](microservices_gateway/README.md) | API gateway + canary | C server `:8095` → redirect, `:8445` (TLS) | two Python JSON microservices `:9101`, `:9102` | `start.sh` |
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |
@@ -100,7 +113,7 @@ A config enables them with `module <name> { ... }` blocks; the loader searches
 work from any directory. When launching `minnow` yourself from the repository
 root, `build/modules` is already on the default search path.
 
-The complete module catalog (WAF, ModSecurity bridge, OIDC login, LDAP, PKCS#11
+The complete module catalog (WAF, ModSecurity/Coraza bridges, OIDC login, LDAP, PKCS#11
 crypto, Vault secrets, Redis sessions, upstream protocols, rate limiter,
 WebTransport proxy, codecs, WASM host, etc.) and every directive are
 documented in [`../docs/MODULES.md`](../docs/MODULES.md).

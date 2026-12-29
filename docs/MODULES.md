@@ -83,6 +83,7 @@ libraries are dependencies of individual modules, never core:
 | `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
 | `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
 | `modsecurity` | `modules/modsecurity` | optional `dlopen("libmodsecurity3.so.3")` at runtime; `-ldl` only |
+| `coraza` | `modules/coraza` | optional `dlopen("libcoraza.so")` (OWASP Coraza C ABI) at runtime; `-ldl` only |
 | `secret_vault` | `modules/secret_vault` | none (host blocking HTTP client; `vault:<path>#<field>` provider) |
 | `ratelimit_shared` | `modules/ratelimit_shared` | none (cross-worker SHM KV fixed-window limiter) |
 | `wt_proxy` | `modules/wt_proxy` | none (WebTransport stream/datagram UDP upstream proxy) |
@@ -308,15 +309,60 @@ public filter ABI; disruptive interventions block with the rule status
 (default 403) and rewrite the response to `Blocked by ModSecurity\n` in
 `block` mode, or are logged/audited/counted in `detect` mode. Redirect
 interventions with a rule URL set `Location`. `allow_path` skips inspection.
-Interventions emit `modsecurity` audit events and expose Prometheus counters
-`minnow_module_modsecurity_requests_total`,
+Interventions emit `modsecurity` audit events (`status=... blocked=... rule_id=...`);
+when `msc_set_log_cb` is available, every matched `log` rule is also emitted as
+a compact `modsecurity_match` audit event (`phase=... id=... severity=... msg=...`),
+and stderr fallback logging from libmodsecurity is suppressed. Prometheus
+counters `minnow_module_modsecurity_requests_total`,
+`minnow_module_modsecurity_matches_total`,
 `minnow_module_modsecurity_interventions_total` and
-`minnow_module_modsecurity_blocked_total` when the host metrics API is
-available. Missing libraries or unreadable rules fail config compile with a
-clear module error. Integration tests use a deterministic mock
+`minnow_module_modsecurity_blocked_total` are registered when the host metrics
+API is available. Missing libraries or unreadable rules fail config compile
+with a clear module error. Integration tests use a deterministic mock
 `libmodsecurity3.so.3` fixture (`test/fixtures/mock_modsecurity.c`) to cover
 URI, request-body and response-body rules, detect mode, allow_path, metrics
-and error handling without requiring the third-party library.
+and error handling without requiring the third-party library. See
+[`examples/third-party-waf/`](../examples/third-party-waf/README.md) for a
+real libmodsecurity + OWASP CRS 4.32.0 HSM-TLS lab with ModSecurity and Coraza.
+
+### `coraza` — optional native libcoraza (OWASP Coraza) bridge
+
+```nginx
+module coraza {
+    library /usr/local/lib/libcoraza.so      # optional; default search names below
+    rules_file /etc/minnow/coraza/crs.conf   # required Coraza/SecLang rules file
+    mode block                               # block (default) | detect
+    allow_path /health                       # skip inspection (repeatable, max 8)
+}
+```
+
+`coraza` is an optional `dlopen` bridge to the OWASP Coraza C ABI
+(`libcoraza`, built from `github.com/corazawaf/libcoraza` / `coraza/v3`) with
+no compile-time or core dependency. When `library` is omitted it searches
+`libcoraza.so`, `libcoraza.so.1`, and `libcoraza.so.0`. Rules are loaded per
+worker during config compile (`coraza_rules_add_file`); config/module reload
+creates a fresh WAF instance while in-flight requests keep pinned
+transactions (the Go runtime shared library stays loaded for process lifetime).
+Request connection/URI/headers/body and buffered response status/headers/body
+are processed through the public filter ABI.
+
+In `block` mode a disruptive intervention (default status 403; body-processor
+errors may carry 400) rewrites the response to `Blocked by Coraza
+` with
+`X-WAF-Engine: Coraza` and `X-WAF-Rule: <id>`; `detect` mode allows traffic
+while logging and auditing matched rules. `allow_path` skips inspection.
+Every matched rule with `log` emits a `coraza_match` JSONL audit event
+(`id=... severity=... phase=... msg=...`) and increments
+`minnow_module_coraza_matches_total`; interventions emit a `coraza` event
+(`status=... blocked=... rule_id=...`) and counters
+`minnow_module_coraza_requests_total` / `minnow_module_coraza_blocked_total`.
+Use `SecRuleEngine On` in rules for blocking listeners and `DetectionOnly` for
+passive sensors (the module mode also suppresses answers in `detect` mode).
+Missing libraries or unreadable rule files fail config compile clearly. A
+real libcoraza + OWASP CRS 4.32.0 lab with active/detect HSM-TLS listeners is
+in [`examples/third-party-waf/`](../examples/third-party-waf/README.md);
+`test/module_probe.py` adds gated real-library integration checks when
+`local/third-party-waf/prefix/lib/libcoraza.so` is present.
 
 ### `acme` — ACME HTTP-01 issuance
 

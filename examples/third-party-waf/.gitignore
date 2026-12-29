@@ -1,0 +1,5 @@
+# Generated runtime state (tokens, certs, logs, built Minnow/libs, uploads)
+/runtime/
+# Python bytecode caches
+__pycache__/
+*.py[cod]

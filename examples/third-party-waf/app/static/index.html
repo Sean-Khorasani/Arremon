@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WAF Lab · ModSecurity vs OWASP Coraza behind Minnow + HSM</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div>
+      <p class="eyebrow">Minnow reverse proxy · SoftHSM TLS offload · OWASP CRS 4.32</p>
+      <h1>Third-Party WAF Lab</h1>
+      <p class="lead">A deliberately vulnerable app protected by two independent open-source WAF engines —
+      <strong>ModSecurity 3</strong> (C++) and <strong>OWASP Coraza</strong> (Go) — each in active
+      (blocking) and detect-only (alerting) modes, with HTTPS keys held in SoftHSM tokens.</p>
+    </div>
+    <div class="endpoint-links">
+      <span class="small">Open this dashboard through:</span>
+      __WAF_LINKS__
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Live WAF test matrix</h2>
+        <p class="muted">The same attack payloads are sent to the direct app and through all four
+        WAF listeners. <span class="badge red">BLOCKED</span> means the engine prevented it (HTTP 403);
+        <span class="badge green">ALLOWED</span> means it reached the vulnerable app; detect-only listeners
+        allow traffic while logging/auditing alerts.</p>
+      </div>
+      <button id="run-all" class="primary">Run all tests</button>
+    </div>
+    <div id="matrix-status" class="status">Loading cases…</div>
+    <div class="table-wrap">
+      <table id="matrix">
+        <thead><tr>
+          <th>Case</th><th>Direct (no WAF)</th><th>ModSecurity · active</th>
+          <th>ModSecurity · detect</th><th>Coraza · active</th><th>Coraza · detect</th><th></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="muted small">Tip: click any cell or read tooltip for status, X-WAF-Engine/X-WAF-Rule headers
+    and a response snippet. Logs are written as JSONL under <code>runtime/logs/*-audit.jsonl</code>.</p>
+  </section>
+
+  <section class="card">
+    <h2>Use the vulnerable app</h2>
+    <p class="muted">The app behaves like a small intranet portal (search, login, guestbook, file viewer,
+    diagnostics, XML import, template preview, URL preview, upload and redirect). Each form submits in a
+    new tab through whichever WAF listener you opened this page with — use the links at the top to compare
+    direct vs ModSecurity vs Coraza. Preset buttons fill benign or attack inputs.</p>
+    <div class="grid">
+      <form class="tool" action="/search" method="get" target="_blank">
+        <h3>Search users <span class="tag">SQLi</span></h3>
+        <input name="q" id="f-search" value="alice" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-search" data-value="alice">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-search" data-case="sqli_search">SQLi UNION</button>
+        </div>
+        <button type="submit">Open /search</button>
+      </form>
+
+      <form class="tool" action="/login" method="post" target="_blank">
+        <h3>Sign in <span class="tag">SQLi auth bypass</span></h3>
+        <input name="username" id="f-user" value="alice" placeholder="username" autocomplete="off">
+        <input name="password" id="f-pass" value="wonderland" placeholder="password" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-user" data-value="alice" data-fill2="f-pass" data-value2="wonderland">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-user" data-value="admin' OR '1'='1' -- " data-fill2="f-pass" data-value2="x">Bypass</button>
+        </div>
+        <button type="submit">Open /login</button>
+      </form>
+
+      <form class="tool" action="/profile" method="get" target="_blank">
+        <h3>Profile greeting <span class="tag">Reflected XSS</span></h3>
+        <input name="name" id="f-profile" value="guest" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-profile" data-value="guest">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-profile" data-case="xss_reflected">XSS payload</button>
+        </div>
+        <button type="submit">Open /profile</button>
+      </form>
+
+      <form class="tool" action="/comments" method="post" target="_blank">
+        <h3>Guestbook <span class="tag">Stored XSS</span></h3>
+        <input name="author" id="f-author" value="guest" autocomplete="off">
+        <textarea name="text" id="f-comment" rows="2">Nice lab!</textarea>
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-comment" data-value="Nice lab!">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-comment" data-value="<script>alert('stored')</script>">Stored XSS</button>
+        </div>
+        <button type="submit">Post comment</button>
+      </form>
+
+      <form class="tool" action="/download" method="get" target="_blank">
+        <h3>File viewer <span class="tag">Path traversal / LFI</span></h3>
+        <input name="file" id="f-file" value="files/welcome.txt" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-file" data-value="files/welcome.txt">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-file" data-case="lfi_traversal">Traverse ../</button>
+        </div>
+        <button type="submit">Read file</button>
+      </form>
+
+      <form class="tool" action="/ping" method="get" target="_blank">
+        <h3>Network diagnostics <span class="tag">Command injection</span></h3>
+        <input name="host" id="f-ping" value="localhost" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-ping" data-value="localhost">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-ping" data-case="cmdi_ping">Inject ;echo</button>
+        </div>
+        <button type="submit">Run /ping</button>
+      </form>
+
+      <form class="tool" action="/fetch" method="get" target="_blank">
+        <h3>URL preview <span class="tag">SSRF</span></h3>
+        <input name="url" id="f-fetch" value="http://127.0.0.1:9200/api/hello" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset attack" data-fill="f-fetch" data-case="ssrf_fetch">Loopback URL</button>
+        </div>
+        <button type="submit">Fetch URL</button>
+      </form>
+
+      <form class="tool" action="/render" method="get" target="_blank">
+        <h3>Template preview <span class="tag">SSTI / eval</span></h3>
+        <input name="tpl" id="f-render" value="6*7" autocomplete="off">
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-render" data-value="6*7">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-render" data-case="ssti_render">Eval payload</button>
+        </div>
+        <button type="submit">Render template</button>
+      </form>
+
+      <form class="tool" id="xml-form" action="/xml" method="post" target="_blank">
+        <h3>XML import <span class="tag">XXE</span></h3>
+        <textarea name="body" id="f-xml" rows="4">&lt;data&gt;&lt;item&gt;hello&lt;/item&gt;&lt;/data&gt;</textarea>
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-xml" data-value="<data><item>hello</item></data>">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-xml" data-value='<?xml version="1.0"?><!DOCTYPE data [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><data>&xxe;</data>'>XXE payload</button>
+        </div>
+        <button type="submit">Import XML</button>
+        <pre id="xml-output" class="output" hidden></pre>
+      </form>
+
+      <form class="tool" action="/upload" method="post" enctype="multipart/form-data" target="_blank">
+        <h3>Upload file <span class="tag">Webshell upload</span></h3>
+        <input type="file" name="file">
+        <div class="preset-row">
+          <button type="button" class="preset attack" id="btn-shell">Send sample PHP webshell</button>
+        </div>
+        <button type="submit">Upload</button>
+      </form>
+
+      <form class="tool" action="/redirect" method="get" target="_blank">
+        <h3>Redirect helper <span class="tag">Open redirect / CRLF</span></h3>
+        <textarea name="next" id="f-next" rows="2">/</textarea>
+        <div class="preset-row">
+          <button type="button" class="preset" data-fill="f-next" data-value="/">Benign</button>
+          <button type="button" class="preset attack" data-fill="f-next" data-case="crlf_redirect">CRLF payload</button>
+        </div>
+        <button type="submit">Open /redirect</button>
+      </form>
+
+      <div class="tool">
+        <h3>Debug endpoint <span class="tag">Response DLP</span></h3>
+        <p class="muted small">Returns secrets and a stack trace; response-body rules inspect it.</p>
+        <a class="button-link" href="/debug/config" target="_blank" rel="noopener">Open /debug/config ↗</a>
+      </div>
+    </div>
+    <pre id="upload-output" class="output" hidden></pre>
+  </section>
+
+  <section class="card">
+    <h2>How the lab works</h2>
+    <div class="grid three">
+      <div>
+        <h3>1 · HSM TLS at Minnow</h3>
+        <p class="muted small">Each HTTPS listener uses a SoftHSM-resident EC P-256 private key via
+        Minnow's generic PKCS#11 crypto provider. Certs are HSM-signed CSRs imported back as X.509
+        objects with the same CKA_ID. The WAF engines see decrypted traffic through Minnow's filter ABI.</p>
+      </div>
+      <div>
+        <h3>2 · Two real engines, one CRS</h3>
+        <p class="muted small">ModSecurity 3 (libmodsecurity) and Coraza 1.9 (libcoraza) are loaded as
+        Minnow native modules via <code>dlopen</code>. Both load OWASP CRS 4.32.0 plus lab custom rules;
+        active listeners block with 403, detect-only listeners log/audit matches without blocking.</p>
+      </div>
+      <div>
+        <h3>3 · SOC evidence</h3>
+        <p class="muted small">Every match is logged/audited as JSONL and counted in Prometheus metrics
+        (<code>/__minnow_metrics</code>). Run <code>sh scripts/probe.sh</code> for automatic end-to-end
+        verification including HSM object checks, TLS, WAF matrix and logs.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -72,11 +72,13 @@ typedef int (*fn_msc_intervention)(MscTx *, MscIntervention *);
 typedef void (*fn_msc_intervention_cleanup)(MscIntervention *);
 typedef int (*fn_msc_process_logging)(MscTx *);
 typedef void (*fn_msc_transaction_cleanup)(MscTx *);
+typedef void (*fn_msc_log_cb)(void *data, const void *rule);
 
 typedef struct {
     fn_msc_init init;
     fn_msc_cleanup cleanup;
     fn_msc_set_connector_info set_connector;
+    fn_msc_log_cb set_log_cb;
     fn_msc_create_rules_set create_rules_set;
     fn_msc_rules_add_file rules_add_file;
     fn_msc_rules_add rules_add;
@@ -118,17 +120,80 @@ typedef struct {
     int metric_requests;
     int metric_interventions;
     int metric_blocked;
+    int metric_matches;
 } ModSecCtx;
 
 struct mf_site_cfg {
     int active;
 };
 
+#define MS_MAX_LOG_EVENTS 40
+#define MS_LOG_EVENT_LEN 360
+
+typedef struct {
+    char log[MS_LOG_EVENT_LEN];
+} ModSecLogEvent;
+
 typedef struct {
     ModSecCtx *ctx;
     MscTx *tx;
     int skip;
+    int nevents;
+    ModSecLogEvent events[MS_MAX_LOG_EVENTS];
 } ModSecState;
+
+/* libmodsecurity invokes the server log callback synchronously for every
+ * matched rule carrying the `log` action. The transaction's logCbData points
+ * at the current request's ModSecState so matches can be audited as JSONL
+ * (both block and detect modes) without writing to stderr. */
+static void modsec_copy_field(char *dst, size_t cap, const char *p,
+                              const char *end_key) {
+    size_t o = 0;
+    if (!p || !cap) return;
+    while (*p && o + 1 < cap) {
+        if (end_key && !strncmp(p, end_key, strlen(end_key))) break;
+        if (*p == '"' && p[1] == ']') break;
+        {
+            unsigned char c = (unsigned char)*p;
+            if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+            if (c < 0x20) c = ' ';
+            dst[o++] = (char)c;
+        }
+        p++;
+    }
+    dst[o] = 0;
+}
+
+static void modsec_log_cb(void *data, const void *rule) {
+    ModSecState *st = (ModSecState *)data;
+    ModSecLogEvent *ev;
+    const char *src = (const char *)rule;
+    const char *p;
+    char idbuf[32] = "", sev[32] = "", msg[220] = "";
+    if (!st || st->nevents >= MS_MAX_LOG_EVENTS || !src) return;
+    ev = &st->events[st->nevents++];
+    p = strstr(src, "[id \"");
+    if (p) {
+        p += 5;
+        modsec_copy_field(idbuf, sizeof(idbuf), p, "]");
+    }
+    p = strstr(src, "[severity \"");
+    if (p) {
+        p += 11;
+        modsec_copy_field(sev, sizeof(sev), p, "]");
+    }
+    p = strstr(src, "[msg \"");
+    if (p) {
+        p += 6;
+        modsec_copy_field(msg, sizeof(msg), p, "]");
+    }
+    if (idbuf[0]) {
+        snprintf(ev->log, sizeof(ev->log), "id=%s severity=%s msg=%.*s",
+                 idbuf, sev[0] ? sev : "?", (int)sizeof(msg) - 1, msg);
+    } else {
+        modsec_copy_field(ev->log, sizeof(ev->log), src, NULL);
+    }
+}
 
 static void modsec_cleanup_resources(ModSecCtx *ctx) {
     if (!ctx) return;
@@ -184,6 +249,7 @@ static int modsec_load_lib(ModSecCtx *ctx, const char *path, char *err,
     }
     MS_LOAD(init, "msc_init");
     MS_LOAD(cleanup, "msc_cleanup");
+    MS_LOAD_OPT(set_log_cb, "msc_set_log_cb");
     MS_LOAD_OPT(set_connector, "msc_set_connector_info");
     MS_LOAD(create_rules_set, "msc_create_rules_set");
     MS_LOAD(rules_add_file, "msc_rules_add_file");
@@ -290,6 +356,8 @@ static mf_status mod_configure(mf_module *m, uint32_t scope_index,
     }
     if (ctx->api.set_connector)
         ctx->api.set_connector(ctx->engine, "Minnow-modsecurity/1.0.0");
+    if (ctx->api.set_log_cb)
+        ctx->api.set_log_cb(ctx->engine, modsec_log_cb);
     ctx->rules = ctx->api.create_rules_set();
     if (!ctx->rules) {
         if (err) snprintf(err->message, sizeof(err->message),
@@ -347,7 +415,8 @@ static void free_cfg(mf_module *m, mf_site_cfg *cfg) {
 }
 
 static MscTx *modsec_tx_begin(ModSecCtx *ctx, mf_request *req,
-                              const char *uri, const char *method) {
+                              ModSecState *st, const char *uri,
+                              const char *method) {
     const mf_host_api *h = ctx->host;
     const char *client = h->req_client_ip(req);
     const char *local = h->req_local_addr(req);
@@ -356,7 +425,7 @@ static MscTx *modsec_tx_begin(ModSecCtx *ctx, mf_request *req,
     int n, i;
     MscTx *tx;
     if (!ctx->api.new_transaction) return NULL;
-    tx = ctx->api.new_transaction(ctx->engine, ctx->rules, NULL);
+    tx = ctx->api.new_transaction(ctx->engine, ctx->rules, st);
     if (!tx) return NULL;
     if (proto && strstr(proto, "2")) ver = "2.0";
     else if (proto && strstr(proto, "3")) ver = "3.0";
@@ -403,17 +472,20 @@ static MscTx *modsec_tx_begin(ModSecCtx *ctx, mf_request *req,
 static void modsec_intervention_report(ModSecCtx *ctx, mf_request *req,
                                        const MscIntervention *it, int blocked) {
     char logbuf[220];
-    char detail[300];
+    char detail[360];
     size_t o = 0, i;
     const char *src = it->log ? it->log : "";
+    int rule_id = 0;
+    const char *idp = strstr(src, "[id \"");
+    if (idp) rule_id = atoi(idp + 5);
     for (i = 0; src[i] && o + 1 < sizeof(logbuf); i++) {
         unsigned char c = (unsigned char)src[i];
         if (c >= 0x20 && c < 0x7f) logbuf[o++] = (char)c;
         else if (c == '\n' || c == '\t') logbuf[o++] = ' ';
     }
     logbuf[o] = 0;
-    snprintf(detail, sizeof(detail), "status=%d blocked=%d%s%.180s",
-             it->status > 0 ? it->status : 403, blocked,
+    snprintf(detail, sizeof(detail), "status=%d blocked=%d rule_id=%d%s%.180s",
+             it->status > 0 ? it->status : 403, blocked, rule_id,
              logbuf[0] ? " log=" : "", logbuf);
     if (ctx->host->log)
         ctx->host->log(MF_LOGLEVEL_WARN, "modsecurity: intervention");
@@ -456,6 +528,23 @@ static void modsec_req_cleanup(void *arg) {
     }
 }
 
+static void modsec_flush_match_events(ModSecCtx *ctx, mf_request *req,
+                                      ModSecState *st, const char *phase) {
+    int i;
+    if (!ctx || !st) return;
+    for (i = 0; i < st->nevents; i++) {
+        char detail[512];
+        snprintf(detail, sizeof(detail), "phase=%s %.*s", phase,
+                 (int)sizeof(st->events[i].log) - 1, st->events[i].log);
+        if (ctx->host->log) ctx->host->log(MF_LOGLEVEL_WARN, "modsecurity: match");
+        if (ctx->host->audit_event)
+            ctx->host->audit_event((mf_module *)ctx, req, "modsecurity_match", detail);
+        if (ctx->host->metric_add && ctx->metric_matches >= 0)
+            ctx->host->metric_add(ctx->metric_matches, 1.0);
+    }
+    st->nevents = 0;
+}
+
 static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
     ModSecCtx *ctx = (ModSecCtx *)m;
     const mf_host_api *h = ctx->host;
@@ -475,9 +564,10 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
     if (st->tx) modsec_req_cleanup(st);
     st->ctx = ctx;
     st->skip = 0;
-    st->tx = modsec_tx_begin(ctx, req, h->req_target(req), h->req_method(req));
+    st->tx = modsec_tx_begin(ctx, req, st, h->req_target(req), h->req_method(req));
     if (!st->tx) return MF_FLOW_ERROR;
     h->req_cleanup(req, modsec_req_cleanup, st);
+    modsec_flush_match_events(ctx, req, st, "request");
     if (modsec_check_intervention(ctx, st->tx, &it)) {
         int blocked = !ctx->mode_detect;
         modsec_intervention_report(ctx, req, &it, blocked);
@@ -489,6 +579,8 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
                 h->req_response_header(req, "Location", it.url);
             modsec_free_intervention(ctx, &it);
             if (st->tx) {
+                ctx->api.process_logging(st->tx);
+                modsec_flush_match_events(ctx, req, st, "logging");
                 ctx->api.transaction_cleanup(st->tx);
                 st->tx = NULL;
             }
@@ -530,10 +622,12 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
         }
     }
     ctx->api.process_response_headers(st->tx, status, "HTTP/1.1");
+    modsec_flush_match_events(ctx, req, st, "response_headers");
     body = h->resp_body(resp, &blen);
     if (body && blen && ctx->api.append_response_body)
         ctx->api.append_response_body(st->tx, body, blen);
     ctx->api.process_response_body(st->tx);
+    modsec_flush_match_events(ctx, req, st, "response_body");
     if (modsec_check_intervention(ctx, st->tx, &it)) {
         int blocked = !ctx->mode_detect;
         modsec_intervention_report(ctx, req, &it, blocked);
@@ -552,6 +646,7 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
         modsec_free_intervention(ctx, &it);
     }
     ctx->api.process_logging(st->tx);
+    modsec_flush_match_events(ctx, req, st, "logging");
     ctx->api.transaction_cleanup(st->tx);
     st->tx = NULL;
     return modified ? MF_FLOW_MODIFIED : MF_FLOW_CONTINUE;
@@ -579,7 +674,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
     if (!ctx) return MF_STATUS_ERR;
     ctx->host = host;
     ctx->metric_requests = ctx->metric_interventions =
-        ctx->metric_blocked = -1;
+        ctx->metric_blocked = ctx->metric_matches = -1;
     if (host->metric_register) {
         ctx->metric_requests = host->metric_register(
             "modsecurity_requests_total", MF_METRIC_COUNTER,
@@ -591,6 +686,9 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
         ctx->metric_blocked = host->metric_register(
             "modsecurity_blocked_total", MF_METRIC_COUNTER,
             "module=modsecurity,kind=blocked", "ModSecurity blocked requests");
+        ctx->metric_matches = host->metric_register(
+            "modsecurity_matches_total", MF_METRIC_COUNTER,
+            "module=modsecurity,kind=match", "ModSecurity matched rules");
     }
     memset(&ops, 0, sizeof(ops));
     ops.size = sizeof(ops);
