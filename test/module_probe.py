@@ -305,6 +305,169 @@ def test_headers_and_reload():
     srv.stop()
 
 
+def test_geoip_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_geoip.so')):
+        skip('geoip module', 'libminnow_mod_geoip.so not built')
+        return
+    bp = free_port()
+
+    def echo_json(method, path, headers, body):
+        hdrs = {k.lower(): v for k, v in headers.items()}
+        out = json.dumps({'headers': hdrs}).encode()
+        return 200, {'Content-Type': 'application/json',
+                     'Content-Length': str(len(out))}, out
+
+    start_http_backend(bp, echo_json)
+    d = os.path.join(TMP, 'geoip')
+    os.makedirs(d, exist_ok=True)
+    gf = os.path.join(d, 'geo.txt')
+    with open(gf, 'w') as f:
+        f.write('# test geo policy\n127.0.0.0/8 LOOPBACK\n127.0.0.1/32 EXACT\n::1/128 V6\n')
+    mod = ('module geoip {\n'
+           '    geo_file %s\n'
+           '    deny_label BLOCKED\n'
+           '    header_name X-Geo-Label\n'
+           '}\n' % gf)
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='geoipok')
+    if wait_port(p):
+        st, h, b = request(p, '/api/echo')
+        try:
+            hdrs = json.loads(b.decode()).get('headers', {})
+        except Exception:
+            hdrs = {}
+        check('geoip: longest-prefix CIDR match sets request label header',
+              st == 200 and hdrs.get('x-geo-label') == 'EXACT', (st, hdrs, b[:120]))
+        with open(gf, 'w') as f:
+            f.write('127.0.0.0/8 LOOPBACK\n127.0.0.1/32 UPDATED\n')
+        r = admin_cmd(srv.sock, 'reload ' + srv.conf)
+        time.sleep(0.25)
+        st, h, b = request(p, '/api/echo')
+        try:
+            hdrs = json.loads(b.decode()).get('headers', {})
+        except Exception:
+            hdrs = {}
+        check('geoip: hot reload picks up edited CIDR policy file',
+              r.startswith('OK') and st == 200 and hdrs.get('x-geo-label') == 'UPDATED',
+              (r, st, hdrs))
+    else:
+        check('geoip: server started', False, srv.output()[-300:])
+    srv.stop()
+    mod_deny = ('module geoip {\n'
+                '    cidr 127.0.0.0/8 BLOCKED\n'
+                '    deny_label BLOCKED\n'
+                '}\n')
+    pd, confd = base_conf(extra_global=mod_deny,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srvd = Server(confd, name='geoipdeny')
+    if wait_port(pd):
+        st, h, b = request(pd, '/api/echo')
+        check('geoip: deny_label returns 403 geo denied',
+              st == 403 and b == b'geo denied\n', (st, b))
+    else:
+        check('geoip: deny server started', False, srvd.output()[-300:])
+    srvd.stop()
+    mod_def = ('module geoip {\n'
+               '    cidr 10.0.0.0/8 INTERNAL\n'
+               '    default_label EXTERNAL\n'
+               '    deny_default 1\n'
+               '}\n')
+    pe, confe = base_conf(extra_global=mod_def,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srve = Server(confe, name='geoipdefault')
+    if wait_port(pe):
+        st, h, b = request(pe, '/api/echo')
+        check('geoip: deny_default rejects unmatched clients',
+              st == 403 and b == b'geo denied\n', (st, b))
+    else:
+        check('geoip: default deny server started', False, srve.output()[-300:])
+    srve.stop()
+    bad = 'module geoip {\n    cidr 127.0.0.0/33 BAD\n}\n'
+    pb, confb = base_conf(extra_global=bad)
+    srvb = Server(confb, name='geoipbad', wait=True, expect_fail=True)
+    for _ in range(100):
+        if srvb.p.poll() is not None:
+            break
+        time.sleep(0.03)
+    if srvb.p.poll() is None:
+        srvb.stop()
+    out = srvb.output()
+    check('geoip: invalid CIDR rejected at config compile',
+          srvb.p.returncode not in (None, 0) and 'geoip' in out,
+          (srvb.p.returncode, out[-250:]))
+
+
+def test_log_http_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_log_http.so')):
+        skip('log_http module', 'libminnow_mod_log_http.so not built')
+        return
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    events = []
+
+    class Hook(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_POST(self):
+            n = int(self.headers.get('Content-Length', '0'))
+            body = self.rfile.read(n)
+            events.append(({k.lower(): v for k, v in self.headers.items()}, body))
+            self.send_response(204)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    hp = free_port()
+    hs = http.server.ThreadingHTTPServer(('127.0.0.1', hp), Hook)
+    threading.Thread(target=hs.serve_forever, daemon=True).start()
+    SERVERS.append(hs)
+    mod = ('module log_http {\n'
+           '    endpoint http://127.0.0.1:%d/hook\n'
+           '    timeout_ms 1000\n'
+           '    queue_size 64\n'
+           '    header "X-Log-Token: abc123"\n'
+           '}\n' % hp)
+    p, conf = base_conf(extra_global=mod,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    srv = Server(conf, name='loghttp')
+    if wait_port(p):
+        st, h, b = request(p, '/api/echo?log=1')
+        end = time.time() + 2.0
+        while not events and time.time() < end:
+            time.sleep(0.02)
+        check('log_http: LOG event forwarded asynchronously with custom header',
+              st == 200 and len(events) >= 1 and
+              events[0][0].get('x-log-token') == 'abc123', (st, len(events)))
+        try:
+            ev = json.loads(events[0][1].decode())
+        except Exception:
+            ev = {}
+        check('log_http: JSON event includes method/path/client/status/bytes/latency',
+              ev.get('module') == 'log_http' and ev.get('method') == 'GET' and
+              ev.get('path') == '/api/echo' and ev.get('client') == '127.0.0.1' and
+              ev.get('status') == 200 and isinstance(ev.get('bytes'), int) and
+              isinstance(ev.get('latency_us'), int), (ev, events[0][1][:200]))
+    else:
+        check('log_http: server started', False, srv.output()[-300:])
+    srv.stop()
+    bad = 'module log_http {\n    timeout_ms 1000\n}\n'
+    pb, confb = base_conf(extra_global=bad)
+    srvb = Server(confb, name='loghttpbad', wait=True, expect_fail=True)
+    for _ in range(100):
+        if srvb.p.poll() is not None:
+            break
+        time.sleep(0.03)
+    if srvb.p.poll() is None:
+        srvb.stop()
+    out = srvb.output()
+    check('log_http: missing endpoint rejected at config compile',
+          srvb.p.returncode not in (None, 0) and 'log_http' in out,
+          (srvb.p.returncode, out[-250:]))
+
+
 def test_admin_module_verbs():
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -3408,7 +3571,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_waf_and_mitm, test_auth_basic, test_oidc,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
