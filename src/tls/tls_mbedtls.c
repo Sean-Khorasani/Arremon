@@ -1123,6 +1123,9 @@ struct MfTlsClient {
     int want_read;
     int want_write;
     int handshake_done;
+    char alpn_storage[512];
+    const char *alpn_list[16];
+    char alpn[256];
 };
 
 static int mtls_cli_send(void *ctx, const unsigned char *buf, size_t len) {
@@ -1207,12 +1210,49 @@ fail:
     return NULL;
 }
 
+int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols) {
+    const char *p, *end;
+    size_t used = 0, n = 0;
+    if (!c || !protocols || !protocols[0]) return -1;
+    p = protocols;
+    end = protocols + strlen(protocols);
+    while (p < end) {
+        const char *comma = memchr(p, ',', (size_t)(end - p));
+        size_t tl = comma ? (size_t)(comma - p) : (size_t)(end - p);
+        if (tl == 0 || tl > 255 || n >= 15 ||
+            used + tl + 1 > sizeof(c->alpn_storage))
+            return -1;
+        memcpy(c->alpn_storage + used, p, tl);
+        c->alpn_storage[used + tl] = 0;
+        c->alpn_list[n++] = c->alpn_storage + used;
+        used += tl + 1;
+        p = comma ? comma + 1 : end;
+    }
+    if (!n) return -1;
+    c->alpn_list[n] = NULL;
+    return mbedtls_ssl_conf_alpn_protocols(&c->conf, c->alpn_list) == 0 ? 0 : -1;
+}
+
+const char *mf_tls_client_alpn(const MfTlsClient *c) {
+    if (!c || !c->handshake_done) return NULL;
+    return c->alpn[0] ? c->alpn : NULL;
+}
+
 int mf_tls_client_handshake(MfTlsClient *c) {
     int rc;
     if (!c) return -1;
     c->want_read = c->want_write = 0;
     rc = mbedtls_ssl_handshake(&c->ssl);
-    if (rc == 0) { c->handshake_done = 1; return 0; }
+    if (rc == 0) {
+        const char *alpn = mbedtls_ssl_get_alpn_protocol(&c->ssl);
+        c->handshake_done = 1;
+        if (alpn && alpn[0]) {
+            snprintf(c->alpn, sizeof(c->alpn), "%s", alpn);
+        } else {
+            c->alpn[0] = 0;
+        }
+        return 0;
+    }
     if (rc == MBEDTLS_ERR_SSL_WANT_READ) { c->want_read = 1; return 1; }
     if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) { c->want_write = 1; return 1; }
     return -1;
