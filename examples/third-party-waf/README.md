@@ -347,7 +347,7 @@ curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
 `sh scripts/probe.sh` runs setup unless `PROBE_SKIP_SETUP=1`, starts all
 listeners and verifies:
 
-- **HSM:** bundled base token + 5 example tokens on distinct slots; each token has
+- **HSM:** five example tokens on distinct slots; each token has
   private key + public key + X.509 cert with matching CKA_ID; certs verify
   against the demo CA and carry `localhost`/`127.0.0.1` SANs; HSM
   `crypto public-key` equals each cert's public key; no `.key` files under

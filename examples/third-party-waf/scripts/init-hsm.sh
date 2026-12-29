@@ -25,9 +25,6 @@ if [ "$reset" = "1" ]; then
     mkdir -p "$RUNTIME/tokens" "$RUNTIME/certs" "$RUNTIME/csr" "$RUNTIME/logs" \
              "$RUNTIME/tmp" "$RUNTIME/bin" "$APP_DATA_DIR" "$WAF_CONF_DIR" \
              "$WAF_RULES_DIR" "$RUNTIME/run" "$DEMO_CA_DIR"
-    if [ -d "$HSM_TOKENS_SOURCE" ]; then
-        cp -a "$HSM_TOKENS_SOURCE/." "$RUNTIME/tokens/"
-    fi
     cat > "$SOFTHSM2_CONF" <<CONF
 directories.tokendir = $RUNTIME/tokens
 objectstore.backend = file

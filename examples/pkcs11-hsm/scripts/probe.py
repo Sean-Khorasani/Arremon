@@ -237,8 +237,8 @@ def main():
         if len(parts) >= 3:
             slot_ids.append(parts[1])
             tokens_seen.add(parts[2])
-    required_tokens = {p11[f"{pre}_TOKEN"] for pre, _ in identities} | {"JanusTestToken"}
-    check("bundled SoftHSM base token store + 7 example tokens initialized",
+    required_tokens = {p11[f"{pre}_TOKEN"] for pre, _ in identities}
+    check("bundled SoftHSM runtime initialized with 7 example tokens",
           required_tokens <= tokens_seen, (sorted(required_tokens), sorted(tokens_seen)))
     check("each key identity has a distinct token slot",
           len({p11[f"{pre}_SLOT_ID"] for pre, _ in identities}) == len(identities),

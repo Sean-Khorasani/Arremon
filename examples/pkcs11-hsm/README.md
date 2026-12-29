@@ -34,7 +34,6 @@ examples/pkcs11-hsm/
 ├── config.env                 # all knobs (tokens, IDs, algorithms, ports, paths)
 ├── hsm/                       # bundled SoftHSM 2.7.0 PQC runtime and base token store
 │   ├── runtime/               # SoftHSM PQC module + tools + OpenSSL 3.5 libcrypto
-│   ├── linux-tokens/          # base SoftHSM token store
 │   └── README.md              # runtime contents and notes
 ├── demo-ca/
 │   ├── init-ca.sh             # local ECDSA P-384 root CA for manual issuance
@@ -122,9 +121,8 @@ summary line, and exits nonzero if any check fails.
 
 ## HSM layout (tokens = separate SoftHSM slots)
 
-`scripts/init-hsm.sh` initializes `runtime/tokens/` from the bundled base
-token store in `hsm/linux-tokens/` and adds seven example tokens (one per
-identity, so every key pair is isolated in its own slot).
+`scripts/init-hsm.sh` initializes `runtime/tokens/` with seven example tokens
+(one per identity, so every key pair is isolated in its own slot).
 `scripts/hsm-info.sh` prints the live 0-based initialized slot table:
 
 | Identity | SoftHSM token (slot) | CKA_ID | Key alg | Purpose | Cert / domain |
@@ -163,7 +161,6 @@ The example includes the Linux runtime needed for ML-DSA/PQC testing:
 - `hsm/runtime/bin/softhsm2-util`, `softhsm2-keyconv` — matching tools.
 - `hsm/runtime/lib/libcrypto.so.3` — OpenSSL 3.5 runtime linked by the bundled
   SoftHSM module (loaded with `LD_LIBRARY_PATH` by `scripts/env.sh`).
-- `hsm/linux-tokens/` — base token store used when initializing `runtime/`.
 
 See [`hsm/README.md`](hsm/README.md) for details.
 
@@ -372,7 +369,7 @@ After changing configuration, rerun `sh scripts/setup.sh` (or
 | `HSM_PIN`, `HSM_SO_PIN` | `1234`, `5678` | SoftHSM user/SO PINs used by `init-hsm.sh`, `pkcs11-tool` and Minnow |
 | `PKCS11_SLOT_MODE` | `token` | `token` = URI `pkcs11:token=<label>;id=<id>`; `slot` = `pkcs11:slot=<index>;id=<id>` |
 | `*_TOKEN`, `*_SLOT`, `*_ID`, `*_LABEL`, `*_ALG`, `*_CERT`, `*_DOMAIN` | see table above | Per-identity token/slot override, CKA_ID, key label, algorithm (`EC-P256`, `EC-P384`, `EC-P521`, `RSA-2048/3072/4096`, `ML-DSA-44/65/87`), cert file and domain |
-| `RESET_TOKENS` | `1` | Reset `runtime/tokens` from `hsm/linux-tokens` and re-init tokens |
+| `RESET_TOKENS` | `1` | Recreate `runtime/tokens` and initialize the example tokens |
 | `DEMO_OPENSSL` | auto-detected ≥3.5 | OpenSSL CLI with ML-DSA for demo CA/CSR checks |
 | `MINNOW_OPENSSL_PREFIX` | `$HOME/.local/openssl-4.1.1` (override) | OpenSSL prefix used to build `runtime/bin/minnow` |
 | `MINNOW_MODULE_DIR` | `<repo>/build/modules` | Minnow module shared libraries |
@@ -394,8 +391,8 @@ WAF rules, severity/action/response body/headers live in
 
 `scripts/probe.sh` verifies end-to-end:
 
-- setup succeeds; bundled base token plus 7 example tokens initialized with
-  distinct token slots per identity;
+- setup succeeds; 7 example tokens initialized with distinct token slots per
+  identity;
 - each of the 7 tokens contains private key + public key + X.509 certificate
   objects with the expected CKA_ID (same ID for key/cert);
 - manual certs verify against the demo CA; ACME chains verify against the

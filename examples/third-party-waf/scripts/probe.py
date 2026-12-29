@@ -237,8 +237,8 @@ def main():
           Path(MODSEC_LIB).is_file() and Path(CORAZA_LIB).is_file(), (MODSEC_LIB, CORAZA_LIB))
     slots_out = run([os.environ["HSM_UTIL"], "--show-slots"], timeout=30).stdout
     tokens_seen = set(re.findall(r"Label:\s*(\S+)", slots_out))
-    required_tokens = {p11[f"{pre}_TOKEN"] for pre in IDENTITIES} | {"JanusTestToken"}
-    check("bundled SoftHSM store has base token + 5 WAF/app tokens on separate slots",
+    required_tokens = {p11[f"{pre}_TOKEN"] for pre in IDENTITIES}
+    check("bundled SoftHSM runtime initialized with 5 WAF/app tokens on separate slots",
           required_tokens <= tokens_seen, sorted(tokens_seen))
     check("all 5 key identities use distinct SoftHSM slots",
           len({p11[f"{pre}_SLOT_ID"] for pre in IDENTITIES}) == len(IDENTITIES),

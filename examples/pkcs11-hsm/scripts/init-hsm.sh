@@ -16,10 +16,6 @@ if [ "${RESET_TOKENS:-1}" = "1" ] || [ ! -f "$RUNTIME/tokens/.initialized" ]; th
     rm -f "$RUNTIME"/certs/* "$RUNTIME"/csr/* "$RUNTIME"/logs/* "$RUNTIME"/admin/*.sock 2>/dev/null || true
     rm -rf "$RUNTIME/acme-webroot"
     mkdir -p "$RUNTIME/tokens" "$RUNTIME/certs" "$RUNTIME/csr" "$RUNTIME/logs" "$RUNTIME/acme-webroot"
-    # Start from the bundled base token store under hsm/linux-tokens.
-    if [ -d "$HSM_DIR/linux-tokens" ]; then
-        cp -a "$HSM_DIR/linux-tokens/." "$RUNTIME/tokens/"
-    fi
     cat > "$SOFTHSM2_CONF" <<CONF
 directories.tokendir = $RUNTIME/tokens
 objectstore.backend = file
