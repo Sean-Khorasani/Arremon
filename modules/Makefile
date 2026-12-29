@@ -36,11 +36,15 @@ MODULES := \
   uwsgi:uwsgi \
   ajp:ajp \
   modsecurity:modsecurity \
+  secret_vault:secret_vault \
+  ratelimit_shared:ratelimit_shared \
+  wt_proxy:wt_proxy \
   wasm:wasm \
   test_crypto:test_crypto \
   test_http_client:test_http_client \
   test_obs:test_obs \
-  test_session:test_session
+  test_session:test_session \
+  test_secret:test_secret
 
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
@@ -71,11 +75,15 @@ LIBS_scgi :=
 LIBS_uwsgi :=
 LIBS_ajp :=
 LIBS_modsecurity := -ldl
+LIBS_secret_vault :=
+LIBS_ratelimit_shared :=
+LIBS_wt_proxy :=
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
 LIBS_test_http_client := -lpthread
 LIBS_test_obs :=
 LIBS_test_session :=
+LIBS_test_secret :=
 
 MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
 all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))

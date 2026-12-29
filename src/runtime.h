@@ -260,6 +260,8 @@ int mf_ctl_kv_set(const char *ns, const char *key, const void *val, size_t len,
 int mf_ctl_kv_del(const char *ns, const char *key);
 int mf_ctl_kv_incr(const char *ns, const char *key, int64_t delta,
                    int64_t *value);
+int mf_ctl_kv_incr_ttl(const char *ns, const char *key, int64_t delta,
+                       uint32_t ttl_ms, int64_t *value);
 
 /* Creates the admin listener (unix socket at path, 0600) and binds it.
  * Called once in main() before fork; workers inherit the fd. Returns the

@@ -46,6 +46,7 @@
 #define MF_MOD_MAX_CACHE_POLICIES 4
 #define MF_MOD_MAX_SESSION_STORES 2
 #define MF_MOD_MAX_UPSTREAM_PROTOCOLS 4
+#define MF_MOD_MAX_SECRET_PROVIDERS 4
 
 typedef struct { char *name; char *value; } ModHeader;
 typedef struct {
@@ -99,6 +100,8 @@ struct Module {
     unsigned nsession_stores;
     mf_upstream_protocol_ops upstream_protocols[MF_MOD_MAX_UPSTREAM_PROTOCOLS];
     unsigned nupstream_protocols;
+    mf_secret_provider_ops secret_providers[MF_MOD_MAX_SECRET_PROVIDERS];
+    unsigned nsecret_providers;
     mf_wt_ops wt;
     int has_wt;
     int has_block;
@@ -893,6 +896,39 @@ static mf_status host_register_upstream_protocol(mf_module *m,
     return MF_STATUS_OK;
 }
 
+static mf_status host_register_secret_provider(mf_module *m,
+                                               const mf_secret_provider_ops *ops,
+                                               mf_error *err) {
+    Module *mod = g_loading_mod;
+    unsigned i;
+    (void)m;
+    if (!mod || !ops || !registration_name_valid(ops->name) || !ops->resolve ||
+        ops->size < offsetof(mf_secret_provider_ops, resolve) +
+                        sizeof(ops->resolve) ||
+        mod->nsecret_providers >= MF_MOD_MAX_SECRET_PROVIDERS) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid secret provider registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    for (i = 0; i < mod->nsecret_providers; i++) {
+        if (!strcmp(mod->secret_providers[i].name, ops->name)) {
+            if (err) {
+                err->code = -1;
+                snprintf(err->message, sizeof(err->message),
+                         "duplicate secret provider '%s'", ops->name);
+            }
+            return MF_STATUS_ERR;
+        }
+    }
+    memcpy(&mod->secret_providers[mod->nsecret_providers], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->nsecret_providers++;
+    return MF_STATUS_OK;
+}
+
 static mf_status host_register_wt(mf_module *m, const mf_wt_ops *ops,
                                   mf_error *err) {
     Module *mod = g_loading_mod;
@@ -1165,6 +1201,13 @@ static mf_status host_kv_incr(mf_module *m, const char *ns, const char *key,
     if (value) *value = 0;
     return mf_ctl_kv_incr(ns, key, delta, value) == 0 ? MF_STATUS_OK
                                                      : MF_STATUS_ERR;
+}
+
+static int host_kv_incr_ttl(mf_module *m, const char *ns, const char *key,
+                            int64_t delta, uint32_t ttl_ms, int64_t *value) {
+    (void)m;
+    if (value) *value = 0;
+    return mf_ctl_kv_incr_ttl(ns, key, delta, ttl_ms, value) == 0 ? 0 : -1;
 }
 
 static int req_response_header(mf_request *r, const char *name,
@@ -2254,6 +2297,135 @@ static int host_session_delete(mf_module *m, const char *key, size_t key_len,
     return 0;
 }
 
+static const Module *secret_provider_find_in_set(const MfModSet *set,
+                                                 const char *name,
+                                                 const mf_secret_provider_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->nsecret_providers; j++) {
+            if (!strcmp(m->secret_providers[j].name, name)) {
+                if (ops_out) *ops_out = &m->secret_providers[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int secret_read_file(const char *path, char *out, size_t cap,
+                            size_t *out_len) {
+    int fd;
+    ssize_t n;
+    size_t len = 0;
+    char extra;
+    if (!path || !path[0] || !out || cap < 2) return -1;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    while (len + 1 < cap) {
+        n = read(fd, out + len, cap - 1 - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            close(fd);
+            memset(out, 0, cap);
+            return -1;
+        }
+        if (n == 0) break;
+        len += (size_t)n;
+    }
+    if (len + 1 >= cap) {
+        n = read(fd, &extra, 1);
+        if (n > 0) {
+            close(fd);
+            memset(out, 0, cap);
+            return -1;
+        }
+    }
+    close(fd);
+    while (len && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
+    out[len] = 0;
+    if (out_len) *out_len = len;
+    return 0;
+}
+
+static mf_status host_secret_resolve(mf_module *m, const char *ref, char *out,
+                                     size_t cap, size_t *out_len) {
+    const char *colon;
+    size_t slen;
+    (void)m;
+    if (out_len) *out_len = 0;
+    if (!ref || !out || cap < 2) return MF_STATUS_ERR;
+    out[0] = 0;
+    colon = strchr(ref, ':');
+    if (!colon || colon == ref) return MF_STATUS_ERR;
+    slen = (size_t)(colon - ref);
+    if (slen == 4 && !memcmp(ref, "file", 4)) {
+        if (secret_read_file(colon + 1, out, cap, out_len) == 0)
+            return MF_STATUS_OK;
+        memset(out, 0, cap);
+        return MF_STATUS_ERR;
+    }
+    if (slen == 3 && !memcmp(ref, "env", 3)) {
+        const char *v;
+        size_t vl;
+        if (!colon[1]) return MF_STATUS_ERR;
+        v = getenv(colon + 1);
+        if (!v) return MF_STATUS_ERR;
+        vl = strlen(v);
+        if (vl >= cap) {
+            memset(out, 0, cap);
+            return MF_STATUS_ERR;
+        }
+        memcpy(out, v, vl + 1);
+        if (out_len) *out_len = vl;
+        return MF_STATUS_OK;
+    }
+    {
+        MfModSet *set;
+        Module *mod;
+        const mf_secret_provider_ops *ops = NULL;
+        Module *prev;
+        mf_error err;
+        mf_status st;
+        char scheme[64];
+        if (slen >= sizeof(scheme)) return MF_STATUS_ERR;
+        memcpy(scheme, ref, slen);
+        scheme[slen] = 0;
+        set = modset_acquire();
+        if (!set) return MF_STATUS_ERR;
+        mod = (Module *)secret_provider_find_in_set(set, scheme, &ops);
+        if (!mod || !ops || !ops->resolve) {
+            modset_release(set);
+            return MF_STATUS_ERR;
+        }
+        memset(&err, 0, sizeof(err));
+        prev = g_current_mod;
+        g_current_mod = mod;
+        st = ops->resolve(mod->ctx, colon + 1, out, cap, out_len, &err);
+        g_current_mod = prev;
+        modset_release(set);
+        if (st != MF_STATUS_OK) {
+            if (err.message[0]) mf_log(MF_LOG_WARN, "secret provider failed");
+            memset(out, 0, cap);
+            if (out_len) *out_len = 0;
+            return MF_STATUS_ERR;
+        }
+        {
+            size_t len = out_len ? *out_len : strlen(out);
+            if (len >= cap) {
+                memset(out, 0, cap);
+                if (out_len) *out_len = 0;
+                return MF_STATUS_ERR;
+            }
+            out[len] = 0;
+            if (out_len) *out_len = len;
+        }
+        return MF_STATUS_OK;
+    }
+}
+
 static const mf_host_api g_host_api = {
     .size = sizeof(mf_host_api),
     .abi_major = MF_ABI_MAJOR,
@@ -2348,7 +2520,10 @@ static const mf_host_api g_host_api = {
     .session_get = host_session_get,
     .session_set = host_session_set,
     .session_delete = host_session_delete,
-    .register_upstream_protocol = host_register_upstream_protocol
+    .register_upstream_protocol = host_register_upstream_protocol,
+    .register_secret_provider = host_register_secret_provider,
+    .secret_resolve = host_secret_resolve,
+    .kv_incr_ttl = host_kv_incr_ttl
 };
 
 /* ---------------- module loading ---------------- */
@@ -4348,6 +4523,9 @@ int mf_modules_admin_list(Buffer *out) {
         for (j = 0; j < m->nupstream_protocols; j++)
             buffer_printf(out, "  upstream_protocol %s\n",
                           m->upstream_protocols[j].name ? m->upstream_protocols[j].name : "?");
+        for (j = 0; j < m->nsecret_providers; j++)
+            buffer_printf(out, "  secret_provider %s\n",
+                          m->secret_providers[j].name ? m->secret_providers[j].name : "?");
     }
     return 0;
 }
@@ -4441,6 +4619,9 @@ static void admin_format_module_info(Buffer *out, const Module *m) {
     for (j = 0; j < m->nupstream_protocols; j++)
         buffer_printf(out, "  upstream_protocol %s\n",
                       m->upstream_protocols[j].name ? m->upstream_protocols[j].name : "?");
+    for (j = 0; j < m->nsecret_providers; j++)
+        buffer_printf(out, "  secret_provider %s\n",
+                      m->secret_providers[j].name ? m->secret_providers[j].name : "?");
     if (m->has_wt)
         buffer_printf(out, "  wt %s\n", m->wt.name ? m->wt.name : "handler");
 }
@@ -4532,6 +4713,11 @@ int mf_modules_admin_list_json(Buffer *out) {
             for (j = 0; j < m->nupstream_protocols; j++) {
                 if (j) buffer_puts(out, ",");
                 json_escape_buf(out, m->upstream_protocols[j].name);
+            }
+            buffer_puts(out, "],\"secret_providers\":[");
+            for (j = 0; j < m->nsecret_providers; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->secret_providers[j].name);
             }
             buffer_puts(out, "]}");
         }

@@ -632,6 +632,65 @@ class MockIdP:
             pass
 
 
+class VaultMock:
+    """Minimal Vault KV HTTP mock for secret_vault tests."""
+
+    def __init__(self, token='tok-123'):
+        self.token = token
+        self.requests = []
+        self.lock = threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def _json(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(b)))
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                tok = self.headers.get('X-Vault-Token', '')
+                with outer.lock:
+                    outer.requests.append((self.path, tok))
+                if tok != outer.token:
+                    self._json(403, {'errors': ['permission denied']})
+                    return
+                if self.path == '/v1/secret/data/app/db':
+                    self._json(200, {'data': {'data': {
+                        'password': 'vault-secret-42',
+                        'user': 'dbuser'}}})
+                    return
+                if self.path == '/v1/secret/data/old':
+                    self._json(200, {'data': {'api_key': 'v1-key'}})
+                    return
+                self._json(404, {'errors': ['not found']})
+
+        self.httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:
+            pass
+        try:
+            self.thread.join(timeout=1)
+        except Exception:
+            pass
+
+
 class RespStore:
     """Minimal RESP/Redis mock for session_redis module tests."""
 
@@ -1726,6 +1785,260 @@ def test_upstream_protocols():
                 pass
         for m in mocks.values():
             m.stop()
+
+def test_secret_provider_module():
+    need = ['libminnow_mod_secret_vault.so', 'libminnow_mod_test_secret.so']
+    if any(not os.path.exists(os.path.join(MOD_DIR, n)) for n in need):
+        skip('secret provider modules', 'secret_vault/test_secret modules not built')
+        return
+    vault = VaultMock()
+    srv = None
+    try:
+        secfile = os.path.join(TMP, 'secret-file.txt')
+        with open(secfile, 'w') as f:
+            f.write('filesecret-7\n')
+        mod = ('module secret_vault {\n'
+               '    address http://127.0.0.1:%d\n'
+               '    token tok-123\n'
+               '    prefix secret/data/\n'
+               '    timeout_ms 1500\n'
+               '}\n'
+               'module test_secret {\n'
+               '}\n' % vault.port)
+        p, conf = base_conf(extra_global=mod)
+        srv = Server(conf, name='secret', env_extra={
+            'MF_TEST_ENV_SECRET': 'env-secret-9'})
+        if not wait_port(p):
+            check('secret provider: server started', False,
+                  srv.output()[-400:])
+            return
+
+        def sec(ref):
+            return request(p, '/secret', headers={'X-Secret-Ref': ref})
+
+        st, _h, b = sec('file:' + secfile)
+        check('secret file: resolves file and trims trailing newline',
+              st == 200 and b == b'filesecret-7', (st, b))
+        st, _h, b = sec('env:MF_TEST_ENV_SECRET')
+        check('secret env: resolves environment variable',
+              st == 200 and b == b'env-secret-9', (st, b))
+        st, _h, b = sec('vault:app/db#password')
+        with vault.lock:
+            vr = list(vault.requests)
+        check('secret vault: resolves KV v2 field with token header',
+              st == 200 and b == b'vault-secret-42' and
+              vr and vr[-1] == ('/v1/secret/data/app/db', 'tok-123'),
+              (st, b, vr))
+        st, _h, b = sec('vault:app/db#user')
+        check('secret vault: selects requested field',
+              st == 200 and b == b'dbuser', (st, b))
+        st, _h, b = sec('vault:missing#password')
+        check('secret vault: missing path returns error',
+              st == 404 and b == b'ERR\n', (st, b))
+        st, _h, b = sec('file:/nonexistent/secret-path')
+        check('secret file: missing file returns error',
+              st == 404 and b == b'ERR\n', (st, b))
+        st, _h, b = sec('bogus:something')
+        check('secret provider: unknown scheme returns error',
+              st == 404 and b == b'ERR\n', (st, b))
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        check('secret provider: module list exposes vault provider',
+              'vault' in lm.get('secret_vault', {}).get('secret_providers', []),
+              lj[:400])
+        srv.stop()
+        srv = None
+        p2, c2 = base_conf(extra_global=(
+            'module secret_vault {\n'
+            '    address http://127.0.0.1:%d\n'
+            '}\n' % vault.port))
+        srv = Server(c2, name='secretbad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('secret vault: missing token rejected at config compile',
+              rc not in (None, 0) and 'secret_vault' in out,
+              (rc, out[-300:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+        vault.stop()
+
+
+def test_ratelimit_shared_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_ratelimit_shared.so')):
+        skip('ratelimit_shared module', 'libminnow_mod_ratelimit_shared.so not built')
+        return
+    bp = free_port()
+    start_http_backend(bp, echo_handler)
+    srv = None
+    try:
+        mod = ('module ratelimit_shared {\n'
+               '    limit 2\n'
+               '    window 2\n'
+               '    scope ip\n'
+               '    allow_path /allowed\n'
+               '    allow_path /metrics\n'
+               '}\n')
+        p, conf = base_conf(
+            extra_global=mod,
+            server_extra=('    metrics_path /metrics\n'
+                          '    proxy /api 127.0.0.1:%d\n'
+                          '    proxy /allowed 127.0.0.1:%d\n' % (bp, bp)))
+        srv = Server(conf, name='ratelimit')
+        if not wait_port(p):
+            check('ratelimit_shared: server started', False,
+                  srv.output()[-400:])
+            return
+        r1 = request(p, '/api/a')
+        r2 = request(p, '/api/b')
+        r3 = request(p, '/api/c')
+        retry = int(r3[1].get('retry-after', '1'))
+        check('ratelimit_shared: enforces limit across requests',
+              r1[0] == 200 and r2[0] == 200 and r3[0] == 429 and
+              r3[2] == b'Too Many Requests\n' and retry >= 1,
+              (r1[0], r2[0], r3[0], r3[1], r3[2]))
+        ra = request(p, '/allowed/x')
+        check('ratelimit_shared: allow_path bypasses limiter',
+              ra[0] == 200, (ra[0], ra[2]))
+        stm, _hm, mb = request(p, '/metrics')
+        txt = mb.decode('utf-8', 'replace')
+        check('ratelimit_shared: metrics exposed',
+              stm == 200 and
+              'minnow_module_ratelimit_requests_total' in txt and
+              'minnow_module_ratelimit_blocked_total' in txt,
+              txt[-400:])
+        time.sleep(float(retry) + 0.25)
+        ra2 = request(p, '/api/reset')
+        check('ratelimit_shared: window reset allows new requests',
+              ra2[0] == 200, (ra2[0], ra2[2]))
+        srv.stop()
+        srv = None
+
+        mod_detect = ('module ratelimit_shared {\n'
+                      '    limit 1\n'
+                      '    window 60\n'
+                      '    action detect\n'
+                      '}\n')
+        p2, c2 = base_conf(extra_global=mod_detect,
+                           server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        srv = Server(c2, name='ratelimit-detect')
+        if wait_port(p2):
+            a = request(p2, '/api/1')[0]
+            b = request(p2, '/api/2')[0]
+            c = request(p2, '/api/3')[0]
+            check('ratelimit_shared: detect mode logs but allows',
+                  a == 200 and b == 200 and c == 200, (a, b, c))
+        else:
+            check('ratelimit_shared: detect server started', False,
+                  srv.output()[-300:])
+        srv.stop()
+        srv = None
+
+        p3, c3 = base_conf(
+            extra_global=('module ratelimit_shared {\n'
+                          '    limit 3\n'
+                          '    window 60\n'
+                          '    scope global\n'
+                          '}\n'),
+            server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+        c3 = c3.replace('workers 1\n', 'workers 2\n', 1)
+        srv = Server(c3, name='ratelimit-mw')
+        if wait_port(p3):
+            sts = [request(p3, '/api/%d' % i)[0] for i in range(6)]
+            check('ratelimit_shared: limit is shared across workers',
+                  sts.count(200) == 3 and sts.count(429) == 3, sts)
+        else:
+            check('ratelimit_shared: multi-worker server started', False,
+                  srv.output()[-300:])
+        srv.stop()
+        srv = None
+
+        p4, c4 = base_conf(extra_global='module ratelimit_shared {\n}\n')
+        srv = Server(c4, name='ratelimit-bad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('ratelimit_shared: missing limit/window rejected at compile',
+              rc not in (None, 0) and 'ratelimit_shared' in out,
+              (rc, out[-300:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+
+
+def test_wt_proxy_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wt_proxy.so')):
+        skip('wt_proxy module', 'libminnow_mod_wt_proxy.so not built')
+        return
+    # Basic UDP echo endpoint used for config validation; real stream/datagram
+    # forwarding is verified by test/http3_probe.py over HTTP/3 WebTransport.
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(('127.0.0.1', 0))
+    port = u.getsockname()[1]
+    u.close()
+    srv = None
+    try:
+        mod = ('module wt_proxy {\n'
+               '    udp_upstream 127.0.0.1:%d\n'
+               '    timeout_ms 100\n'
+               '}\n' % port)
+        p, conf = base_conf(extra_global=mod)
+        srv = Server(conf, name='wtproxy')
+        if not wait_port(p):
+            check('wt_proxy: server started', False, srv.output()[-300:])
+            return
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        check('wt_proxy: registers a WebTransport handler',
+              lm.get('wt_proxy', {}).get('wt') is True,
+              lj[:400])
+        srv.stop()
+        srv = None
+        p2, c2 = base_conf(extra_global='module wt_proxy {\n}\n')
+        srv = Server(c2, name='wtproxy-bad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('wt_proxy: missing udp_upstream rejected at compile',
+              rc not in (None, 0) and 'wt_proxy' in out,
+              (rc, out[-300:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
 
 
 def test_waf_and_mitm():
@@ -5125,8 +5438,8 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module,
-             test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_secret_provider_module,
+             test_ratelimit_shared_module, test_wt_proxy_module, test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:
         for t in tests:

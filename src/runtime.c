@@ -572,6 +572,47 @@ int mf_ctl_kv_incr(const char *ns, const char *key, int64_t delta,
     return 0;
 }
 
+int mf_ctl_kv_incr_ttl(const char *ns, const char *key, int64_t delta,
+                       uint32_t ttl_ms, int64_t *value) {
+    MfCtl *ctl = mf_ctl;
+    uint64_t now = kv_now_ms();
+    uint32_t i, slot = MF_CTL_KV_SLOTS;
+    int64_t cur = 0;
+    if (!ctl || !kv_key_valid(ns, key)) return -2;
+    ctl_spin_lock(&ctl->kv_lock);
+    for (i = 0; i < MF_CTL_KV_SLOTS; i++) {
+        if (!__atomic_load_n(&ctl->kv[i].used, __ATOMIC_ACQUIRE)) {
+            if (slot == MF_CTL_KV_SLOTS) slot = i;
+            continue;
+        }
+        if (ctl->kv[i].expires_ms && ctl->kv[i].expires_ms <= now) {
+            __atomic_store_n(&ctl->kv[i].used, 0u, __ATOMIC_RELEASE);
+            if (slot == MF_CTL_KV_SLOTS) slot = i;
+            continue;
+        }
+        if (!strcmp(ctl->kv[i].ns, ns) && !strcmp(ctl->kv[i].key, key)) {
+            slot = i;
+            if (ctl->kv[i].len == sizeof(int64_t))
+                memcpy(&cur, ctl->kv[i].val, sizeof(int64_t));
+            break;
+        }
+    }
+    if (slot == MF_CTL_KV_SLOTS) {
+        ctl_spin_unlock(&ctl->kv_lock);
+        return -2;
+    }
+    cur += delta;
+    ctl->kv[slot].expires_ms = ttl_ms ? now + ttl_ms : 0;
+    snprintf(ctl->kv[slot].ns, sizeof(ctl->kv[slot].ns), "%s", ns);
+    snprintf(ctl->kv[slot].key, sizeof(ctl->kv[slot].key), "%s", key);
+    ctl->kv[slot].len = (uint32_t)sizeof(int64_t);
+    memcpy(ctl->kv[slot].val, &cur, sizeof(int64_t));
+    __atomic_store_n(&ctl->kv[slot].used, 1u, __ATOMIC_RELEASE);
+    if (value) *value = cur;
+    ctl_spin_unlock(&ctl->kv_lock);
+    return 0;
+}
+
 /* ---------- admin socket path ---------- */
 
 static char admin_path_override[MF_PATH_LEN];

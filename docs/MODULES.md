@@ -51,6 +51,9 @@ libraries are dependencies of individual modules, never core:
 | `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
 | `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
 | `modsecurity` | `modules/modsecurity` | optional `dlopen("libmodsecurity3.so.3")` at runtime; `-ldl` only |
+| `secret_vault` | `modules/secret_vault` | none (host blocking HTTP client; `vault:<path>#<field>` provider) |
+| `ratelimit_shared` | `modules/ratelimit_shared` | none (cross-worker SHM KV fixed-window limiter) |
+| `wt_proxy` | `modules/wt_proxy` | none (WebTransport stream/datagram UDP upstream proxy) |
 | `session_redis` | `modules/session_redis` | `-lssl -lcrypto -lpthread` (RESP session store over TCP/TLS on host offload pool) |
 | `scgi` | `modules/scgi` | none (SCGI upstream protocol provider) |
 | `uwsgi` | `modules/uwsgi` | none (uWSGI upstream protocol provider) |
@@ -67,6 +70,7 @@ libraries are dependencies of individual modules, never core:
 | `test_tls_hello` | `modules/test_tls_hello` | TLS_HELLO phase SNI/ALPN fixture used by `test/module_probe.py` |
 | `test_request_body` | `modules/test_request_body` | non-buffered REQUEST_BODY chunk fixture used by `test/module_probe.py` |
 | `test_session` | `modules/test_session` | session store host API fixture used by `test/module_probe.py` |
+| `test_secret` | `modules/test_secret` | secret resolver host API fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -413,6 +417,55 @@ LDAP calls are blocking in the request hook; use a local, low-latency LDAP
 server and monitor latency. TLS options for `ldaps://` come from the system
 libldap configuration (`/etc/openldap/ldap.conf`).
 
+### `secret_vault` — Vault KV secret provider
+
+```nginx
+module secret_vault {
+    address https://vault.internal:8200
+    token "s.your-token"          # never logged
+    prefix secret/data/           # KV v2 mount (default)
+    timeout_ms 2000               # 50..10000
+}
+```
+
+Registers the ABI v1.13 secret scheme `vault`. Modules (or config-time
+helpers) call `host->secret_resolve(m, "vault:<path>#<field>", out, cap,
+&len)` to read a field from Vault KV v2 (`data.data.<field>`) or KV v1
+(`data.<field>`) via a synchronous host HTTP GET to
+`<address>/v1/<prefix>/<path>` with `X-Vault-Token`; failures are generic
+(no token/body leakage) and secrets are returned for caller-side `wipe`.
+Path/field characters are allowlisted and `..` is rejected. The core also
+resolves `file:<path>` (trailing CR/LF stripped) and `env:<NAME>` built-ins
+through `secret_resolve`; unknown schemes fail. Resolution uses the blocking
+host HTTP client and is intended for startup/config compile/background use,
+not high-rate per-request calls. Tests use a mock Vault server and the
+`test_secret` fixture to cover `file:`, `env:`, Vault KV v2 field selection,
+missing path/field/unknown scheme, and missing-token config rejection.
+
+### `ratelimit_shared` — cross-worker fixed-window rate limiter
+
+```nginx
+module ratelimit_shared {
+    limit 100                    # requests per window (1..1000000, required)
+    window 60                    # seconds (1..86400, required)
+    scope ip                     # ip | api_key | global (default ip)
+    key_header X-API-Key         # header for api_key scope
+    action block                 # block (429, default) | detect
+    allow_path /health           # bypass prefix (repeatable, max 8)
+    namespace ratelimit          # shared KV namespace
+}
+```
+
+Uses ABI v1.13 `host->kv_incr_ttl()` on the shared-memory KV store with a
+window-bucket key and TTL equal to the remaining window, so all workers
+enforce one atomic quota (verified with `workers 2`). Blocking returns `429`
+with `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Remaining: 0`, and
+writes a `ratelimit_shared` audit event; detect mode logs/audits without
+blocking. Prometheus counters `minnow_module_ratelimit_requests_total` and
+`minnow_module_ratelimit_blocked_total` are registered when host metrics are
+available. Shared KV exhaustion fails open with a warning. Global and site
+module blocks are supported (site values override/merge global).
+
 ### `pkcs11` — generic external crypto provider
 
 The PKCS#11 module is **only a crypto interface**: it registers a provider
@@ -756,6 +809,30 @@ bidirectional streams and datagrams and supports the `open-uni:` /
 module is active, core keeps a small built-in echo fallback for compatibility;
 loading `wt_echo` exercises the public handler ABI (`register_wt`,
 `wt_open_stream`, `wt_send_stream`, `wt_send_datagram`).
+
+### `wt_proxy` — WebTransport stream/datagram UDP upstream proxy
+
+```nginx
+module wt_proxy {
+    udp_upstream 127.0.0.1:9000   # IPv4/IPv6/hostname UDP backend (required)
+    timeout_ms 100                # 5..1000, default 100
+}
+```
+
+Registers the WebTransport handler ABI (`register_wt`). Client bidirectional
+stream chunks are sent as UDP datagrams to `udp_upstream` and the bounded
+reply (up to 8192 bytes) is written back on the same stream; client
+unidirectional stream chunks are forwarded one-way (echo replies are drained
+to keep the socket queue clean); client datagrams are proxied to the UDP
+backend and the reply returned via `wt_send_datagram`; FIN propagates on
+bidirectional streams. Server-initiated `open-uni:`/`open-bidi:` demo markers
+are preserved for compatibility with `test/http3_probe.py`. The UDP exchange
+is synchronous with `poll()` bounded by `timeout_ms` (intended for local or
+trusted low-latency backends). Configuration is global-only; missing
+`udp_upstream` or bad values fail config compile, and missing UDP connector
+setup fails cleanly. `test/http3_probe.py` loads `wt_proxy` against an
+in-process UDP echo backend and runs the WebTransport stream suite over
+HTTP/3.
 
 ### `wasm` — sandboxed WebAssembly filter host
 

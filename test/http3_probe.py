@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 WS = sys.argv[1]
@@ -281,7 +282,35 @@ def main():
         f.write(bytes((i * 7 + 3) & 0xff for i in range(5 * 1024 * 1024)))
     with open(os.path.join(root, 'stream.bin'), 'wb') as f:
         f.write(bytes((i * 13 + 5) & 0xff for i in range(160 * 1024)))
-    conf = ('workers 1\n'
+    wt_proxy_cfg = ''
+    udp_port = 0
+    wt_module = os.path.join(ROOT_DIR, 'build', 'modules',
+                             'libminnow_mod_wt_proxy.so')
+    if os.path.exists(wt_module):
+        usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        usock.bind(('127.0.0.1', 0))
+        usock.settimeout(0.2)
+        udp_port = usock.getsockname()[1]
+        def _udp_echo():
+            while True:
+                try:
+                    data, addr = usock.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    usock.sendto(data, addr)
+                except OSError:
+                    break
+        threading.Thread(target=_udp_echo, daemon=True).start()
+        wt_proxy_cfg = (
+            'module_dir %s\n'
+            'module wt_proxy {\n'
+            '    udp_upstream 127.0.0.1:%d\n'
+            '    timeout_ms 200\n'
+            '}\n' % (os.path.join(ROOT_DIR, 'build', 'modules'), udp_port))
+    conf = ('workers 1\n' + wt_proxy_cfg +
             'server {\n'
             '    listen 127.0.0.1:%d\n'
             '    root %s\n'

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 12u
+#define MF_ABI_MINOR 13u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -388,6 +388,21 @@ typedef struct mf_upstream_protocol_ops {
     void (*response_close)(mf_module *m, void *state);
 } mf_upstream_protocol_ops;
 
+/* Secret provider interface (v1.13 addition).
+ *
+ * Selected by a `scheme:rest` reference passed to host->secret_resolve().
+ * The core implements file: and env:; modules may register additional
+ * providers (e.g. vault) during init(). resolve() writes a NUL-terminated
+ * secret to out (capacity cap), sets *out_len to the length, and returns
+ * MF_STATUS_OK on success. References/secrets must not be logged. */
+typedef struct mf_secret_provider_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;      /* scheme before ':' */
+    mf_status (*resolve)(mf_module *m, const char *ref, char *out, size_t cap,
+                         size_t *out_len, mf_error *err);
+} mf_secret_provider_ops;
+
 /* Registration functions (host API). */
 typedef mf_status (*mf_register_filter_fn)(mf_module *m,
                                            const mf_filter_ops *ops,
@@ -413,6 +428,9 @@ typedef mf_status (*mf_register_session_store_fn)(mf_module *m,
 typedef mf_status (*mf_register_upstream_protocol_fn)(mf_module *m,
                                                       const mf_upstream_protocol_ops *ops,
                                                       mf_error *err);
+typedef mf_status (*mf_register_secret_provider_fn)(mf_module *m,
+                                                    const mf_secret_provider_ops *ops,
+                                                    mf_error *err);
 
 
 /* WebTransport handler interface (draft-17 HTTP/3). */
@@ -754,6 +772,19 @@ struct mf_host_api {
      * Modules call register_upstream_protocol() during init() to provide a
      * named wire protocol for `upstream <name> <prefix> <address>` routes. */
     mf_register_upstream_protocol_fn register_upstream_protocol;
+
+    /* ---- secret providers and TTL-aware KV incr (v1.13 addition) ----
+     * register_secret_provider() registers a scheme (e.g. "vault") resolved
+     * by host->secret_resolve(m, "vault:path#field", out, cap, &len). The
+     * core also resolves file:<path> and env:<NAME>. Secrets are wiped by
+     * the caller with host->wipe(); they are never logged by host helpers.
+     * kv_incr_ttl() atomically increments the int64 value and sets/refreshes
+     * its expiry (ttl_ms, 0 = no expiry), for shared fixed-window counters. */
+    mf_register_secret_provider_fn register_secret_provider;
+    mf_status (*secret_resolve)(mf_module *m, const char *ref, char *out,
+                                size_t cap, size_t *out_len);
+    int (*kv_incr_ttl)(mf_module *m, const char *ns, const char *key,
+                       int64_t delta, uint32_t ttl_ms, int64_t *value);
 };
 
 #ifdef __cplusplus
