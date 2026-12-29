@@ -17,6 +17,7 @@
 #include "logging.h"
 #include "gateway.h"
 #include "module_sys.h"
+#include "module_obs.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -43,6 +44,7 @@ extern void mf_cache_flush_site(unsigned idx);
 
 MfCtl *mf_ctl; /* the shared control block; NULL = runtime control off */
 static char ctl_shm_name[80];
+static size_t ctl_map_len;
 
 /* Defined in server.c: the active config path (namespaces multiple
  * instances' SHM control blocks). */
@@ -72,7 +74,8 @@ int mf_ctl_init(void) {
     uint64_t hash;
     int fd;
     MfCtl *ctl;
-    size_t len = sizeof(MfCtl);
+    size_t shm_off = (sizeof(MfCtl) + 15u) & ~(size_t)15u;
+    size_t len = shm_off + cfg.module_shm_size;
     uint32_t i;
     if (!key || !key[0]) key = "/default";
     if (realpath(key, resolved)) key = resolved;
@@ -114,6 +117,8 @@ int mf_ctl_init(void) {
     __atomic_store_n(&ctl->conn_count, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&ctl->log_level, (uint32_t)mf_log_level, __ATOMIC_RELAXED);
     __atomic_store_n(&ctl->log_format, (uint32_t)mf_log_format, __ATOMIC_RELAXED);
+    ctl_map_len = len;
+    mf_shm_arena_init((unsigned char *)ctl + shm_off, cfg.module_shm_size);
     mf_ctl = ctl;
     return 0;
 }
@@ -122,7 +127,8 @@ void mf_ctl_destroy(void) {
     MfCtl *ctl = mf_ctl;
     if (!ctl) return;
     mf_ctl = NULL;
-    munmap(ctl, sizeof(MfCtl));
+    mf_shm_arena_reset();
+    munmap(ctl, ctl_map_len ? ctl_map_len : sizeof(MfCtl));
     if (ctl_shm_name[0]) shm_unlink(ctl_shm_name);
 }
 
