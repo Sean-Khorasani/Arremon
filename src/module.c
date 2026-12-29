@@ -6,6 +6,8 @@
  */
 #define _GNU_SOURCE
 #include "module_sys.h"
+#include "http_client.h"
+#include "module_obs.h"
 #include "offload.h"
 #include "logging.h"
 #include "sha256.h"
@@ -154,6 +156,15 @@ struct mf_request {
     ModFilter **filters;
     ModFilter *filters_inline[4];
     size_t nfilters;
+    /* Per-request W3C trace context and module-created spans (v1.7). */
+    int trace_ready;
+    int trace_sampled;
+    char trace_id[MF_TRACE_ID_LEN + 1];
+    char trace_parent_id[MF_TRACE_SPAN_LEN + 1];
+    char trace_span_id[MF_TRACE_SPAN_LEN + 1];
+    char trace_tracestate[MF_TRACE_STATE_LEN + 1];
+    mf_trace_span trace_spans[8];
+    unsigned trace_nspans;
 };
 
 struct mf_response {
@@ -174,6 +185,7 @@ static Module *g_current_mod;
 static MfWtAdapter g_wt_adapter;
 static int g_wt_adapter_set;
 static const mf_host_api g_host_api;
+extern Config cfg;
 
 /* Module-set lifetime across worker threads (crypto providers may run on the
  * offload pool) and the admin/config threads. Event-loop request hooks hold a
@@ -1084,8 +1096,42 @@ static long host_b64url_decode(const char *in, size_t len, unsigned char *out,
 
 /* ---------------- blocking HTTP client (background threads only) ---------------- */
 
-static int connect_host(const char *host, const char *port, int timeout_ms,
-                        char *err, size_t errlen) {
+static uint64_t http_ms_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+static int http_client_canceled(const mf_http_options *opts) {
+    if (!opts || !opts->cancel_flag) return 0;
+    return __atomic_load_n(&opts->cancel_flag[0], __ATOMIC_ACQUIRE) != 0;
+}
+
+/* 0 = ready, -1 = timeout/cancelled */
+static int wait_fd_http(int fd, int want_write, uint64_t deadline,
+                        const mf_http_options *opts) {
+    for (;;) {
+        uint64_t now = http_ms_now();
+        int rem;
+        struct pollfd pfd;
+        int r;
+        if (http_client_canceled(opts)) return -1;
+        if (now >= deadline) return -1;
+        rem = (int)(deadline - now);
+        if (opts && opts->cancel_flag && rem > 50) rem = 50;
+        pfd.fd = fd;
+        pfd.events = (short)((want_write ? POLLOUT : POLLIN) | POLLERR | POLLHUP);
+        pfd.revents = 0;
+        r = poll(&pfd, 1, rem);
+        if (r > 0) return 0;
+        if (r == 0) continue;
+        if (errno == EINTR) continue;
+        return -1;
+    }
+}
+
+static int connect_host(const char *host, const char *port, uint64_t deadline,
+                        const mf_http_options *opts, char *err, size_t errlen) {
     struct addrinfo hints, *res = NULL, *ai;
     int fd = -1, rc;
     memset(&hints, 0, sizeof(hints));
@@ -1106,49 +1152,66 @@ static int connect_host(const char *host, const char *port, int timeout_ms,
         rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) break;
         if (errno == EINPROGRESS) {
-            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
-            rc = poll(&pfd, 1, timeout_ms > 0 ? timeout_ms : 10000);
-            if (rc > 0) {
-                int soe = 0; socklen_t sl = sizeof(soe);
+            if (wait_fd_http(fd, 1, deadline, opts) == 0) {
+                int soe = 0;
+                socklen_t sl = sizeof(soe);
                 if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soe, &sl) == 0 && soe == 0)
                     break;
-                errno = soe;
+                errno = soe ? soe : ECONNREFUSED;
             } else {
-                errno = ETIMEDOUT;
+                snprintf(err, errlen, http_client_canceled(opts) ?
+                         "cancelled" : "connect timeout");
+                close(fd);
+                fd = -1;
+                break;
             }
+        } else {
+            snprintf(err, errlen, "connect %s:%s failed", host, port);
+            close(fd);
+            fd = -1;
+            break;
         }
         close(fd);
         fd = -1;
     }
     freeaddrinfo(res);
-    if (fd < 0 && err[0] == 0) snprintf(err, errlen, "connect %s:%s failed", host, port);
+    if (fd < 0 && !err[0]) snprintf(err, errlen, "connect %s:%s failed", host, port);
     return fd;
 }
 
-static int wait_fd(int fd, int want_write, int timeout_ms) {
-    struct pollfd pfd = { .fd = fd, .events = (short)(want_write ? POLLOUT : POLLIN) };
-    int r = poll(&pfd, 1, timeout_ms);
-    return r > 0 ? 0 : -1;
-}
-
 static int http_io_write(int fd, MfTlsClient *tls, const void *buf, size_t len,
-                         int timeout_ms) {
+                         uint64_t deadline, const mf_http_options *opts,
+                         char *err, size_t errlen) {
+    const unsigned char *p = (const unsigned char *)buf;
     size_t off = 0;
     while (off < len) {
         ssize_t n;
+        if (http_client_canceled(opts)) {
+            snprintf(err, errlen, "cancelled");
+            return -1;
+        }
         if (tls) {
-            n = mf_tls_client_write(tls, (const char *)buf + off, len - off);
+            n = mf_tls_client_write(tls, p + off, len - off);
             if (n > 0) { off += (size_t)n; continue; }
-            if (n < 0) return -1;
-            if (wait_fd(fd, mf_tls_client_want_write(tls), timeout_ms)) return -1;
+            if (n < 0) { snprintf(err, errlen, "TLS write failed"); return -1; }
+            if (wait_fd_http(fd, mf_tls_client_want_write(tls), deadline, opts)) {
+                snprintf(err, errlen, http_client_canceled(opts) ?
+                         "cancelled" : "write timeout");
+                return -1;
+            }
         } else {
-            n = send(fd, (const char *)buf + off, len - off, MSG_NOSIGNAL);
+            n = send(fd, p + off, len - off, MSG_NOSIGNAL);
             if (n > 0) { off += (size_t)n; continue; }
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                if (wait_fd(fd, 1, timeout_ms)) return -1;
+                if (wait_fd_http(fd, 1, deadline, opts)) {
+                    snprintf(err, errlen, http_client_canceled(opts) ?
+                             "cancelled" : "write timeout");
+                    return -1;
+                }
                 continue;
             }
+            snprintf(err, errlen, "write failed");
             return -1;
         }
     }
@@ -1162,17 +1225,20 @@ static void host_http_response_free(mf_http_response *r) {
     memset(r, 0, sizeof(*r));
 }
 
-static mf_status host_http_request(const char *method, const char *url,
-                                   const char **headers, size_t nheaders,
-                                   const void *body, size_t body_len,
-                                   uint32_t timeout_ms, mf_http_response *resp,
-                                   mf_error *err) {
+static mf_status host_http1_request(const char *method, const char *url,
+                                    const char **headers, size_t nheaders,
+                                    const void *body, size_t body_len,
+                                    const mf_http_options *opts,
+                                    mf_http_response *resp, mf_error *err) {
     const char *p, *auth, *auth_end, *path;
     char host[256] = "", port[16] = "", errbuf[256] = "";
-    int https, fd = -1;
+    int https, fd = -1, rc = -1;
     MfTlsClient *tls = NULL;
     Buffer req = {0}, raw = {0};
     size_t i, host_len, head_end = 0;
+    uint32_t timeout_ms = opts && opts->timeout_ms ? opts->timeout_ms : 10000u;
+    uint64_t deadline = http_ms_now() + (uint64_t)timeout_ms;
+    uint32_t flags = opts ? opts->flags : 0;
 
     if (!method || !url || !resp) return MF_STATUS_ERR;
     memset(resp, 0, sizeof(*resp));
@@ -1208,9 +1274,8 @@ static mf_status host_http_request(const char *method, const char *url,
                            "Connection: close\r\nUser-Agent: minnow-module\r\n",
                       method, path, (int)(auth_end - auth), auth);
         for (i = 0; i < nheaders; i++) {
-            if (headers && headers[i] && headers[i][0]) {
+            if (headers && headers[i] && headers[i][0])
                 buffer_printf(&req, "%s\r\n", headers[i]);
-            }
         }
         buffer_printf(&req, "Content-Length: %zu\r\n\r\n", body_len);
         buffer_append(&req, body, body_len);
@@ -1224,12 +1289,14 @@ static mf_status host_http_request(const char *method, const char *url,
         }
         buffer_puts(&req, "\r\n");
     }
-    fd = connect_host(host, port, timeout_ms ? (int)timeout_ms : 10000,
-                      errbuf, sizeof(errbuf));
+    fd = connect_host(host, port, deadline, opts, errbuf, sizeof(errbuf));
     if (fd < 0) goto fail;
     if (https) {
         char terr[256] = "";
-        tls = mf_tls_client_new(fd, host, 1, NULL, terr, sizeof(terr));
+        tls = mf_tls_client_new(fd, host,
+                                (flags & MF_HTTP_FLAG_INSECURE) ? 0 : 1,
+                                opts ? opts->ca_file : NULL,
+                                terr, sizeof(terr));
         if (!tls) {
             snprintf(errbuf, sizeof(errbuf), "TLS init: %s", terr);
             goto fail;
@@ -1238,43 +1305,49 @@ static mf_status host_http_request(const char *method, const char *url,
             int r = mf_tls_client_handshake(tls);
             if (r == 0) break;
             if (r < 0) { snprintf(errbuf, sizeof(errbuf), "TLS handshake failed"); goto fail; }
-            if (wait_fd(fd, mf_tls_client_want_write(tls), timeout_ms ? (int)timeout_ms : 10000))
-                { snprintf(errbuf, sizeof(errbuf), "TLS handshake timeout"); goto fail; }
+            if (wait_fd_http(fd, mf_tls_client_want_write(tls), deadline, opts)) {
+                snprintf(errbuf, sizeof(errbuf), http_client_canceled(opts) ?
+                         "cancelled" : "TLS handshake timeout");
+                goto fail;
+            }
         }
     }
-    if (http_io_write(fd, tls, req.data, req.len, timeout_ms ? (int)timeout_ms : 10000)) {
-        snprintf(errbuf, sizeof(errbuf), "write failed");
-        goto fail;
-    }
+    if (http_io_write(fd, tls, req.data, req.len, deadline, opts,
+                      errbuf, sizeof(errbuf))) goto fail;
     for (;;) {
         char buf[16384];
-        ssize_t n;
+        int n;
         if (tls) {
-            n = mf_tls_client_read(tls, buf, sizeof(buf));
+            n = (int)mf_tls_client_read(tls, buf, sizeof(buf));
             if (n > 0) { if (buffer_append(&raw, buf, (size_t)n)) goto fail; continue; }
             if (n == 0) {
-                if (wait_fd(fd, 0, timeout_ms ? (int)timeout_ms : 10000))
-                    { snprintf(errbuf, sizeof(errbuf), "read timeout"); goto fail; }
+                if (wait_fd_http(fd, mf_tls_client_want_write(tls), deadline, opts)) {
+                    snprintf(errbuf, sizeof(errbuf), http_client_canceled(opts) ?
+                             "cancelled" : "read timeout");
+                    goto fail;
+                }
                 continue;
             }
             if (n == -2) break;
             snprintf(errbuf, sizeof(errbuf), "TLS read failed");
             goto fail;
         } else {
-            n = recv(fd, buf, sizeof(buf), 0);
-            if (n > 0) { if (buffer_append(&raw, buf, (size_t)n)) goto fail; continue; }
-            if (n == 0) break;
+            ssize_t rn = recv(fd, buf, sizeof(buf), 0);
+            if (rn > 0) { if (buffer_append(&raw, buf, (size_t)rn)) goto fail; continue; }
+            if (rn == 0) break;
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (wait_fd(fd, 0, timeout_ms ? (int)timeout_ms : 10000))
-                    { snprintf(errbuf, sizeof(errbuf), "read timeout"); goto fail; }
+                if (wait_fd_http(fd, 0, deadline, opts)) {
+                    snprintf(errbuf, sizeof(errbuf), http_client_canceled(opts) ?
+                             "cancelled" : "read timeout");
+                    goto fail;
+                }
                 continue;
             }
             snprintf(errbuf, sizeof(errbuf), "read failed");
             goto fail;
         }
     }
-    /* Parse response. */
     {
         mf_response r;
         if (parse_response_block(raw.data ? raw.data : "", raw.len, &r, &head_end)) {
@@ -1285,7 +1358,33 @@ static mf_status host_http_request(const char *method, const char *url,
         resp->status = r.status;
         resp->headers = dup_nstr(raw.data ? raw.data : "", head_end);
         resp->headers_len = head_end;
-        if (r.body.len) {
+        if (!resp->headers) { hl_free(&r.headers); buffer_free(&r.body); goto fail; }
+        if (opts && opts->callbacks) {
+            const mf_http_callbacks *cb = opts->callbacks;
+            if (cb->on_status && cb->on_status(cb->arg, r.status) != 0) {
+                hl_free(&r.headers); buffer_free(&r.body);
+                snprintf(errbuf, sizeof(errbuf), "cancelled by callback");
+                goto fail;
+            }
+            for (i = 0; i < r.headers.n; i++) {
+                if (cb->on_header &&
+                    cb->on_header(cb->arg, r.headers.v[i].name,
+                                  strlen(r.headers.v[i].name),
+                                  r.headers.v[i].value,
+                                  strlen(r.headers.v[i].value)) != 0) {
+                    hl_free(&r.headers); buffer_free(&r.body);
+                    snprintf(errbuf, sizeof(errbuf), "cancelled by callback");
+                    goto fail;
+                }
+            }
+            if (cb->on_body && r.body.len &&
+                cb->on_body(cb->arg, r.body.data, r.body.len) != 0) {
+                hl_free(&r.headers); buffer_free(&r.body);
+                snprintf(errbuf, sizeof(errbuf), "cancelled by callback");
+                goto fail;
+            }
+        }
+        if (!(opts && opts->callbacks && opts->callbacks->on_body) && r.body.len) {
             resp->body = malloc(r.body.len);
             if (!resp->body) { hl_free(&r.headers); buffer_free(&r.body); goto fail; }
             memcpy(resp->body, r.body.data, r.body.len);
@@ -1294,23 +1393,354 @@ static mf_status host_http_request(const char *method, const char *url,
         hl_free(&r.headers);
         buffer_free(&r.body);
     }
+    rc = 0;
+    goto out;
+fail:
+    if (http_client_canceled(opts) && !errbuf[0]) snprintf(errbuf, sizeof(errbuf), "cancelled");
     if (tls) { mf_tls_client_free(tls); tls = NULL; }
     close(fd);
-    buffer_free(&req);
-    buffer_free(&raw);
-    return MF_STATUS_OK;
-fail:
-    if (tls) mf_tls_client_free(tls);
-    if (fd >= 0) close(fd);
-    buffer_free(&req);
-    buffer_free(&raw);
+    if (resp) { free(resp->headers); free(resp->body); memset(resp, 0, sizeof(*resp)); }
     if (err) {
         err->code = -1;
         snprintf(err->message, sizeof(err->message), "%s",
                  errbuf[0] ? errbuf : "HTTP request failed");
     }
+out:
+    if (rc == 0) {
+        if (tls) mf_tls_client_free(tls);
+        close(fd);
+        buffer_free(&req);
+        buffer_free(&raw);
+        return MF_STATUS_OK;
+    }
+    buffer_free(&req);
+    buffer_free(&raw);
     return MF_STATUS_ERR;
 }
+
+static mf_status host_http_request_ex(const char *method, const char *url,
+                                      const char **headers, size_t nheaders,
+                                      const void *body, size_t body_len,
+                                      const mf_http_options *opts,
+                                      mf_http_response *resp, mf_error *err) {
+    uint32_t flags = opts ? opts->flags : 0;
+    int h2_url = !strncasecmp(url, "h2://", 5) || !strncasecmp(url, "h2c://", 6);
+    int http_url = !strncasecmp(url, "http://", 7) || !strncasecmp(url, "https://", 8);
+    if (h2_url || (http_url && (flags & MF_HTTP_FLAG_HTTP2)))
+        return mf_http_client_request(method, url, headers, nheaders, body,
+                                      body_len, opts, resp, err);
+    return host_http1_request(method, url, headers, nheaders, body, body_len,
+                              opts, resp, err);
+}
+
+static mf_status host_http_request(const char *method, const char *url,
+                                   const char **headers, size_t nheaders,
+                                   const void *body, size_t body_len,
+                                   uint32_t timeout_ms, mf_http_response *resp,
+                                   mf_error *err) {
+    mf_http_options opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.size = sizeof(opts);
+    opts.version = 1;
+    opts.flags = 0;
+    opts.timeout_ms = timeout_ms;
+    return host_http_request_ex(method, url, headers, nheaders, body,
+                                body_len, &opts, resp, err);
+}
+
+/* ---------------- observability / trace / audit host APIs ---------------- */
+
+static int trace_hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int trace_is_hex(const char *s, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (trace_hexval(s[i]) < 0) return 0;
+    return 1;
+}
+
+static int trace_nonzero_hex(const char *s, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (s[i] != '0') return 1;
+    return 0;
+}
+
+static int trace_parse_parent(const char *tp, char trace_id[33],
+                              char parent_id[17], uint32_t *flags) {
+    if (!tp || strlen(tp) != 55) return -1;
+    if (tp[2] != '-' || tp[35] != '-' || tp[52] != '-') return -1;
+    if (!trace_is_hex(tp, 2) || !trace_is_hex(tp + 3, 32) ||
+        !trace_is_hex(tp + 36, 16) || !trace_is_hex(tp + 53, 2))
+        return -1;
+    if ((trace_hexval(tp[0]) << 4 | trace_hexval(tp[1])) == 0xff)
+        return -1;
+    if (!trace_nonzero_hex(tp + 3, 32) || !trace_nonzero_hex(tp + 36, 16))
+        return -1;
+    memcpy(trace_id, tp + 3, 32);
+    trace_id[32] = 0;
+    memcpy(parent_id, tp + 36, 16);
+    parent_id[16] = 0;
+    *flags = (uint32_t)((trace_hexval(tp[53]) << 4) | trace_hexval(tp[54]));
+    return 0;
+}
+
+static void trace_gen_hex(char *out, size_t bytes) {
+    unsigned char b[16];
+    static const char hx[] = "0123456789abcdef";
+    size_t i;
+    if (bytes > sizeof(b)) bytes = sizeof(b);
+    memset(b, 0, sizeof(b));
+    if (host_rand_bytes(b, bytes) != 0) {
+        uint64_t seed = (uint64_t)getpid() ^ (uint64_t)time(NULL) ^
+                        (uint64_t)(uintptr_t)out;
+        for (i = 0; i < bytes; i++) b[i] = (unsigned char)(seed >> ((i & 7) * 8));
+    }
+    {
+        int nz = 0;
+        for (i = 0; i < bytes; i++) if (b[i]) nz = 1;
+        if (!nz) b[bytes - 1] = 1;
+    }
+    for (i = 0; i < bytes; i++) {
+        out[i * 2] = hx[b[i] >> 4];
+        out[i * 2 + 1] = hx[b[i] & 15];
+    }
+    out[bytes * 2] = 0;
+}
+
+static int trace_ensure(mf_request *req) {
+    const char *tp, *ts;
+    if (!req) return -1;
+    if (req->trace_ready) return 0;
+    req->trace_ready = 1;
+    req->trace_sampled = 1;
+    req->trace_parent_id[0] = 0;
+    req->trace_tracestate[0] = 0;
+    req->trace_id[0] = 0;
+    req->trace_span_id[0] = 0;
+    tp = req_header_get(req, "traceparent", NULL);
+    ts = req_header_get(req, "tracestate", NULL);
+    if (tp) {
+        uint32_t flags = 0;
+        if (trace_parse_parent(tp, req->trace_id, req->trace_parent_id,
+                               &flags) == 0) {
+            req->trace_sampled = (flags & 1u) != 0;
+        } else {
+            req->trace_parent_id[0] = 0;
+        }
+    }
+    if (!req->trace_id[0]) {
+        trace_gen_hex(req->trace_id, 16);
+        req->trace_sampled = 1;
+    }
+    trace_gen_hex(req->trace_span_id, 8);
+    if (ts && ts[0]) snprintf(req->trace_tracestate,
+                              sizeof(req->trace_tracestate), "%s", ts);
+    return 0;
+}
+
+static int host_trace_context(mf_request *req, mf_trace_context *out) {
+    if (!req || !out || trace_ensure(req) != 0) return -1;
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    out->version = 1;
+    snprintf(out->trace_id, sizeof(out->trace_id), "%s", req->trace_id);
+    snprintf(out->span_id, sizeof(out->span_id), "%s", req->trace_span_id);
+    snprintf(out->parent_span_id, sizeof(out->parent_span_id), "%s",
+             req->trace_parent_id);
+    snprintf(out->tracestate, sizeof(out->tracestate), "%s",
+             req->trace_tracestate);
+    out->flags = req->trace_sampled ? 1u : 0u;
+    out->valid = 1;
+    return 0;
+}
+
+static int host_trace_format(const mf_trace_context *ctx, char *out,
+                             size_t cap) {
+    int n;
+    if (!ctx || !out || !cap || !ctx->valid) return -1;
+    if (strlen(ctx->trace_id) != 32 || strlen(ctx->span_id) != 16 ||
+        !trace_is_hex(ctx->trace_id, 32) || !trace_is_hex(ctx->span_id, 16))
+        return -1;
+    n = snprintf(out, cap, "00-%s-%s-%02x", ctx->trace_id, ctx->span_id,
+                 (unsigned)(ctx->flags & 1u));
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return 0;
+}
+
+static int host_trace_inject_upstream(mf_request *req,
+                                      const mf_trace_context *ctx) {
+    mf_trace_context local;
+    char tp[80];
+    const mf_trace_context *c = ctx;
+    if (!req) return -1;
+    if (!c) {
+        if (host_trace_context(req, &local) != 0) return -1;
+        c = &local;
+    }
+    if (host_trace_format(c, tp, sizeof(tp)) != 0) return -1;
+    if (req_header_set_upstream(req, "traceparent", tp) != 0) return -1;
+    if (c->tracestate[0] &&
+        req_header_set_upstream(req, "tracestate", c->tracestate) != 0)
+        return -1;
+    return 0;
+}
+
+static int host_trace_span_start(mf_request *req, const char *name,
+                                 mf_trace_span *out) {
+    mf_trace_span *sp;
+    if (!req || !name || !out || trace_ensure(req) != 0) return -1;
+    if (req->trace_nspans >= sizeof(req->trace_spans) / sizeof(req->trace_spans[0]))
+        return -1;
+    sp = &req->trace_spans[req->trace_nspans];
+    memset(sp, 0, sizeof(*sp));
+    sp->size = sizeof(*sp);
+    sp->version = 1;
+    snprintf(sp->name, sizeof(sp->name), "%s", name);
+    snprintf(sp->trace_id, sizeof(sp->trace_id), "%s", req->trace_id);
+    trace_gen_hex(sp->span_id, 8);
+    snprintf(sp->parent_span_id, sizeof(sp->parent_span_id), "%s",
+             req->trace_span_id);
+    sp->start_ms = host_mono_ms();
+    sp->status = 0;
+    sp->valid = 1;
+    req->trace_nspans++;
+    *out = *sp;
+    return 0;
+}
+
+static int host_trace_span_end(mf_request *req, mf_trace_span *span,
+                               int status) {
+    unsigned i;
+    uint64_t now;
+    if (!req || !span || !span->span_id[0]) return -1;
+    now = host_mono_ms();
+    for (i = 0; i < req->trace_nspans; i++) {
+        if (!strcmp(req->trace_spans[i].span_id, span->span_id)) {
+            req->trace_spans[i].end_ms = now;
+            req->trace_spans[i].status = status;
+            *span = req->trace_spans[i];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int host_trace_span_count(mf_request *req) {
+    return req ? (int)req->trace_nspans : 0;
+}
+
+static int host_trace_span_get(mf_request *req, unsigned idx,
+                               mf_trace_span *out) {
+    if (!req || !out || idx >= req->trace_nspans) return -1;
+    *out = req->trace_spans[idx];
+    return 0;
+}
+
+static const char *audit_module_name(mf_module *m) {
+    if (g_current_mod && (!m || g_current_mod->ctx == m))
+        return g_current_mod->name;
+    if (g_active) {
+        unsigned i;
+        for (i = 0; i < g_active->nmods; i++)
+            if (g_active->mods[i].ctx == m)
+                return g_active->mods[i].name;
+    }
+    if (g_current_mod) return g_current_mod->name;
+    return "module";
+}
+
+static void audit_json_escape(Buffer *b, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    size_t i, n = strlen((const char *)p);
+    for (i = 0; i < n; i++) {
+        unsigned char c = p[i];
+        if (c == '"' || c == '\\') {
+            char esc[2] = { '\\', (char)c };
+            buffer_append(b, esc, 2);
+        } else if (c == '\n') {
+            buffer_puts(b, "\\n");
+        } else if (c == '\r') {
+            buffer_puts(b, "\\r");
+        } else if (c == '\t') {
+            buffer_puts(b, "\\t");
+        } else if (c < 0x20) {
+            char ub[8];
+            snprintf(ub, sizeof(ub), "\\u%04x", c);
+            buffer_puts(b, ub);
+        } else {
+            buffer_append(b, (const char *)&c, 1);
+        }
+    }
+}
+
+static int host_audit_event(mf_module *m, mf_request *req, const char *event,
+                            const char *detail) {
+    Buffer line = {0};
+    time_t now = time(NULL);
+    struct tm tm;
+    char ts[32] = "";
+    int fd, rc = -1;
+    const char *modname = audit_module_name(m);
+    if (!event || !event[0]) return -1;
+    if (!cfg.audit_log[0]) return 0;
+    if (gmtime_r(&now, &tm))
+        strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    buffer_printf(&line, "{\"ts\":\"%s\",\"module\":\"", ts);
+    audit_json_escape(&line, modname);
+    buffer_puts(&line, "\",\"event\":\"");
+    audit_json_escape(&line, event);
+    buffer_puts(&line, "\",\"detail\":\"");
+    audit_json_escape(&line, detail ? detail : "");
+    buffer_puts(&line, "\"");
+    if (req) {
+        buffer_puts(&line, ",\"client_ip\":\"");
+        audit_json_escape(&line, req->client_ip ? req->client_ip : "");
+        buffer_puts(&line, "\",\"method\":\"");
+        audit_json_escape(&line, req->method ? req->method : "");
+        buffer_puts(&line, "\",\"path\":\"");
+        audit_json_escape(&line, req->path ? req->path : "");
+        buffer_puts(&line, "\"");
+    }
+    buffer_puts(&line, "}\n");
+    fd = open(cfg.audit_log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        size_t off = 0, len = line.len;
+        while (off < len) {
+            ssize_t n = write(fd, line.data + off, len - off);
+            if (n > 0) { off += (size_t)n; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        rc = off == len ? 0 : -1;
+        close(fd);
+    }
+    buffer_free(&line);
+    return rc;
+}
+
+static void *host_shm_alloc(size_t size) { return mf_shm_alloc(size); }
+static int host_shm_free(void *ptr) { return mf_shm_free(ptr); }
+static long host_shm_offset(const void *ptr) { return mf_shm_offset(ptr); }
+static void *host_shm_ptr(long off) { return mf_shm_ptr(off); }
+static size_t host_shm_size(void) { return mf_shm_size(); }
+static size_t host_shm_used(void) { return mf_shm_used(); }
+static int host_shm_lock(volatile uint32_t *lock) { return mf_shm_lock(lock); }
+static void host_shm_unlock(volatile uint32_t *lock) { mf_shm_unlock(lock); }
+
+static int host_metric_register(const char *name, int type, const char *labels,
+                                const char *help) {
+    return mf_metric_register(name, type, labels, help);
+}
+static int host_metric_add(int id, double delta) { return mf_metric_add(id, delta); }
+static int host_metric_set(int id, double value) { return mf_metric_set(id, value); }
+static int host_metric_observe(int id, double value) { return mf_metric_observe(id, value); }
+static int host_metric_get(int id, double *value) { return mf_metric_get(id, value); }
 
 /* ---------------- crypto provider dispatch ---------------- */
 
@@ -1486,7 +1916,29 @@ static const mf_host_api g_host_api = {
     .kv_get = host_kv_get,
     .kv_set = host_kv_set,
     .kv_delete = host_kv_delete,
-    .kv_incr = host_kv_incr
+    .kv_incr = host_kv_incr,
+    .http_request_ex = host_http_request_ex,
+    .shm_alloc = host_shm_alloc,
+    .shm_free = host_shm_free,
+    .shm_offset = host_shm_offset,
+    .shm_ptr = host_shm_ptr,
+    .shm_size = host_shm_size,
+    .shm_used = host_shm_used,
+    .shm_lock = host_shm_lock,
+    .shm_unlock = host_shm_unlock,
+    .metric_register = host_metric_register,
+    .metric_add = host_metric_add,
+    .metric_set = host_metric_set,
+    .metric_observe = host_metric_observe,
+    .metric_get = host_metric_get,
+    .trace_context = host_trace_context,
+    .trace_format = host_trace_format,
+    .trace_inject_upstream = host_trace_inject_upstream,
+    .trace_span_start = host_trace_span_start,
+    .trace_span_end = host_trace_span_end,
+    .trace_span_count = host_trace_span_count,
+    .trace_span_get = host_trace_span_get,
+    .audit_event = host_audit_event
 };
 
 /* ---------------- module loading ---------------- */
