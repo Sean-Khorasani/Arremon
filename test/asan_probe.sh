@@ -14,7 +14,7 @@ FAIL=0
 ok() { PASS=$((PASS+1)); echo "ASAN-PASS $1"; }
 bad() { FAIL=$((FAIL+1)); echo "ASAN-FAIL $1"; }
 
-INC="-Isrc -Isrc/tls -Isrc/crypto"
+INC="-Iinclude -Isrc -Isrc/tls -Isrc/crypto"
 LIBS="-lssl -lcrypto -lpthread"
 if [ -n "${OPENSSL_PREFIX:-}" ]; then
     INC="$INC -I$OPENSSL_PREFIX/include"

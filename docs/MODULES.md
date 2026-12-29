@@ -13,6 +13,7 @@ Modules are optional: a core-only build (`make`) has no module dependencies.
 make                      # core binary (mbedTLS by default)
 make modules              # build + manifest all first-party modules
 make module-wasm          # build only the optional sandboxed wasm host module
+make module-wasmtime      # optional wasmtime component/Proxy-Wasm helper + fixtures (Rust/Cargo)
 make test                 # builds modules, runs core + module probes
 ```
 
@@ -45,7 +46,7 @@ libraries are dependencies of individual modules, never core:
 | `codec_brotli`, `codec_zstd` | `modules/codec_*` | `dlopen` `libbrotlienc` / `libzstd` |
 | `regex` | `modules/regex` | `libpcre2-8` |
 | `wt_echo` | `modules/wt_echo` | none |
-| `wasm` | `modules/wasm` | none (compact in-process WebAssembly MVP-subset interpreter; no wasmtime) |
+| `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
 | `test_crypto` | `modules/test_crypto` | fixture crypto provider with configurable sign latency (libcrypto) |
 | `test_http_client` | `modules/test_http_client` | host HTTP/2 + streaming client fixture used by `test/module_probe.py` |
@@ -468,23 +469,58 @@ loading `wt_echo` exercises the public handler ABI (`register_wt`,
 
 ```nginx
 module wasm {
-    wasm_path /etc/minnow/filters/headers.wasm
-    fuel 200000              # per-call instruction budget
-    memory_pages 16          # linear-memory cap in 64 KiB pages (1..64)
-    max_wasm_bytes 1048576   # max .wasm file size (64..4194304)
-    allow request_headers response_headers log time
+    wasm_path /etc/minnow/filters/filter.wasm   # core wasm, component, or .cwasm
+    backend auto            # auto | interpreter | component | proxy_wasm
+    fuel 200000             # per-call instruction/fuel budget
+    memory_pages 32         # memory cap in 64 KiB pages (1..64; default 32)
+    max_wasm_bytes 1048576  # max .wasm file size (64..4194304)
+    timeout_ms 5000         # component hook wall timeout (ms)
+    max_instances 4         # per-site wasmtime instance pool size
+    cache_dir /var/cache/minnow/wasm   # optional .cwasm AOT cache directory
+    allow request_headers request_body respond response_headers response_body \
+          kv log time metrics async
 }
 ```
 
-`wasm` is an optional native module hosting untrusted filter logic. It
-contains a dependency-free WebAssembly 1.0 MVP-subset interpreter (i32/i64,
-structured control flow, direct calls, locals/globals, integer arithmetic,
-bounded linear memory) so no wasmtime runtime is required; guest code has no
-filesystem, network or environment access. Unsupported features (floats,
-tables/`call_indirect`, bulk memory, SIMD, threads, start functions,
-non-function imports) are rejected when the config compiles. The guest ABI is
-documented in ADR 0006; a future wasmtime/WASI component backend can map onto
-the same capability model.
+`wasm` is an optional native module hosting untrusted filter logic. It has
+three backends, selected automatically or with `backend`:
+
+* **`interpreter`** (also `mvp`): compact dependency-free WebAssembly 1.0
+  MVP-subset interpreter (`wasm_exec.c/h`). Supports i32/i64, structured
+  control flow, direct calls, locals/globals, integer arithmetic and bounded
+  linear memory. Floats, tables/`call_indirect`, bulk memory, SIMD, threads,
+  start functions and non-function imports are rejected at compile time.
+  Guest exports `on_request_headers()` / `on_response_headers()` returning
+  `i32` flow (`0` continue, `1` modified, `2` deny, `3` error); imports use
+  the `minnow` module namespace with fixed signatures.
+* **`component`**: WASI 0.3 / Component Model guests implementing
+  `sdk/wit/minnow-filter.wit` (`minnow:filter@1.0.0`), built for
+  `wasm32-wasip2` or another component toolchain. Requires the optional
+  `libminnow_wasmtime.so` helper (`make module-wasmtime`). WASI is linked with
+  an empty context: no filesystem preopens, environment, arguments or network
+  access unless explicitly granted by the host integration (none are granted
+  by default).
+* **`proxy_wasm`**: core WebAssembly modules using the Proxy-Wasm ABI v0.2.x
+  (`proxy_on_request_headers`, `proxy_on_request_body`,
+  `proxy_on_response_headers`, `proxy_on_response_body`, `proxy_on_log`, …).
+  The helper translates common header/body/local-response/metrics hostcalls
+  onto Minnow callbacks; Envoy-only async/callout hostcalls are fail-closed
+  stubs.
+
+`auto` detects component binaries by their Component Model magic/version,
+`.cwasm` by extension, Proxy-Wasm modules by their hostcalls/exports, and
+otherwise uses the dependency-free interpreter. `make module-wasm` keeps
+working offline without Cargo; install the optional helper and test fixtures
+with:
+
+```sh
+rustup target add wasm32-wasip2 wasm32-unknown-unknown
+make module-wasmtime      # builds build/modules/libminnow_wasmtime.so + build/wasm/*.wasm
+```
+
+`MINNOW_WASMTIME_LIB` may point at an alternate helper location. If the helper
+is absent, interpreter-only configurations still load; component/Proxy-Wasm
+configs fail config compile with an explicit install hint.
 
 Config directives may be global or in a site `module wasm` block; site blocks
 override `wasm_path`/numeric limits and add to the `allow` set. Capabilities
@@ -492,32 +528,66 @@ are deny-by-default:
 
 | Capability | Allows guest hostcalls |
 |---|---|
-| `request_headers` | `req_header`, `req_header_set`, `req_header_remove`, `req_set_path`, `req_path/method/query/host/client_ip/protocol/sni`, `req_tls` |
-| `request_body` | `req_body` (buffered body read into guest memory, bounded 1 MiB) |
-| `respond` | `req_respond` (synthetic response and `MF_FLOW_DENY`) |
-| `response_headers` | `resp_status`, `resp_status_set`, `resp_header`, `resp_header_set/add/remove` |
-| `response_body` | `resp_body`, `resp_body_set` (bounded 1 MiB) |
-| `kv` | `kv_get`, `kv_set`, `kv_delete`, `kv_incr` (shared host KV store) |
-| `log` | `log` (bounded message copied to the host log) |
-| `time` | `mono_ms` (monotonic milliseconds as i64) |
+| `request_headers` | request metadata, header get/set/add/remove/enumeration, `req_set_path` |
+| `request_body` | buffered body read (`req_body`, bounded 1 MiB) and streaming request-body chunk hooks |
+| `respond` | synthetic response + response headers (`req_respond`, `req_response_header`) |
+| `response_headers` | status/header get/set/add/remove |
+| `response_body` | buffered response body get/set (1 MiB) and streaming response-body chunk hooks |
+| `kv` | shared KV get/set/delete/incr |
+| `log` | host log messages |
+| `time` | monotonic milliseconds and Proxy-Wasm timestamps |
+| `metrics` | shared `minnow_module_*` counter/gauge/histogram updates |
+| `async` | async component `wait-ms` host import (worker-pool await) |
 
-The guest module exports zero-argument functions returning an `i32`
-`mf_flow` value (`0` continue, `1` modified, `2` deny, `3` error):
-`on_request_headers` and/or `on_response_headers` (at least one required).
-Imports use the `minnow` module namespace, for example
-`(import "minnow" "req_header" (func (param i32 i32 i32 i32) (result i32)))`.
-Hostcalls return `-1` for denied capabilities, missing values or validation
-errors; traps, out-of-bounds memory access and fuel exhaustion become filter
-errors (HTTP 500) with a warning log and never crash the worker. The `.wasm`
-file is read and validated per worker during config compile; hot reload
-loads a new generation atomically and failed compiles keep the previous
-generation active. One interpreter instance per worker and site is used.
+**Component hooks** (`sdk/wit/minnow-filter.wit`): all exports are WASI 0.3
+async functions returning `result<flow, string>`:
 
-See `docs/adr/0006-wasm-host.md` for the full instruction/hostcall subset and
-`test/wasm_asm.py` for small self-contained fixture builders used by
-`test/module_probe.py`. Not yet provided: wasmtime/WASI 0.3 Component Model
-hosting, `.cwasm` AOT cache, streaming guest body-chunk/async hooks, SDK
-templates and Proxy-Wasm compatibility.
+* `on-request-headers` runs on the worker offload pool while the request is
+  paused (`MF_FLOW_PAUSE`); host imports available include headers/body/path,
+  KV, log, metrics, time, `req-respond`, response headers, and async
+  `wait-ms`. Mutations are replayed on the event loop before `req_resume()`,
+  so a slow guest wait never blocks the server. Bounded by `timeout_ms` and
+  `module_timeout`.
+* `on-request-body-chunk(data, end-of-stream)` maps to the host
+  `REQUEST_BODY` phase for HTTP/2 and HTTP/3 uploads; return a same-length
+  replacement chunk, `deny`, or `error` (403/stream abort).
+* `on-response-headers` runs on buffered responses; use `resp-body` /
+  `resp-body-set` imports for buffered response replacement.
+* `on-response-body-chunk(data, end-of-stream)` maps to the host `STREAM`
+  phase for streaming HTTP response bodies (SSE, streamed proxy/FastCGI):
+  same-length in-place transforms.
+* `on-response-end(status, bytes, latency-us)` runs at request completion
+  (log/audit/metrics).
+
+**AOT cache**: when `cache_dir` is set and a `.wasm` component is loaded, the
+helper compiles it once into `<sha256>.cwasm` (atomic write/rename) and reuses
+it on subsequent loads/reloads. A `.cwasm` path is deserialized directly after
+wasmtime engine/version validation; corrupt or incompatible artifacts fail
+config compile. Replacing the source `.wasm` produces a new hash entry; hot
+reload follows the normal two-phase all-worker transaction and failed reloads
+keep the previous generation active. Only use trusted `.cwasm` files because
+serialized native code is not re-validated as wasm.
+
+**Limits and containment**: each component instance is limited by
+`memory_pages`, `StoreLimits` table/memory caps, per-call fuel, `timeout_ms`
+and the per-site `max_instances` pool. Traps, out-of-bounds accesses, fuel
+exhaustion, timeouts and guest-returned errors become HTTP 500 (or stream
+abort/403 as appropriate) with a warning log; a poisoned pool slot is dropped
+and the worker stays alive. Guest hostcalls denied by `allow` return
+`false`/`None`/`-1` rather than trapping. Proxy-Wasm execution is
+bounds-checked, fuel-limited and synchronous; unsupported async stop states
+fail closed.
+
+**Example template**: `sdk/examples/rust-filter/` is a complete Rust guest
+implementing all hooks, async `wait-ms`, streaming body transforms, KV/log/
+metrics and response replacement. `sdk/examples/js-filter/` documents the
+optional jco/ComponentizeJS workflow. `test/module_probe.py` builds/runs the
+prebuilt fixtures under `build/wasm/` when `make module-wasmtime` has been
+run, and skips them with an explicit message otherwise.
+
+See `docs/adr/0006-wasm-host.md` for the full ABI/backends, `test/wasm_asm.py`
+for stdlib-only interpreter fixtures, and `test/fixtures/` for component and
+Proxy-Wasm sources.
 
 ## Security and trust model
 
@@ -587,14 +657,16 @@ histograms (`metric_*`, rendered on `metrics_path` as
 `minnow_module_<name>`), extract/generate W3C trace context and child spans
 (`trace_*`, including `trace_inject_upstream` for proxy/FastCGI upstreams),
 and append audit JSONL records with `audit_event` to the global `audit_log`
-file. All are accessed via the public `include/minnow/abi.h` ABI (v1.7). See
-`docs/ABI.md` for signatures and semantics.
+file. All are accessed via the public `include/minnow/abi.h` ABI (v1.8, which adds
+request-header enumeration for async/WASM snapshotting). See `docs/ABI.md` for
+signatures and semantics.
 
 ## Deliberately not done yet
 
-* wasmtime/WASI 0.3 Component Model backend, `.cwasm` AOT cache, streaming
-  guest body/async hooks and Proxy-Wasm adapter for `mod-wasm` (the optional
-  `wasm` module currently provides a dependency-free MVP-subset interpreter
-  host with capability limits; see ADR 0006).
 * K8s/Gateway API integration, disk cache, session store and additional niche
   modules from the long-range plan.
+* Full Proxy-Wasm async callout/control-plane ABI surface: the adapter
+  supports common synchronous HTTP header/body filters with fail-closed stubs
+  for Envoy-only hostcalls (see ADR 0006).
+* JavaScript component toolchain is documented as an external jco/ComponentizeJS
+  workflow rather than bundled in CI.

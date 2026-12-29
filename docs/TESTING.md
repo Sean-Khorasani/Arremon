@@ -9,8 +9,9 @@ optional external tools used by the broader QA runner.
 |---|---|---|
 | `make test` | Full integration suite: HTTP/1.1, TLS, HTTP/2, HTTP/3, QUIC, gateway, logging, caching, ops, probes, module system probe, ML-KEM/ML-DSA KATs | `python3`, `node`, `openssl` CLI; ports `18080–18262` and `3000`/`9000` free |
 | `make modules` | Build first-party modules + `.manifest` files into `build/modules/`; set `MODULE_SIGNING_KEY` to Ed25519-sign manifests (run automatically by `make test`); `make module-wasm` builds only the sandboxed wasm host | C compiler, optional libssl/libcrypto, libpcre2-8, libdl; OpenSSL >= 3 for optional signing |
+| `make module-wasmtime` | Optional wasmtime 49 / WASI 0.3 component + Proxy-Wasm helper (`build/modules/libminnow_wasmtime.so`) and Rust component/Proxy-Wasm fixtures (`build/wasm/*.wasm`) | Rust/Cargo, targets `wasm32-wasip2` and `wasm32-unknown-unknown`, crates.io or populated cargo cache |
 | `scripts/generate_sbom.sh out.json ./minnow build/modules` | Generate a CycloneDX-style SBOM covering the core binary, modules, signature metadata and linked shared libraries | `python3` |
-| `python3 test/module_probe.py ./minnow` | Module ABI/loader/signed-manifest checks, two-phase multi-worker reload, async pause/resume/timeout, WAF HTTP + TLS MITM, HTTP/2, streamed H2 request-body relay to proxy/FastCGI (chunked/trailers, declared length, 512 KiB flow control, FastCGI incremental + fallback), Basic/OIDC/LDAP auth, non-blocking forward-auth, PKCS#11/SoftHSM (including external EC/RSA TLS keys on OpenSSL builds), external-key handshake offload (event-loop responsiveness, TLS 1.2/1.3, timeout cleanup, inline fallback), kTLS (kernel TX activation on supported build/kernel, large-file SSL_sendfile, userspace fallback), OTel, Brotli/Zstd codecs, regex, sandboxed WASM filter host (guests, capability denial, traps, validation, binary reload), HTTP/2 module client (h2c/TLS ALPN h2, pooling, HPACK/dynamic-table updates, flow control, streaming/trailers, GOAWAY/retry, cancel/timeout, CA verification), SHM arena/metrics/trace/audit observability APIs, ACME module issuance | `python3`, `cryptography`, `PyJWT`, `h2`; optional `softhsm2-util`, `pkcs11-tool`, `openssl` CLI, Go/Pebble |
+| `python3 test/module_probe.py ./minnow` | Module ABI/loader/signed-manifest checks, two-phase multi-worker reload, async pause/resume/timeout, WAF HTTP + TLS MITM, HTTP/2, streamed H2 request-body relay to proxy/FastCGI (chunked/trailers, declared length, 512 KiB flow control, FastCGI incremental + fallback), Basic/OIDC/LDAP auth, non-blocking forward-auth, PKCS#11/SoftHSM (including external EC/RSA TLS keys on OpenSSL builds), external-key handshake offload (event-loop responsiveness, TLS 1.2/1.3, timeout cleanup, inline fallback), kTLS (kernel TX activation on supported build/kernel, large-file SSL_sendfile, userspace fallback), OTel, Brotli/Zstd codecs, regex, sandboxed WASM filter host (MVP interpreter guests, capability denial, traps, validation, binary reload; optional wasmtime component/WASI 0.3 async+streaming hooks, `.cwasm` AOT cache/direct load, hot reload/rollback, Proxy-Wasm adapter when `make module-wasmtime` was run), HTTP/2 module client (h2c/TLS ALPN h2, pooling, HPACK/dynamic-table updates, flow control, streaming/trailers, GOAWAY/retry, cancel/timeout, CA verification), SHM arena/metrics/trace/audit observability APIs, ACME module issuance | `python3`, `cryptography`, `PyJWT`, `h2`; optional `softhsm2-util`, `pkcs11-tool`, `openssl` CLI, Go/Pebble |
 | `make test-codecs` | Standalone codec and data-structure unit tests (HPACK, HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory pools, gateway, resolver, QUIC recovery, QUIC) | C compiler |
 | `make test-pq`, `make test-dsa` | ML-KEM / ML-DSA known-answer tests against the NIST ACVP vector subset | C compiler |
 | `sh test/static_analysis.sh` | Clang Static Analyzer over all C sources (zero-warning gate) | `clang` |
@@ -46,8 +47,11 @@ of curl/Python/OpenSSL checks covering:
 - the probes below, plus the ML-KEM and ML-DSA known-answer tests.
 
 The final line is `passed: N failed: 0`; the suite exits nonzero on any
-failure. The 0.6 tree runs 860 checks on this host (736 core + 124 module
-checks).
+failure. The 0.6 tree runs 886 checks on this host (736 core + 150 module
+checks) when the optional wasmtime/Proxy-Wasm helper and fixtures are built
+with `make module-wasmtime`; without that optional helper the suite runs 860
+checks (736 core + 124 module checks, with one explicit skip for the optional
+component/Proxy-Wasm checks).
 
 ## Codec and property tests
 

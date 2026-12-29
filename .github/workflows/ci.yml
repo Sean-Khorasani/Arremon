@@ -29,3 +29,18 @@ jobs:
           mkdir -p /tmp/minnow-corpus
           make fuzz-libfuzzer FUZZ_SECONDS=30
           ./test/fuzz_target -max_total_time=30 -artifact_prefix=/tmp/minnow-corpus/ test/fuzz-corpus || true
+  wasm-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System dependencies for modules
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev libpcre2-dev
+      - name: Rust wasm targets
+        run: |
+          rustup target add wasm32-wasip2 wasm32-unknown-unknown
+      - name: Build optional wasmtime backend and fixtures
+        run: make module-wasm module-wasmtime
+      - name: Build core and modules
+        run: make -j$(nproc) modules
+      - name: Module probe (with wasmtime/Proxy-Wasm checks)
+        run: python3 test/module_probe.py ./minnow

@@ -721,7 +721,7 @@ usage are in [`docs/ACME.md`](docs/ACME.md).
 
 | Command | What it verifies |
 |---|---|
-| `make test` | Full integration suite (860 checks on the 0.6 tree): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system |
+| `make test` | Full integration suite (886 checks with the optional wasmtime/Proxy-Wasm helper built; 860 without it): static/cache/ranges/uploads, proxy/FastCGI/SSE/WebSocket, TLS/SNI/mTLS/ECH, HTTP/2, HTTP/3/QUIC, gateway, logging, runtime control, config validation and the module system including WASM components/Proxy-Wasm |
 | `make modules` | Build first-party modules and hash manifests (or signed manifests with `MODULE_SIGNING_KEY`) into `build/modules/` |
 | `make test-codecs` | Standalone HPACK/HTTP/2, QPACK, HTTP/3, DEFLATE, SIMD, memory, gateway, resolver and QUIC tests |
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests (NIST ACVP vectors) |
@@ -790,13 +790,19 @@ host load, kernel and client tooling.
 
 ## Optional WASM filter host
 
-`modules/wasm` provides an optional capability-limited WebAssembly 1.0
-MVP-subset filter host with no external runtime dependency (`make module-wasm`
-or `make modules`). Filters execute in a bounded interpreter with per-call
-fuel, memory caps and an explicit `allow` capability list; no filesystem,
-network or environment access exists. See `docs/MODULES.md` and
-`docs/adr/0006-wasm-host.md` (wasmtime/WASI component hosting and Proxy-Wasm
-compatibility remain deferred).
+`modules/wasm` provides an optional capability-limited WebAssembly filter
+host (`make module-wasm` or `make modules`) with three backends: a
+dependency-free WebAssembly 1.0 MVP-subset interpreter (default fallback), a
+wasmtime 49 / WASI 0.3 Component Model backend (`minnow:filter@1.0.0` WIT
+world in `sdk/wit/`), and a Proxy-Wasm ABI v0.2.x compatibility adapter.
+Components have async request hooks with offloaded snapshots, streaming
+request/response body hooks, `.cwasm` AOT caching (`cache_dir`), instance
+pools, fuel/timeout/memory/table caps and deny-by-default capabilities;
+WASI is linked with an empty context (no filesystem preopens, environment,
+arguments or network). The wasmtime helper and Rust/Proxy-Wasm fixtures are
+built optionally with `make module-wasmtime` (Rust/Cargo); interpreter-only
+builds and `make modules` stay dependency-free. See `docs/MODULES.md`,
+`sdk/README.md` and `docs/adr/0006-wasm-host.md`.
 
 ## Releases and Example Bundles
 
@@ -928,8 +934,10 @@ See [`examples/README.md`](examples/README.md) for setup details.
 
 Minnow supports optional hot-pluggable modules loaded from `module_dir`:
 `modules/waf`, `acme`, `oidc`, `auth_ldap`, `auth_basic`, `extproc`,
-`pkcs11`, `otel`, `regex`, `codec_brotli`, `codec_zstd`, `wt_echo` and test
-fixtures (`test_headers`, `test_async`, `test_kv`, `test_stream`, `test_tls_hello`, `test_request_body`). Build them with `make modules` and
+`pkcs11`, `otel`, `regex`, `codec_brotli`, `codec_zstd`, `wt_echo`, `wasm`
+(interpreter plus optional wasmtime component/Proxy-Wasm backend) and test
+fixtures (`test_headers`, `test_async`, `test_kv`, `test_stream`,
+`test_tls_hello`, `test_request_body`). Build them with `make modules` and
 enable them with `module <name> { ... }` blocks. Request hooks may pause for
 async completion on the host worker pool (used by `extproc` so slow auth
 sidecars do not block the event loop), filter phases cover request/authn/authz/
@@ -944,7 +952,7 @@ can be enabled with `tls_ktls 1` when the OpenSSL build/kernel supports it. See
 [`docs/MODULES.md`](docs/MODULES.md) for the catalog and configuration
 reference, [`docs/ABI.md`](docs/ABI.md) for the module ABI, and
 `docs/MODULARITY_PLAN.md` for the architecture and remaining roadmap items
-(wasmtime/WASI, additional ecosystem modules).
+(additional ecosystem modules and incremental admin hot-plug verbs).
 
 ## Limitations and Scope
 

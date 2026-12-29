@@ -102,8 +102,13 @@ providers/codecs, STREAM phase SSE/WebSocket frame hooks and TLS_HELLO
 SNI/ALPN selection hooks. See
 `docs/MODULES.md` for the module catalog, configuration directives, security
 model and the public module ABI. The optional `wasm` module hosts sandboxed
-WebAssembly filters configured with `wasm_path`, `fuel`, `memory_pages`,
-`max_wasm_bytes` and an `allow` capability list (see `docs/MODULES.md`).
+WebAssembly filters configured with `wasm_path`, `backend`
+(`auto|interpreter|component|proxy_wasm`), `fuel`, `memory_pages`,
+`max_wasm_bytes`, `timeout_ms`, `max_instances`, `cache_dir` and an `allow`
+capability list (including `metrics` and `async`). Component/WASI 0.3 and
+Proxy-Wasm backends use the optional `libminnow_wasmtime.so` helper built by
+`make module-wasmtime`; interpreter-only builds remain dependency-free. See
+`docs/MODULES.md` and `docs/adr/0006-wasm-host.md`.
 
 ## Server block
 
