@@ -815,6 +815,25 @@ static const char *req_header_get(mf_request *r, const char *name,
     return hl_get(&r->headers, name, len_out);
 }
 
+static int req_header_count(mf_request *r) {
+    if (!r) return -1;
+    if (ensure_headers_parsed(r)) return -1;
+    return (int)r->headers.n;
+}
+
+static int req_header_at(mf_request *r, unsigned idx, const char **name,
+                         size_t *name_len, const char **value,
+                         size_t *value_len) {
+    if (!r || !name || !value) return -1;
+    if (ensure_headers_parsed(r)) return -1;
+    if (idx >= r->headers.n) return -1;
+    *name = r->headers.v[idx].name;
+    *value = r->headers.v[idx].value;
+    if (name_len) *name_len = strlen(r->headers.v[idx].name);
+    if (value_len) *value_len = strlen(r->headers.v[idx].value);
+    return 0;
+}
+
 static int req_header_set(mf_request *r, const char *name, const char *value) {
     if (req_header_op(r, 0, name, value)) return -1;
     r->headers_modified = 1;
@@ -1880,6 +1899,8 @@ static const mf_host_api g_host_api = {
     .req_is_tls = req_is_tls,
     .req_body = req_body,
     .req_header_get = req_header_get,
+    .req_header_count = req_header_count,
+    .req_header_at = req_header_at,
     .req_header_set = req_header_set,
     .req_header_add = req_header_add,
     .req_header_remove = req_header_remove,

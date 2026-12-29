@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 7` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 8` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs; v1.8 adds `req_header_count` and `req_header_at` request-header enumeration for async/offloaded and WASM component host work).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -44,7 +44,9 @@ against no Minnow object files or internal headers.
 * registration (`register_filter`, `register_codec`, `register_crypto`,
   `register_wt`);
 * request accessors (`req_method/target/path/query/host/client_ip/
-  local_addr/protocol/sni/is_tls/body`), header get/set/add/remove,
+  local_addr/protocol/sni/is_tls/body`), header get/set/add/remove and
+  `req_header_count`/`req_header_at` enumeration (valid until the next header
+  mutation/request end),
   `req_header_set_upstream`, `req_set_path` (rewrite path + upstream request
   line, query preserved), `req_respond`, `req_response_header`,
   `req_state`, `req_cleanup`;

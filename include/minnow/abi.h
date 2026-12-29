@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 7u
+#define MF_ABI_MINOR 8u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -522,6 +522,16 @@ struct mf_host_api {
      * configured. Modules must not include secrets in event/detail. */
     int (*audit_event)(mf_module *m, mf_request *req, const char *event,
                        const char *detail);
+
+    /* ---- request header enumeration (v1.8 addition) ----
+     * Snapshot helpers for async/offloaded module work and component hosts.
+     * count returns -1 on malformed headers; at returns 0 on success and -1
+     * for an out-of-range index. Pointers are valid until the next request
+     * header mutation or request end. */
+    int (*req_header_count)(mf_request *req);
+    int (*req_header_at)(mf_request *req, unsigned idx,
+                         const char **name, size_t *name_len,
+                         const char **value, size_t *value_len);
 };
 
 #ifdef __cplusplus
