@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define MF_ABI_MAJOR 1u
-#define MF_ABI_MINOR 10u
+#define MF_ABI_MINOR 12u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define MF_EXPORT __attribute__((visibility("default")))
@@ -323,6 +323,71 @@ typedef struct mf_cache_policy_ops {
                   mf_cache_decision *out);
 } mf_cache_policy_ops;
 
+/* Session store provider interface (v1.11 addition).
+ *
+ * Selected by global `session_store <name>`. Providers expose asynchronous
+ * key/value session operations (e.g. Redis); callbacks run on the event-loop
+ * thread. get(): found=1 with value pointer valid only during the callback,
+ * found=0 miss, found<0 error. set()/del(): ok=1 success, 0 failure. Provider
+ * functions return 0 when accepted (done is invoked exactly once), or -1 on
+ * immediate error (done is not invoked). */
+typedef struct mf_session_store_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;      /* selected by `session_store <name>` */
+    int (*get)(mf_module *m, const char *key, size_t key_len,
+               void (*done)(void *ud, int found, const unsigned char *value,
+                            size_t value_len), void *ud);
+    int (*set)(mf_module *m, const char *key, size_t key_len,
+               const unsigned char *value, size_t value_len, uint32_t ttl_sec,
+               void (*done)(void *ud, int ok), void *ud);
+    int (*del)(mf_module *m, const char *key, size_t key_len,
+               void (*done)(void *ud, int ok), void *ud);
+} mf_session_store_ops;
+
+/* Upstream protocol provider interface (v1.12 addition).
+ *
+ * Selected by route directive `upstream <protocol> <prefix> <address>`.
+ * build_request() returns the complete native protocol request bytes
+ * (allocate with host->alloc; host frees with free). response_open() creates
+ * per-connection decoder state (optional). response_feed()/response_eof()
+ * receive raw upstream bytes and return decoded HTTP/1.x response bytes
+ * (allocate with host->alloc; host frees), setting *done when complete.
+ * Return 0 on success, -1 on fatal protocol error. Callbacks run on the
+ * event-loop thread. */
+typedef struct mf_upstream_request {
+    uint32_t size;
+    uint32_t version;
+    const char *method;
+    const char *target;       /* request target including query */
+    const char *path;         /* decoded, traversal-checked path */
+    const char *query;        /* query string without '?' (may be "") */
+    const char *host;
+    const char *client_ip;
+    const char *server_addr;
+    uint16_t server_port;
+    int client_keep_alive;
+    const char *raw_headers;  /* HTTP/1 request head incl. request line */
+    size_t raw_headers_len;
+    const char *body;
+    size_t body_len;
+} mf_upstream_request;
+
+typedef struct mf_upstream_protocol_ops {
+    uint32_t size;
+    uint32_t version;
+    const char *name;         /* selected by `upstream <name> ...` */
+    int (*build_request)(mf_module *m, const mf_upstream_request *req,
+                         unsigned char **out, size_t *out_len);
+    void *(*response_open)(mf_module *m, const mf_upstream_request *req);
+    int (*response_feed)(mf_module *m, void *state,
+                         const unsigned char *in, size_t in_len,
+                         unsigned char **out, size_t *out_len, int *done);
+    int (*response_eof)(mf_module *m, void *state,
+                        unsigned char **out, size_t *out_len, int *done);
+    void (*response_close)(mf_module *m, void *state);
+} mf_upstream_protocol_ops;
+
 /* Registration functions (host API). */
 typedef mf_status (*mf_register_filter_fn)(mf_module *m,
                                            const mf_filter_ops *ops,
@@ -342,6 +407,12 @@ typedef mf_status (*mf_register_cache_store_fn)(mf_module *m,
 typedef mf_status (*mf_register_cache_policy_fn)(mf_module *m,
                                                  const mf_cache_policy_ops *ops,
                                                  mf_error *err);
+typedef mf_status (*mf_register_session_store_fn)(mf_module *m,
+                                                  const mf_session_store_ops *ops,
+                                                  mf_error *err);
+typedef mf_status (*mf_register_upstream_protocol_fn)(mf_module *m,
+                                                      const mf_upstream_protocol_ops *ops,
+                                                      mf_error *err);
 
 
 /* WebTransport handler interface (draft-17 HTTP/3). */
@@ -660,6 +731,29 @@ struct mf_host_api {
      * `cache_policy <name>` directives. */
     mf_register_cache_store_fn register_cache_store;
     mf_register_cache_policy_fn register_cache_policy;
+
+    /* ---- session store provider and consumer API (v1.11 addition) ----
+     * Modules register a provider with register_session_store() during init().
+     * Consumers call session_get/set/delete with a module handle; the provider
+     * selected by global `session_store <name>` runs asynchronously and invokes
+     * the callback on the event-loop thread. All three return 0 when accepted
+     * (callback runs exactly once) or -1 on immediate failure (no callback). */
+    mf_register_session_store_fn register_session_store;
+    int (*session_get)(mf_module *m, const char *key, size_t key_len,
+                       void (*done)(void *ud, int found,
+                                    const unsigned char *value,
+                                    size_t value_len), void *ud);
+    int (*session_set)(mf_module *m, const char *key, size_t key_len,
+                       const unsigned char *value, size_t value_len,
+                       uint32_t ttl_sec,
+                       void (*done)(void *ud, int ok), void *ud);
+    int (*session_delete)(mf_module *m, const char *key, size_t key_len,
+                          void (*done)(void *ud, int ok), void *ud);
+
+    /* ---- upstream protocol registration (v1.12 addition) ----
+     * Modules call register_upstream_protocol() during init() to provide a
+     * named wire protocol for `upstream <name> <prefix> <address>` routes. */
+    mf_register_upstream_protocol_fn register_upstream_protocol;
 };
 
 #ifdef __cplusplus

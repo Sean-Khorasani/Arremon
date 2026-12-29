@@ -44,6 +44,8 @@
 #define MF_MOD_MAX_LB 8
 #define MF_MOD_MAX_CACHE_STORES 4
 #define MF_MOD_MAX_CACHE_POLICIES 4
+#define MF_MOD_MAX_SESSION_STORES 2
+#define MF_MOD_MAX_UPSTREAM_PROTOCOLS 4
 
 typedef struct { char *name; char *value; } ModHeader;
 typedef struct {
@@ -93,6 +95,10 @@ struct Module {
     unsigned ncache_stores;
     mf_cache_policy_ops cache_policies[MF_MOD_MAX_CACHE_POLICIES];
     unsigned ncache_policies;
+    mf_session_store_ops session_stores[MF_MOD_MAX_SESSION_STORES];
+    unsigned nsession_stores;
+    mf_upstream_protocol_ops upstream_protocols[MF_MOD_MAX_UPSTREAM_PROTOCOLS];
+    unsigned nupstream_protocols;
     mf_wt_ops wt;
     int has_wt;
     int has_block;
@@ -106,6 +112,12 @@ struct MfModSet {
     unsigned refs;
     int retired;
     struct MfModSet *next;
+};
+
+struct MfUpstreamProto {
+    MfModSet *set;
+    Module *mod;
+    const mf_upstream_protocol_ops *ops;
 };
 
 typedef struct {
@@ -810,6 +822,74 @@ static mf_status host_register_cache_policy(mf_module *m,
     memcpy(&mod->cache_policies[mod->ncache_policies], ops,
            ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
     mod->ncache_policies++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_session_store(mf_module *m,
+                                             const mf_session_store_ops *ops,
+                                             mf_error *err) {
+    Module *mod = g_loading_mod;
+    unsigned i;
+    (void)m;
+    if (!mod || !ops || !registration_name_valid(ops->name) || !ops->get ||
+        !ops->set ||
+        ops->size < offsetof(mf_session_store_ops, set) +
+                        sizeof(ops->set) ||
+        mod->nsession_stores >= MF_MOD_MAX_SESSION_STORES) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid session store registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    for (i = 0; i < mod->nsession_stores; i++) {
+        if (!strcmp(mod->session_stores[i].name, ops->name)) {
+            if (err) {
+                err->code = -1;
+                snprintf(err->message, sizeof(err->message),
+                         "duplicate session store '%s'", ops->name);
+            }
+            return MF_STATUS_ERR;
+        }
+    }
+    memcpy(&mod->session_stores[mod->nsession_stores], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->nsession_stores++;
+    return MF_STATUS_OK;
+}
+
+static mf_status host_register_upstream_protocol(mf_module *m,
+                                                  const mf_upstream_protocol_ops *ops,
+                                                  mf_error *err) {
+    Module *mod = g_loading_mod;
+    unsigned i;
+    (void)m;
+    if (!mod || !ops || !registration_name_valid(ops->name) ||
+        !ops->build_request || !ops->response_feed || !ops->response_eof ||
+        ops->size < offsetof(mf_upstream_protocol_ops, response_eof) +
+                        sizeof(ops->response_eof) ||
+        mod->nupstream_protocols >= MF_MOD_MAX_UPSTREAM_PROTOCOLS) {
+        if (err) {
+            err->code = -1;
+            snprintf(err->message, sizeof(err->message),
+                     "invalid upstream protocol registration");
+        }
+        return MF_STATUS_ERR;
+    }
+    for (i = 0; i < mod->nupstream_protocols; i++) {
+        if (!strcmp(mod->upstream_protocols[i].name, ops->name)) {
+            if (err) {
+                err->code = -1;
+                snprintf(err->message, sizeof(err->message),
+                         "duplicate upstream protocol '%s'", ops->name);
+            }
+            return MF_STATUS_ERR;
+        }
+    }
+    memcpy(&mod->upstream_protocols[mod->nupstream_protocols], ops,
+           ops->size < sizeof(*ops) ? ops->size : sizeof(*ops));
+    mod->nupstream_protocols++;
     return MF_STATUS_OK;
 }
 
@@ -2000,6 +2080,180 @@ static mf_status host_crypto_verify(const char *provider, const char *key_uri,
 
 /* ---------------- host API table ---------------- */
 
+typedef struct {
+    MfModSet *set;
+    Module *consumer;
+    void (*get_done)(void *ud, int found, const unsigned char *value,
+                     size_t value_len);
+    void (*set_done)(void *ud, int ok);
+    void *ud;
+} SessionOp;
+
+static const Module *session_store_find_in_set(const MfModSet *set,
+                                               const char *name,
+                                               const mf_session_store_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->nsession_stores; j++) {
+            if (!strcmp(m->session_stores[j].name, name)) {
+                if (ops_out) *ops_out = &m->session_stores[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void session_get_trampoline(void *ud, int found,
+                                   const unsigned char *value,
+                                   size_t value_len) {
+    SessionOp *op = (SessionOp *)ud;
+    Module *prev = g_current_mod;
+    g_current_mod = op->consumer;
+    if (op->get_done) op->get_done(op->ud, found, value, value_len);
+    g_current_mod = prev;
+    modset_release(op->set);
+    free(op);
+}
+
+static void session_set_trampoline(void *ud, int ok) {
+    SessionOp *op = (SessionOp *)ud;
+    Module *prev = g_current_mod;
+    g_current_mod = op->consumer;
+    if (op->set_done) op->set_done(op->ud, ok);
+    g_current_mod = prev;
+    modset_release(op->set);
+    free(op);
+}
+
+static Module *consumer_module_of(MfModSet *set, mf_module *m) {
+    unsigned i;
+    if (g_current_mod) return g_current_mod;
+    if (!set || !m) return NULL;
+    for (i = 0; i < set->nmods; i++)
+        if (set->mods[i].ctx == m) return &set->mods[i];
+    return NULL;
+}
+
+static int host_session_get(mf_module *m, const char *key, size_t key_len,
+                            void (*done)(void *ud, int found,
+                                         const unsigned char *value,
+                                         size_t value_len), void *ud) {
+    const mf_session_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *mod;
+    Module *prev;
+    SessionOp *op;
+    int rc;
+    if (!key || !key_len || !done) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    mod = (Module *)session_store_find_in_set(set, cfg.session_store, &ops);
+    if (!mod || !ops || !ops->get) {
+        modset_release(set);
+        return -1;
+    }
+    op = calloc(1, sizeof(*op));
+    if (!op) {
+        modset_release(set);
+        return -1;
+    }
+    op->set = set;
+    op->consumer = consumer_module_of(set, m);
+    op->get_done = done;
+    op->ud = ud;
+    prev = g_current_mod;
+    g_current_mod = mod;
+    rc = ops->get(mod->ctx, key, key_len, session_get_trampoline, op);
+    g_current_mod = prev;
+    if (rc != 0) {
+        modset_release(set);
+        free(op);
+        return -1;
+    }
+    return 0;
+}
+
+static int host_session_set(mf_module *m, const char *key, size_t key_len,
+                            const unsigned char *value, size_t value_len,
+                            uint32_t ttl_sec,
+                            void (*done)(void *ud, int ok), void *ud) {
+    const mf_session_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *mod;
+    Module *prev;
+    SessionOp *op;
+    int rc;
+    if (!key || !key_len || (!value && value_len) || !done) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    mod = (Module *)session_store_find_in_set(set, cfg.session_store, &ops);
+    if (!mod || !ops || !ops->set) {
+        modset_release(set);
+        return -1;
+    }
+    op = calloc(1, sizeof(*op));
+    if (!op) {
+        modset_release(set);
+        return -1;
+    }
+    op->set = set;
+    op->consumer = consumer_module_of(set, m);
+    op->set_done = done;
+    op->ud = ud;
+    prev = g_current_mod;
+    g_current_mod = mod;
+    rc = ops->set(mod->ctx, key, key_len, value, value_len, ttl_sec,
+                  session_set_trampoline, op);
+    g_current_mod = prev;
+    if (rc != 0) {
+        modset_release(set);
+        free(op);
+        return -1;
+    }
+    return 0;
+}
+
+static int host_session_delete(mf_module *m, const char *key, size_t key_len,
+                               void (*done)(void *ud, int ok), void *ud) {
+    const mf_session_store_ops *ops = NULL;
+    MfModSet *set;
+    Module *mod;
+    Module *prev;
+    SessionOp *op;
+    int rc;
+    if (!key || !key_len || !done) return -1;
+    set = modset_acquire();
+    if (!set) return -1;
+    mod = (Module *)session_store_find_in_set(set, cfg.session_store, &ops);
+    if (!mod || !ops || !ops->del) {
+        modset_release(set);
+        return -1;
+    }
+    op = calloc(1, sizeof(*op));
+    if (!op) {
+        modset_release(set);
+        return -1;
+    }
+    op->set = set;
+    op->consumer = consumer_module_of(set, m);
+    op->set_done = done;
+    op->ud = ud;
+    prev = g_current_mod;
+    g_current_mod = mod;
+    rc = ops->del(mod->ctx, key, key_len, session_set_trampoline, op);
+    g_current_mod = prev;
+    if (rc != 0) {
+        modset_release(set);
+        free(op);
+        return -1;
+    }
+    return 0;
+}
+
 static const mf_host_api g_host_api = {
     .size = sizeof(mf_host_api),
     .abi_major = MF_ABI_MAJOR,
@@ -2089,7 +2343,12 @@ static const mf_host_api g_host_api = {
     .audit_event = host_audit_event,
     .register_lb_policy = host_register_lb_policy,
     .register_cache_store = host_register_cache_store,
-    .register_cache_policy = host_register_cache_policy
+    .register_cache_policy = host_register_cache_policy,
+    .register_session_store = host_register_session_store,
+    .session_get = host_session_get,
+    .session_set = host_session_set,
+    .session_delete = host_session_delete,
+    .register_upstream_protocol = host_register_upstream_protocol
 };
 
 /* ---------------- module loading ---------------- */
@@ -2908,6 +3167,134 @@ int mf_modules_cache_policy_decide(const char *name,
     return rc;
 }
 
+static const Module *upstream_proto_find_in_set(const MfModSet *set,
+                                                const char *name,
+                                                const mf_upstream_protocol_ops **ops_out) {
+    unsigned i, j;
+    if (!set || !name || !*name) return NULL;
+    for (i = 0; i < set->nmods; i++) {
+        const Module *m = &set->mods[i];
+        if (!m->has_block) continue;
+        for (j = 0; j < m->nupstream_protocols; j++) {
+            if (!strcmp(m->upstream_protocols[j].name, name)) {
+                if (ops_out) *ops_out = &m->upstream_protocols[j];
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+int mf_modules_upstream_acquire(const char *name, MfUpstreamProto **out) {
+    MfModSet *set;
+    Module *mod;
+    const mf_upstream_protocol_ops *ops = NULL;
+    MfUpstreamProto *ref;
+    if (!name || !*name || !out) return -1;
+    *out = NULL;
+    set = modset_acquire();
+    if (!set) return -1;
+    mod = (Module *)upstream_proto_find_in_set(set, name, &ops);
+    if (!mod || !ops) {
+        modset_release(set);
+        return -1;
+    }
+    ref = calloc(1, sizeof(*ref));
+    if (!ref) {
+        modset_release(set);
+        return -1;
+    }
+    ref->set = set;
+    ref->mod = mod;
+    ref->ops = ops;
+    *out = ref;
+    return 0;
+}
+
+void mf_modules_upstream_release(MfUpstreamProto *proto) {
+    if (!proto) return;
+    modset_release(proto->set);
+    free(proto);
+}
+
+int mf_modules_upstream_build(MfUpstreamProto *proto,
+                              const mf_upstream_request *req,
+                              unsigned char **out, size_t *out_len) {
+    Module *prev;
+    int rc;
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!proto || !proto->ops || !proto->ops->build_request || !req ||
+        !out || !out_len)
+        return -1;
+    prev = g_current_mod;
+    g_current_mod = proto->mod;
+    rc = proto->ops->build_request(proto->mod->ctx, req, out, out_len);
+    g_current_mod = prev;
+    return rc == 0 ? 0 : -1;
+}
+
+int mf_modules_upstream_response_open(MfUpstreamProto *proto,
+                                      const mf_upstream_request *req,
+                                      void **state) {
+    Module *prev;
+    if (state) *state = NULL;
+    if (!proto || !proto->ops || !state) return -1;
+    if (!proto->ops->response_open) return 0;
+    prev = g_current_mod;
+    g_current_mod = proto->mod;
+    *state = proto->ops->response_open(proto->mod->ctx, req);
+    g_current_mod = prev;
+    return *state ? 0 : -1;
+}
+
+int mf_modules_upstream_response_feed(MfUpstreamProto *proto, void *state,
+                                      const unsigned char *in, size_t in_len,
+                                      unsigned char **out, size_t *out_len,
+                                      int *done) {
+    Module *prev;
+    int rc;
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (done) *done = 0;
+    if (!proto || !proto->ops || !proto->ops->response_feed || !out ||
+        !out_len || !done)
+        return -1;
+    prev = g_current_mod;
+    g_current_mod = proto->mod;
+    rc = proto->ops->response_feed(proto->mod->ctx, state, in, in_len, out,
+                                   out_len, done);
+    g_current_mod = prev;
+    return rc == 0 ? 0 : -1;
+}
+
+int mf_modules_upstream_response_eof(MfUpstreamProto *proto, void *state,
+                                     unsigned char **out, size_t *out_len,
+                                     int *done) {
+    Module *prev;
+    int rc;
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (done) *done = 0;
+    if (!proto || !proto->ops || !proto->ops->response_eof || !out ||
+        !out_len || !done)
+        return -1;
+    prev = g_current_mod;
+    g_current_mod = proto->mod;
+    rc = proto->ops->response_eof(proto->mod->ctx, state, out, out_len, done);
+    g_current_mod = prev;
+    return rc == 0 ? 0 : -1;
+}
+
+void mf_modules_upstream_response_close(MfUpstreamProto *proto, void *state) {
+    Module *prev;
+    if (!proto || !proto->ops || !proto->ops->response_close) return;
+    prev = g_current_mod;
+    g_current_mod = proto->mod;
+    proto->ops->response_close(proto->mod->ctx, state);
+    g_current_mod = prev;
+}
+
 static int build_modset(const Config *cfg, MfModSet **out, char *err,
                         size_t errlen) {
     MfModSet *set;
@@ -3063,6 +3450,27 @@ static int build_modset(const Config *cfg, MfModSet **out, char *err,
                  "unknown cache policy '%s' (configure a module providing it)",
                  cfg->cache_policy);
         goto fail;
+    }
+    if (cfg->session_store[0] && strcmp(cfg->session_store, "none") &&
+        strcmp(cfg->session_store, "builtin") &&
+        !session_store_find_in_set(set, cfg->session_store, NULL)) {
+        snprintf(err, errlen,
+                 "unknown session store '%s' (configure a module providing it)",
+                 cfg->session_store);
+        goto fail;
+    }
+    for (i = 0; i < cfg->site_count && i < MF_MAX_SITES; i++) {
+        unsigned ri;
+        for (ri = 0; ri < cfg->sites[i].route_count; ri++) {
+            const Route *rt = &cfg->sites[i].routes[ri];
+            if (rt->type != ROUTE_UPSTREAM) continue;
+            if (!upstream_proto_find_in_set(set, rt->upstream_protocol, NULL)) {
+                snprintf(err, errlen,
+                         "unknown upstream protocol '%s' (configure a module providing it)",
+                         rt->upstream_protocol);
+                goto fail;
+            }
+        }
     }
     for (i = 0; i < cfg->site_count && i < MF_MAX_SITES; i++)
         set->site_caps[i] = (unsigned char)site_cfg_flags(set, i);
@@ -3934,6 +4342,12 @@ int mf_modules_admin_list(Buffer *out) {
         for (j = 0; j < m->ncache_policies; j++)
             buffer_printf(out, "  cache_policy %s\n",
                           m->cache_policies[j].name ? m->cache_policies[j].name : "?");
+        for (j = 0; j < m->nsession_stores; j++)
+            buffer_printf(out, "  session_store %s\n",
+                          m->session_stores[j].name ? m->session_stores[j].name : "?");
+        for (j = 0; j < m->nupstream_protocols; j++)
+            buffer_printf(out, "  upstream_protocol %s\n",
+                          m->upstream_protocols[j].name ? m->upstream_protocols[j].name : "?");
     }
     return 0;
 }
@@ -4021,6 +4435,12 @@ static void admin_format_module_info(Buffer *out, const Module *m) {
     for (j = 0; j < m->ncache_policies; j++)
         buffer_printf(out, "  cache_policy %s\n",
                       m->cache_policies[j].name ? m->cache_policies[j].name : "?");
+    for (j = 0; j < m->nsession_stores; j++)
+        buffer_printf(out, "  session_store %s\n",
+                      m->session_stores[j].name ? m->session_stores[j].name : "?");
+    for (j = 0; j < m->nupstream_protocols; j++)
+        buffer_printf(out, "  upstream_protocol %s\n",
+                      m->upstream_protocols[j].name ? m->upstream_protocols[j].name : "?");
     if (m->has_wt)
         buffer_printf(out, "  wt %s\n", m->wt.name ? m->wt.name : "handler");
 }
@@ -4102,6 +4522,16 @@ int mf_modules_admin_list_json(Buffer *out) {
             for (j = 0; j < m->ncache_policies; j++) {
                 if (j) buffer_puts(out, ",");
                 json_escape_buf(out, m->cache_policies[j].name);
+            }
+            buffer_puts(out, "],\"session_stores\":[");
+            for (j = 0; j < m->nsession_stores; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->session_stores[j].name);
+            }
+            buffer_puts(out, "],\"upstream_protocols\":[");
+            for (j = 0; j < m->nupstream_protocols; j++) {
+                if (j) buffer_puts(out, ",");
+                json_escape_buf(out, m->upstream_protocols[j].name);
             }
             buffer_puts(out, "]}");
         }

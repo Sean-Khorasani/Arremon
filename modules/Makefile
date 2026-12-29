@@ -31,10 +31,15 @@ MODULES := \
   lb_policy:lb_policy \
   cache_policy:cache_policy \
   cache_disk:cache_disk \
+  session_redis:session_redis \
+  scgi:scgi \
+  uwsgi:uwsgi \
+  ajp:ajp \
   wasm:wasm \
   test_crypto:test_crypto \
   test_http_client:test_http_client \
-  test_obs:test_obs
+  test_obs:test_obs \
+  test_session:test_session
 
 # Per-module extra link flags (spaces allowed here).
 LIBS_test_headers :=
@@ -60,10 +65,15 @@ LIBS_log_http := -lpthread
 LIBS_lb_policy :=
 LIBS_cache_policy :=
 LIBS_cache_disk := -lpthread
+LIBS_session_redis := -lssl -lcrypto -lpthread
+LIBS_scgi :=
+LIBS_uwsgi :=
+LIBS_ajp :=
 LIBS_wasm :=
 LIBS_test_crypto := -lcrypto
 LIBS_test_http_client := -lpthread
 LIBS_test_obs :=
+LIBS_test_session :=
 
 MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
 all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))

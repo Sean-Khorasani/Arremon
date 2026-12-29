@@ -35,11 +35,13 @@ Close the release scope explicitly:
    remain optional future modules; they must stay isolated in modules with
    `dlopen`/external libraries and never become core dependencies. This
    supersedes the unchecked P5-06/P5-03 stretch items for this release.
-2. **P6 provider hooks:** LB policy (ABI v1.9 + `lb_policy`), cache-store/
-   policy (ABI v1.10 + `cache_disk`/`cache_policy`) are implemented;
-   session-Redis and alternate upstream-protocol modules remain explicitly
-   deferred by ADR 0007. `geoip` and `log_http` are implemented on the stable
-   filter/LOG APIs.
+2. **P6 provider hooks:** all implemented — LB policy (ABI v1.9 + `lb_policy`),
+   cache store/policy (ABI v1.10 + `cache_disk`/`cache_policy`), session store
+   (ABI v1.11 + `session_redis`) and upstream protocols (ABI v1.12 + `scgi`/
+   `uwsgi`/`ajp`); `geoip` and `log_http` use the stable filter/LOG APIs.
+   The only P6 catalog stretch items left are explicitly optional future
+   modules (`mod-wt-proxy`, cert-source secret stores, shared rate-limit
+   module) outside the 0.6 release catalog.
 3. **P7 hardening artifacts:** Ship reproducible hardening checks rather than
    one-off manual notes:
    * `test/hardening_probe.sh` runs deterministic ASan/UBSan fuzz-lite (now

@@ -152,6 +152,7 @@ void config_defaults(Config *cfg) {
     cfg->lb_policy[0] = 0;
     snprintf(cfg->cache_store, sizeof(cfg->cache_store), "memory");
     cfg->cache_policy[0] = 0;
+    cfg->session_store[0] = 0;
     cfg->module_dir_count = 0;
     cfg->module_trust_dir_count = 0;
     cfg->allow_unsigned_modules = 0;
@@ -705,7 +706,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
-            "lb_policy", "cache_store", "cache_policy", "module_dir",
+            "lb_policy", "cache_store", "cache_policy", "session_store",
+            "module_dir",
             "module_trust_dir", "allow_unsigned_modules",
             "require_signed_modules", "module_timeout", "module_shm_size",
             "audit_log", "tls_handshake_offload", "tls_ktls", "offload_threads",
@@ -770,12 +772,16 @@ static int apply_directive(Parser *ps, char **words, int n) {
         }
         snprintf(cfg->lb_policy, sizeof(cfg->lb_policy), "%s", words[1]);
     } else if (!strcmp(words[0], "cache_store") ||
-               !strcmp(words[0], "cache_policy")) {
-        char *dst = !strcmp(words[0], "cache_store")
-                        ? cfg->cache_store : cfg->cache_policy;
+               !strcmp(words[0], "cache_policy") ||
+               !strcmp(words[0], "session_store")) {
+        char *dst = !strcmp(words[0], "cache_store") ? cfg->cache_store :
+                    (!strcmp(words[0], "cache_policy") ? cfg->cache_policy
+                                                       : cfg->session_store);
         size_t li, ln, cap = !strcmp(words[0], "cache_store")
                                  ? sizeof(cfg->cache_store)
-                                 : sizeof(cfg->cache_policy);
+                                 : (!strcmp(words[0], "cache_policy")
+                                        ? sizeof(cfg->cache_policy)
+                                        : sizeof(cfg->session_store));
         REQUIRE(2);
         ln = strlen(words[1]);
         if (!ln || ln >= cap) BAD_VALUE();
@@ -1785,6 +1791,36 @@ static int apply_directive(Parser *ps, char **words, int n) {
         snprintf(br->match, sizeof(br->match), "%s", words[1]);
         snprintf(br->replace, sizeof(br->replace), "%s", words[2]);
         br->line = ps->line_no;
+    } else if (!strcmp(words[0], "upstream")) {
+        Route *route;
+        Address parsed;
+        size_t pi, plen;
+        REQUIRE(4);
+        if (!site) site = &cfg->sites[0];
+        plen = strlen(words[1]);
+        if (!plen || plen >= sizeof(route->upstream_protocol)) BAD_VALUE();
+        for (pi = 0; pi < plen; pi++) {
+            unsigned char c = (unsigned char)words[1][pi];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-'))
+                BAD_VALUE();
+        }
+        if (words[2][0] != '/' || address_parse(words[3], &parsed)) BAD_VALUE();
+        if (site->route_count == MF_MAX_ROUTES)
+            FAIL("too many routes for this server block");
+        route = &site->routes[site->route_count++];
+        route->type = ROUTE_UPSTREAM;
+        if (copy_string(route->prefix, sizeof(route->prefix), words[2]))
+            BAD_VALUE();
+        snprintf(route->upstream_protocol, sizeof(route->upstream_protocol),
+                 "%s", words[1]);
+        route->address = parsed;
+        if (route->address.is_hostname) {
+            Address resolved;
+            if (resolver_warm(route->address.host, route->address.port,
+                              &resolved) != 0)
+                BAD_VALUE();
+        }
     } else if (!strcmp(words[0], "proxy") || !strcmp(words[0], "fastcgi") ||
                !strcmp(words[0], "ws")) {
         Route *route = NULL;

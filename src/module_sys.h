@@ -130,6 +130,25 @@ int mf_modules_lb_policy_available(const char *name);
 int mf_modules_lb_select(const char *name, const mf_lb_request *req,
                          const mf_lb_candidate *cands, uint32_t count,
                          uint32_t *selected_index);
+typedef struct MfUpstreamProto MfUpstreamProto;
+
+int mf_modules_upstream_acquire(const char *name, MfUpstreamProto **out);
+void mf_modules_upstream_release(MfUpstreamProto *proto);
+int mf_modules_upstream_build(MfUpstreamProto *proto,
+                              const mf_upstream_request *req,
+                              unsigned char **out, size_t *out_len);
+int mf_modules_upstream_response_open(MfUpstreamProto *proto,
+                                      const mf_upstream_request *req,
+                                      void **state);
+int mf_modules_upstream_response_feed(MfUpstreamProto *proto, void *state,
+                                      const unsigned char *in, size_t in_len,
+                                      unsigned char **out, size_t *out_len,
+                                      int *done);
+int mf_modules_upstream_response_eof(MfUpstreamProto *proto, void *state,
+                                     unsigned char **out, size_t *out_len,
+                                     int *done);
+void mf_modules_upstream_response_close(MfUpstreamProto *proto, void *state);
+
 int mf_modules_cache_store_available(const char *name);
 int mf_modules_cache_store_get(const char *name, uint32_t site_index,
                                const char *key, size_t key_len,

@@ -292,7 +292,7 @@ reload invariant against `test/module_bench_gates.json`:
   **1,441,975** requests, **0** failed responses (211.4 s).
 - `make test-hardening`: 5000-input deterministic ASan/UBSan fuzz-lite across
   HTTP/1, HPACK, HTTP/2, QPACK, HTTP/3, QUIC, recovery, gateway and module
-  config parser; clang static analysis **0 warnings / 66 files (core +
+  config parser; clang static analysis **0 warnings / 74 files (core +
   modules)**; valgrind module load/reload/unload lifecycle **8/8 clean, 0
   errors / 0 definite leaks**; ThreadSanitizer async/admin module smoke **0
   TSan reports**. Optional WASM component/Proxy-Wasm checks are covered by

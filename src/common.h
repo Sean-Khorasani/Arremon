@@ -34,7 +34,7 @@ typedef struct {
     char path[MF_PATH_LEN];      /* unix socket path (is_unix) */
 } Address;
 
-typedef enum { ROUTE_PROXY, ROUTE_FASTCGI, ROUTE_WS } RouteType;
+typedef enum { ROUTE_PROXY, ROUTE_FASTCGI, ROUTE_WS, ROUTE_UPSTREAM } RouteType;
 
 /* Compact secondary upstream of a proxy route pool (the primary target is
  * Route.address; pool[] holds additional targets for round-robin). */
@@ -59,6 +59,7 @@ typedef struct {
     int upstream_tls;         /* 1 = https:// upstream (TLS client) */
     char upstream_sni[MF_NAME_LEN]; /* SNI / verification name ("" = none) */
     int upstream_h2;          /* 1 = h2c:// HTTP/2 prior-knowledge upstream */
+    char upstream_protocol[32]; /* module protocol for ROUTE_UPSTREAM */
     char script[MF_PATH_LEN]; /* optional fixed FastCGI SCRIPT_FILENAME */
     /* Per-route rate limit (0 = disabled). */
     unsigned rl_limit;
@@ -342,6 +343,9 @@ typedef struct {
      * = built-in in-process cache). Providers register via ABI v1.10. */
     char cache_store[64];
     char cache_policy[64];
+    /* Session store provider name (global; "" = none). A module registers
+     * named asynchronous session stores via register_session_store (v1.11). */
+    char session_store[64];
     char run_user[MF_NAME_LEN];   /* optional worker uid/name */
     char run_group[MF_NAME_LEN];  /* optional worker gid/name */
     char chroot_dir[MF_PATH_LEN]; /* optional worker chroot jail */

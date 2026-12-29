@@ -50,6 +50,10 @@ libraries are dependencies of individual modules, never core:
 | `lb_policy` | `modules/lb_policy` | none (least_conn and hash proxy-pool policies) |
 | `cache_disk` | `modules/cache_disk` | `-lpthread` (memory-indexed disk-backed proxy response cache with async writer) |
 | `cache_policy` | `modules/cache_policy` | none (response Cache-Control/Set-Cookie/Vary policies) |
+| `session_redis` | `modules/session_redis` | `-lssl -lcrypto -lpthread` (RESP session store over TCP/TLS on host offload pool) |
+| `scgi` | `modules/scgi` | none (SCGI upstream protocol provider) |
+| `uwsgi` | `modules/uwsgi` | none (uWSGI upstream protocol provider) |
+| `ajp` | `modules/ajp` | none (AJP/1.3 upstream protocol provider) |
 | `wt_echo` | `modules/wt_echo` | none |
 | `wasm` | `modules/wasm` | none for MVP interpreter; optional `libminnow_wasmtime.so` helper (wasmtime 49, built by `make module-wasmtime`) for WASI 0.3 components and Proxy-Wasm |
 | `test_headers` | `modules/test_headers` | fixture used by `test/module_probe.py` |
@@ -61,6 +65,7 @@ libraries are dependencies of individual modules, never core:
 | `test_stream` | `modules/test_stream` | STREAM phase SSE/WebSocket fixture used by `test/module_probe.py` |
 | `test_tls_hello` | `modules/test_tls_hello` | TLS_HELLO phase SNI/ALPN fixture used by `test/module_probe.py` |
 | `test_request_body` | `modules/test_request_body` | non-buffered REQUEST_BODY chunk fixture used by `test/module_probe.py` |
+| `test_session` | `modules/test_session` | session store host API fixture used by `test/module_probe.py` |
 
 ## Configuration
 
@@ -587,6 +592,65 @@ otherwise caches with the site TTL. Policies run synchronously on the event
 loop before storage; returning an error falls back to the core default (cache
 HTTP 200 with the site TTL). Both modules use only public `include/minnow`
 headers plus the shared module config helper.
+
+### `session_redis` — Redis session store provider
+
+```nginx
+module session_redis {
+    host 127.0.0.1
+    port 6379
+    timeout_ms 1000
+    prefix minnow:sess:
+    # username app                 # optional ACL AUTH user
+    # password "secret"            # optional AUTH password (quoted)
+    tls 0                          # 1 = TLS (OpenSSL client in module)
+    tls_verify 1                   # verify peer + hostname when tls 1
+    # tls_ca /etc/ssl/redis-ca.pem # optional PEM CA bundle
+}
+session_store redis
+```
+
+`session_redis` implements the ABI v1.11 `redis` session store provider
+(`register_session_store`). Keys are prefixed with `prefix` and stored via
+RESP `GET`/`SET [EX ttl]`/`DEL`; optional `AUTH` supports password or
+username+password. Every operation runs on the host offload pool (blocking
+sockets bounded by `timeout_ms`) and completes on the event-loop thread, so
+slow or unavailable Redis never blocks request handling; connection failures
+surface as found/ok errors to the consumer. TLS uses an OpenSSL client with
+TLS 1.2+, system or custom CA and hostname verification by default. The
+provider module generation is pinned until the async operation finishes.
+The shared configuration block is global-only; secrets are never logged.
+Downstream modules consume the store through host `session_get`,
+`session_set` and `session_delete` (see `test_session` fixture and
+`test_module_probe.py` checks).
+
+### `scgi`, `uwsgi`, `ajp` — module upstream protocols
+
+```nginx
+module scgi {
+}
+module uwsgi {
+}
+module ajp {
+}
+server {
+    upstream scgi /php-app /run/php/scgi.sock
+    upstream uwsgi /py-app 127.0.0.1:3031
+    upstream ajp /java-app 127.0.0.1:8009
+}
+```
+
+These modules register ABI v1.12 upstream protocol providers
+(`register_upstream_protocol`) for the `upstream <protocol> <prefix> <address>`
+route directive. Each request is encoded into native protocol bytes by the
+module (SCGI netstring CGI environment, uWSGI packet variables, AJP/1.3
+Forward Request with header codes/query attribute and body packets), sent by
+the core `src/upstream.c` backend over TCP/Unix sockets, and the upstream
+response is decoded into a complete HTTP/1.1 response with normalized
+`Content-Length`/`Connection` framing. Modules are declared with global empty
+blocks; unknown protocol names fail config compile. Request bodies are
+buffered for these routes and upstream responses are buffered by the core
+backend (32 MiB response cap); FastCGI/HTTP/1/HTTP/2/WS remain core backends.
 
 ### `wt_echo` — WebTransport handler
 

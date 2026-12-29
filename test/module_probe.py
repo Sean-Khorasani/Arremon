@@ -227,6 +227,386 @@ def echo_handler(method, path, headers, body):
     return 200, {'Content-Type': 'text/plain'}, out
 
 
+class ProtoMock:
+    """SCGI / uWSGI / AJP mock upstream server for module tests."""
+
+    AJP_METHODS = {1: 'OPTIONS', 2: 'GET', 3: 'HEAD', 4: 'POST', 5: 'PUT',
+                   6: 'DELETE', 7: 'TRACE'}
+    AJP_REQ_CODES = {
+        0xA001: 'accept', 0xA002: 'accept-charset', 0xA003: 'accept-encoding',
+        0xA004: 'accept-language', 0xA005: 'authorization',
+        0xA006: 'connection', 0xA007: 'content-type',
+        0xA008: 'content-length', 0xA009: 'cookie', 0xA00A: 'cookie2',
+        0xA00B: 'host', 0xA00C: 'pragma', 0xA00D: 'referer',
+        0xA00E: 'user-agent',
+    }
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.records = []
+        self.errors = []
+        self.stop_flag = False
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self.sock.settimeout(0.2)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.stop_flag:
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _read_exact(self, f, n):
+        data = b''
+        while len(data) < n:
+            chunk = f.read(n - len(data))
+            if not chunk:
+                raise EOFError('short read')
+            data += chunk
+        return data
+
+    @staticmethod
+    def _ajp_str(data, pos):
+        ln = int.from_bytes(data[pos:pos + 2], 'big')
+        pos += 2
+        if ln == 0xFFFF:
+            return '', pos
+        val = data[pos:pos + ln]
+        if pos + ln + 1 > len(data):
+            raise ValueError('ajp string out of bounds')
+        return val.decode('utf-8', 'replace'), pos + ln + 1
+
+    @staticmethod
+    def _ajp_enc_str(data):
+        return len(data).to_bytes(2, 'big') + data + b'\x00'
+
+    def _handle(self, conn):
+        conn.settimeout(3.0)
+        f = conn.makefile('rb')
+        try:
+            if self.mode == 'scgi':
+                self._handle_scgi(conn, f)
+            elif self.mode == 'uwsgi':
+                self._handle_uwsgi(conn, f)
+            else:
+                self._handle_ajp(conn, f)
+        except Exception as e:
+            self.errors.append(repr(e))
+        finally:
+            try:
+                f.close()
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _handle_scgi(self, conn, f):
+        digits = b''
+        while True:
+            c = f.read(1)
+            if not c:
+                raise EOFError('scgi eof')
+            if c == b':':
+                break
+            if not c.isdigit() or len(digits) > 10:
+                raise ValueError('bad netstring length')
+            digits += c
+        ln = int(digits)
+        block = self._read_exact(f, ln)
+        if self._read_exact(f, 1) != b',':
+            raise ValueError('missing netstring comma')
+        parts = block.split(b'\x00')[:-1]
+        env = {}
+        for i in range(0, len(parts), 2):
+            env[parts[i].decode()] = parts[i + 1].decode('utf-8', 'replace')
+        cl = int(env.get('CONTENT_LENGTH', '0'))
+        body = self._read_exact(f, cl) if cl else b''
+        self.records.append({'env': env, 'body': body})
+        rbody = ('scgi:%s:%s:%s:x=%s:body=%s' % (
+            env.get('REQUEST_METHOD'), env.get('PATH_INFO'),
+            env.get('QUERY_STRING'), env.get('HTTP_X_TEST'),
+            body.decode())).encode()
+        conn.sendall(b'Status: 200 OK\r\nContent-Type: text/plain\r\n'
+                     b'X-Upstream: scgi\r\n\r\n' + rbody)
+
+    def _handle_uwsgi(self, conn, f):
+        hdr = self._read_exact(f, 4)
+        if hdr[0] != 0 or hdr[3] != 0:
+            raise ValueError('bad uwsgi packet header')
+        plen = (hdr[1] << 8) | hdr[2]
+        data = self._read_exact(f, plen)
+        env = {}
+        pos = 0
+        while pos + 2 <= plen:
+            kl = data[pos] | (data[pos + 1] << 8)
+            pos += 2
+            k = data[pos:pos + kl].decode()
+            pos += kl
+            vl = data[pos] | (data[pos + 1] << 8)
+            pos += 2
+            v = data[pos:pos + vl].decode('utf-8', 'replace')
+            pos += vl
+            env[k] = v
+        cl = int(env.get('CONTENT_LENGTH', '0'))
+        body = self._read_exact(f, cl) if cl else b''
+        self.records.append({'env': env, 'body': body})
+        rbody = ('uwsgi:%s:%s:%s:x=%s:body=%s' % (
+            env.get('REQUEST_METHOD'), env.get('PATH_INFO'),
+            env.get('QUERY_STRING'), env.get('HTTP_X_TEST'),
+            body.decode())).encode()
+        conn.sendall(b'Status: 201 Created\r\nContent-Type: text/plain\r\n'
+                     b'X-Upstream: uwsgi\r\n\r\n' + rbody)
+
+    def _read_ajp_frame(self, f):
+        hdr = self._read_exact(f, 4)
+        if hdr[0:2] != b'\x12\x34':
+            raise ValueError('bad ajp magic')
+        plen = int.from_bytes(hdr[2:4], 'big')
+        return self._read_exact(f, plen)
+
+    def _handle_ajp(self, conn, f):
+        payload = self._read_ajp_frame(f)
+        if not payload or payload[0] != 2:
+            raise ValueError('not ajp forward request')
+        method_code = payload[1]
+        pos = 2
+        protocol, pos = self._ajp_str(payload, pos)
+        req_uri, pos = self._ajp_str(payload, pos)
+        remote_addr, pos = self._ajp_str(payload, pos)
+        remote_host, pos = self._ajp_str(payload, pos)
+        server_name, pos = self._ajp_str(payload, pos)
+        server_port = int.from_bytes(payload[pos:pos + 2], 'big')
+        pos += 2
+        is_ssl = payload[pos]
+        pos += 1
+        nh = int.from_bytes(payload[pos:pos + 2], 'big')
+        pos += 2
+        headers = {}
+        for _ in range(nh):
+            code = int.from_bytes(payload[pos:pos + 2], 'big')
+            pos += 2
+            if code & 0xFF00 == 0xA000:
+                name = self.AJP_REQ_CODES.get(code, 'code%04x' % code)
+            else:
+                name = payload[pos:pos + code].decode('utf-8', 'replace')
+                pos += code + 1
+            val, pos = self._ajp_str(payload, pos)
+            headers[name.lower()] = val
+        attrs = {}
+        while pos < len(payload):
+            code = payload[pos]
+            pos += 1
+            if code == 0xFF:
+                break
+            if code in (0x05, 0x03, 0x04):
+                val, pos = self._ajp_str(payload, pos)
+                attrs[code] = val
+            elif code == 0x0A:
+                k, pos = self._ajp_str(payload, pos)
+                v, pos = self._ajp_str(payload, pos)
+                attrs[k] = v
+            else:
+                break
+        cl = int(headers.get('content-length', '0'))
+        body = b''
+        while len(body) < cl:
+            frame = self._read_ajp_frame(f)
+            body += frame
+        body = body[:cl]
+        rec = {'method': self.AJP_METHODS.get(method_code, str(method_code)),
+               'protocol': protocol, 'uri': req_uri,
+               'remote_addr': remote_addr, 'remote_host': remote_host,
+               'server_name': server_name, 'server_port': server_port,
+               'ssl': is_ssl, 'headers': headers, 'attrs': attrs,
+               'body': body}
+        self.records.append(rec)
+        rbody = ('ajp:%s:%s:query=%s:x=%s:body=%s' % (
+            rec['method'], req_uri, attrs.get(0x05, headers.get('x-test', '')),
+            headers.get('x-test'), body.decode())).encode()
+        send_headers = (b'\x04' + (201).to_bytes(2, 'big') +
+                        self._ajp_enc_str(b'Created') +
+                        (2).to_bytes(2, 'big') +
+                        (0xA001).to_bytes(2, 'big') +
+                        self._ajp_enc_str(b'text/plain') +
+                        len(b'X-Upstream').to_bytes(2, 'big') +
+                        b'X-Upstream\x00' +
+                        self._ajp_enc_str(b'ajp'))
+        body_chunk = b'\x03' + len(rbody).to_bytes(2, 'big') + rbody
+        end_resp = b'\x05\x00'
+        def frame(p):
+            return b'AB' + len(p).to_bytes(2, 'big') + p
+        conn.sendall(frame(send_headers))
+        time.sleep(0.01)
+        conn.sendall(frame(body_chunk) + frame(end_resp))
+
+    def stop(self):
+        self.stop_flag = True
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+        try:
+            self.thread.join(timeout=1)
+        except Exception:
+            pass
+
+
+class RespStore:
+    """Minimal RESP/Redis mock for session_redis module tests."""
+
+    def __init__(self, ssl_ctx=None, password=None, slow_key_delay=0.0):
+        self.data = {}
+        self.lock = threading.Lock()
+        self.commands = []
+        self.password = password
+        self.slow_key_delay = slow_key_delay
+        self.stop_flag = False
+        raw = socket.socket()
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        raw.bind(('127.0.0.1', 0))
+        raw.listen(32)
+        self.port = raw.getsockname()[1]
+        if ssl_ctx is not None:
+            self.sock = ssl_ctx.wrap_socket(raw, server_side=True)
+        else:
+            self.sock = raw
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        self.sock.settimeout(0.2)
+        while not self.stop_flag:
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        conn.settimeout(2.0)
+        f = conn.makefile('rb')
+        authed = self.password is None
+        try:
+            while not self.stop_flag:
+                line = f.readline()
+                if not line:
+                    break
+                if not line.startswith(b'*'):
+                    break
+                try:
+                    n = int(line[1:].strip())
+                except ValueError:
+                    break
+                args = []
+                ok = True
+                for _ in range(n):
+                    ll = f.readline()
+                    if not ll.startswith(b'$'):
+                        ok = False
+                        break
+                    try:
+                        ln = int(ll[1:].strip())
+                    except ValueError:
+                        ok = False
+                        break
+                    val = f.read(ln)
+                    f.read(2)
+                    if len(val) != ln:
+                        ok = False
+                        break
+                    args.append(val)
+                if not ok or not args:
+                    break
+                with self.lock:
+                    self.commands.append(args)
+                op = args[0].upper()
+                if op == b'AUTH':
+                    given = args[-1]
+                    if (self.password is None or
+                            given == self.password):
+                        authed = True
+                        conn.sendall(b'+OK\r\n')
+                    else:
+                        conn.sendall(b'-ERR invalid password\r\n')
+                    continue
+                if not authed:
+                    conn.sendall(b'-NOAUTH Authentication required\r\n')
+                    continue
+                slow = (b'slow' in args[1] if len(args) > 1 else False)
+                if slow and self.slow_key_delay:
+                    time.sleep(self.slow_key_delay)
+                conn.sendall(self._cmd(args))
+        except Exception:
+            pass
+        try:
+            f.close()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def _cmd(self, args):
+        now = time.time()
+        op = args[0].upper()
+        with self.lock:
+            for k in list(self.data):
+                if self.data[k][1] and self.data[k][1] <= now:
+                    del self.data[k]
+            if op == b'PING':
+                return b'+PONG\r\n'
+            if op == b'SET' and len(args) >= 3:
+                ttl = 0
+                i = 3
+                while i + 1 < len(args):
+                    if args[i].upper() in (b'EX', b'PX'):
+                        try:
+                            ttl = int(args[i + 1])
+                        except ValueError:
+                            ttl = 0
+                        if args[i].upper() == b'PX':
+                            ttl = ttl / 1000.0
+                        break
+                    i += 1
+                self.data[args[1]] = (args[2], now + ttl if ttl else 0)
+                return b'+OK\r\n'
+            if op == b'GET' and len(args) >= 2:
+                item = self.data.get(args[1])
+                if not item:
+                    return b'$-1\r\n'
+                val = item[0]
+                return b'$' + str(len(val)).encode() + b'\r\n' + val + b'\r\n'
+            if op == b'DEL' and len(args) >= 2:
+                n = 1 if self.data.pop(args[1], None) else 0
+                return b':' + str(n).encode() + b'\r\n'
+        return b'-ERR unsupported\r\n'
+
+    def stop(self):
+        self.stop_flag = True
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+        try:
+            self.thread.join(timeout=1)
+        except Exception:
+            pass
+
+
 def base_conf(extra_global='', server_extra='', port=None, tls=False, tls_cert='', tls_key=''):
     p = port or free_port()
     listen = ('tls_listen 127.0.0.1:%d' % p) if tls else ('listen 127.0.0.1:%d' % p)
@@ -904,6 +1284,278 @@ def test_admin_module_verbs():
     check('admin verbs: module reload rejects mismatched module binary name',
           badr.startswith('ERR') and 'does not match' in badr, badr[:200])
     srv.stop()
+
+def test_session_store_module():
+    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_session_redis.so')) or \
+            not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_session.so')):
+        skip('session store modules', 'session_redis/test_session modules not built')
+        return
+    store = RespStore(password=b's3cret', slow_key_delay=0.4)
+    srv = None
+    try:
+        mod = ('module session_redis {\n'
+               '    host 127.0.0.1\n'
+               '    port %d\n'
+               '    timeout_ms 1500\n'
+               '    prefix test:sess:\n'
+               '    password s3cret\n'
+               '}\n'
+               'module test_session {\n'
+               '    path /session\n'
+               '}\n'
+               'session_store redis\n' % store.port)
+        p, conf = base_conf(extra_global=mod)
+        srv = Server(conf, name='sess')
+        if not wait_port(p):
+            check('session_store: server started', False, srv.output()[-300:])
+            return
+
+        def sess(op, key, value=None, ttl=None):
+            h = {'X-Session-Op': op, 'X-Session-Key': key}
+            if value is not None:
+                h['X-Session-Value'] = value
+            if ttl is not None:
+                h['X-Session-Ttl'] = str(ttl)
+            return request(p, '/session', headers=h)
+
+        st, _h, b = sess('set', 's1', 'hello', 30)
+        with store.lock:
+            stored = store.data.get(b'test:sess:s1')
+            auth_seen = any(c and c[0].upper() == b'AUTH' for c in store.commands)
+        check('session_redis: set stores prefixed key/value with AUTH',
+              st == 200 and b == b'OK\n' and stored is not None and
+              stored[0] == b'hello' and auth_seen, (st, b, stored, auth_seen))
+        st, _h, b = sess('get', 's1')
+        check('session_redis: get returns stored value', st == 200 and
+              b == b'FOUND:hello', (st, b))
+        st, _h, b = sess('get', 'missing')
+        check('session_redis: get missing key reports MISS', st == 200 and
+              b == b'MISS\n', (st, b))
+        st, _h, b = sess('del', 's1')
+        with store.lock:
+            gone = b'test:sess:s1' not in store.data
+        st2, _h, b2 = sess('get', 's1')
+        check('session_redis: del removes key and returns MISS on get',
+              st == 200 and b == b'OK\n' and gone and st2 == 200 and
+              b2 == b'MISS\n', (st, b, gone, st2, b2))
+        sess('set', 'ttl1', 'temp', 1)
+        st, _h, b = sess('get', 'ttl1')
+        time.sleep(1.15)
+        st2, _h, b2 = sess('get', 'ttl1')
+        check('session_redis: set TTL expires key',
+              st == 200 and b == b'FOUND:temp' and st2 == 200 and
+              b2 == b'MISS\n', (st, b, st2, b2))
+        # Async offload: a slow Redis GET must not block another request.
+        sess('set', 'slowkey', 'slowval', 30)
+        sess('set', 'fastkey', 'fastval', 30)
+        slow_res = []
+        t = threading.Thread(target=lambda: slow_res.append(
+            sess('get', 'slowkey')))
+        t.start()
+        time.sleep(0.05)
+        t0 = time.time()
+        st, _h, b = sess('get', 'fastkey')
+        fast_dt = time.time() - t0
+        t.join(timeout=3)
+        check('session_redis: slow store does not block event loop',
+              st == 200 and b == b'FOUND:fastval' and fast_dt < 0.25 and
+              slow_res and slow_res[0][2] == b'FOUND:slowval',
+              (st, b, round(fast_dt, 3), slow_res))
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        check('session_redis: module list exposes registered session store',
+              'redis' in lm.get('session_redis', {}).get('session_stores', []),
+              lj[:400])
+        srv.stop()
+        srv = None
+
+        # Error path: stop Redis and confirm 502 + server remains healthy.
+        store.stop()
+        p2, conf2 = base_conf(extra_global=mod, port=free_port())
+        srv = Server(conf2, name='sesserr')
+        if wait_port(p2):
+            st, _h, b = request(p2, '/session', headers={
+                'X-Session-Op': 'get', 'X-Session-Key': 'errkey'})
+            check('session_redis: connection failure returns 502 cleanly',
+                  st == 502 and b in (b'ERR\n', b'ERR immediate\n'), (st, b))
+        else:
+            check('session_redis: error-path server started', False,
+                  srv.output()[-300:])
+        srv.stop()
+        srv = None
+        # TLS option with a self-signed Python Redis mock.
+        cert, key = make_self_signed()
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.load_cert_chain(cert, key)
+        tls_store = RespStore(ssl_ctx=tls_ctx)
+        try:
+            tmod = ('module session_redis {\n'
+                    '    host 127.0.0.1\n'
+                    '    port %d\n'
+                    '    timeout_ms 1500\n'
+                    '    prefix tls:\n'
+                    '    tls 1\n'
+                    '    tls_verify 1\n'
+                    '    tls_ca %s\n'
+                    '}\n'
+                    'module test_session {\n'
+                    '    path /session\n'
+                    '}\n'
+                    'session_store redis\n' % (tls_store.port, cert))
+            p3, conf3 = base_conf(extra_global=tmod)
+            srv = Server(conf3, name='sess-tls')
+            if wait_port(p3):
+                st, _h, b = request(p3, '/session', headers={
+                    'X-Session-Op': 'set', 'X-Session-Key': 't1',
+                    'X-Session-Value': 'tlsval', 'X-Session-Ttl': '30'})
+                st2, _h, b2 = request(p3, '/session', headers={
+                    'X-Session-Op': 'get', 'X-Session-Key': 't1'})
+                check('session_redis: TLS mode stores and fetches session',
+                      st == 200 and b == b'OK\n' and st2 == 200 and
+                      b2 == b'FOUND:tlsval', (st, b, st2, b2))
+            else:
+                check('session_redis: TLS server started', False,
+                      srv.output()[-300:])
+            srv.stop()
+            srv = None
+        finally:
+            tls_store.stop()
+        # Unknown session store rejected at config validation.
+        p4, conf4 = base_conf(extra_global='session_store nope\n',
+                              server_extra='', port=free_port())
+        srv = Server(conf4, name='sessbad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('session_store: unknown store rejected at config compile',
+              rc not in (None, 0) and 'unknown session store' in out,
+              (rc, out[-250:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+        store.stop()
+
+def test_upstream_protocols():
+    needed = ['libminnow_mod_scgi.so', 'libminnow_mod_uwsgi.so',
+              'libminnow_mod_ajp.so']
+    if any(not os.path.exists(os.path.join(MOD_DIR, n)) for n in needed):
+        skip('upstream protocol modules', 'scgi/uwsgi/ajp modules not built')
+        return
+    mocks = {m: ProtoMock(m) for m in ('scgi', 'uwsgi', 'ajp')}
+    srv = None
+    try:
+        mod = ('module scgi {\n}\n'
+               'module uwsgi {\n}\n'
+               'module ajp {\n}\n')
+        routes = ('    upstream scgi /scgi 127.0.0.1:%d\n'
+                  '    upstream uwsgi /uwsgi 127.0.0.1:%d\n'
+                  '    upstream ajp /ajp 127.0.0.1:%d\n' %
+                  (mocks['scgi'].port, mocks['uwsgi'].port,
+                   mocks['ajp'].port))
+        p, conf = base_conf(extra_global=mod, server_extra=routes)
+        srv = Server(conf, name='upstream')
+        if not wait_port(p):
+            check('upstream protocol: server started', False,
+                  srv.output()[-300:])
+            return
+        for proto in ('scgi', 'uwsgi', 'ajp'):
+            st, h, b = request(p, '/%s/hello?a=1' % proto,
+                               headers={'X-Test': 'get-%s' % proto})
+            check('upstream %s: GET forwards method/path/query/header' % proto,
+                  st == (201 if proto == 'uwsgi' or proto == 'ajp' else 200) and
+                  h.get('x-upstream') == proto and
+                  b'%s:GET' % proto.encode() in b and
+                  b'/hello' in b and
+                  ('query=a=1' in b.decode() if proto == 'ajp' else True) and
+                  b'get-%s' % proto.encode() in b, (st, h, b))
+            st, h, b = request(p, '/%s/post?q=2' % proto, method='POST',
+                               body=('body-%s' % proto).encode(),
+                               headers={'X-Test': 'post-%s' % proto,
+                                        'Content-Type': 'text/plain'})
+            check('upstream %s: POST forwards body and content headers' % proto,
+                  st in (200, 201) and h.get('x-upstream') == proto and
+                  b'%s:POST' % proto.encode() in b and
+                  ('body-%s' % proto).encode() in b and
+                  b'post-%s' % proto.encode() in b, (st, h, b))
+        # Validate wire details recorded by the mocks.
+        scgi_rec = mocks['scgi'].records[0]
+        check('upstream scgi: env carries SCGI=1, CONTENT_TYPE and HTTP_*',
+              scgi_rec['env'].get('SCGI') == '1' and
+              scgi_rec['env'].get('REQUEST_METHOD') == 'GET' and
+              scgi_rec['env'].get('HTTP_X_TEST') == 'get-scgi' and
+              mocks['scgi'].records[1]['body'] == b'body-scgi' and
+              mocks['scgi'].records[1]['env'].get('CONTENT_TYPE') == 'text/plain',
+              mocks['scgi'].records[:2])
+        uw_rec = mocks['uwsgi'].records[0]
+        check('upstream uwsgi: packet vars include PATH_INFO/QUERY_STRING',
+              uw_rec['env'].get('PATH_INFO') == '/uwsgi/hello' and
+              uw_rec['env'].get('QUERY_STRING') == 'a=1' and
+              uw_rec['env'].get('HTTP_X_TEST') == 'get-uwsgi' and
+              mocks['uwsgi'].records[1]['body'] == b'body-uwsgi',
+              mocks['uwsgi'].records[:2])
+        ajp_rec = mocks['ajp'].records[0]
+        check('upstream ajp: forward request carries method/uri/query/headers',
+              ajp_rec['method'] == 'GET' and
+              ajp_rec['protocol'] == 'HTTP/1.1' and
+              ajp_rec['uri'] == '/ajp/hello?a=1' and
+              ajp_rec['attrs'].get(0x05) == 'a=1' and
+              ajp_rec['headers'].get('x-test') == 'get-ajp' and
+              mocks['ajp'].records[1]['body'] == b'body-ajp' and
+              mocks['ajp'].records[1]['headers'].get('content-length') == '8',
+              (ajp_rec, mocks['ajp'].records[1]))
+        lj = admin_cmd(srv.sock, 'module list --json')
+        try:
+            lm = {m.get('name'): m for m in json.loads(lj)}
+        except Exception:
+            lm = {}
+        protocols = set()
+        for name in ('scgi', 'uwsgi', 'ajp'):
+            protocols.update(lm.get(name, {}).get('upstream_protocols', []))
+        check('upstream protocol: module list exposes registered protocols',
+              protocols == {'scgi', 'uwsgi', 'ajp'}, (protocols, lj[:400]))
+        check('upstream protocol: mock servers saw no parse errors',
+              all(not m.errors for m in mocks.values()),
+              {k: v.errors for k, v in mocks.items()})
+        srv.stop()
+        srv = None
+
+        p2, conf2 = base_conf(
+            extra_global='module scgi {\n}\n',
+            server_extra='    upstream nope /x 127.0.0.1:%d\n' %
+                         mocks['scgi'].port)
+        srv = Server(conf2, name='upbad', wait=True, expect_fail=True)
+        for _ in range(100):
+            if srv.p.poll() is not None:
+                break
+            time.sleep(0.03)
+        out = srv.output()
+        rc = srv.p.poll()
+        if rc is None:
+            srv.stop()
+            srv = None
+        check('upstream protocol: unknown protocol rejected at config compile',
+              rc not in (None, 0) and 'unknown upstream protocol' in out,
+              (rc, out[-250:]))
+    finally:
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+        for m in mocks.values():
+            m.stop()
 
 
 def test_waf_and_mitm():
@@ -3956,7 +4608,7 @@ def main():
     if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
-    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_waf_and_mitm, test_auth_basic, test_oidc,
+    tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_auth_basic, test_oidc,
              test_extproc, test_ldap, test_regex, test_wasm_module, test_wasmtime_backend, test_request_body_streaming, test_h2_modules, test_async_modules, test_tls_hello_phase, test_request_body_phase, test_stream_phase, test_phases_and_kv, test_cross_worker_reload, test_signed_manifests, test_pkcs11, test_tls_offload_ktls, test_http2_module_client, test_observability_apis, test_otel, test_codecs, test_security_manifest,
              test_acme]
     try:

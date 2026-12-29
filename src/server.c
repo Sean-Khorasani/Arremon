@@ -10966,7 +10966,8 @@ static int quic_h3_dispatch_route(QuicH3Ctx *ctx, const H3Request *req,
         gateway_filter_response(fc);
         return 0;
     }
-    if (route->type == ROUTE_PROXY || route->type == ROUTE_FASTCGI) {
+    if (route->type == ROUTE_PROXY || route->type == ROUTE_FASTCGI ||
+        route->type == ROUTE_UPSTREAM) {
         QuicH3Req *qr;
         size_t h3_rhl = 0, h3_mlen = 0;
         int uph = fc->mod_req ? mf_modules_upstream_hook(fc->mod_req) : 0;
@@ -11010,7 +11011,7 @@ static int quic_h3_dispatch_route(QuicH3Ctx *ctx, const H3Request *req,
             qr->site = fc->site;
             qr->kind = 0;
             qr->fd = -1;
-            qr->upload_stream = early;
+            qr->upload_stream = (route->type == ROUTE_UPSTREAM) ? 0 : early;
             qr->upload_chunked = upload_chunked;
             qr->upload_limit = fc->site->max_body;
             qr->deadline = now_ms() +
@@ -14817,6 +14818,7 @@ static void cfg_commit_pending(PendingReload *p) {
     memcpy(cfg.lb_policy, nc->lb_policy, sizeof(cfg.lb_policy));
     memcpy(cfg.cache_store, nc->cache_store, sizeof(cfg.cache_store));
     memcpy(cfg.cache_policy, nc->cache_policy, sizeof(cfg.cache_policy));
+    memcpy(cfg.session_store, nc->session_store, sizeof(cfg.session_store));
     memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
@@ -15399,6 +15401,7 @@ static void dump_config(FILE *out, const Config *c) {
     if (c->cache_store[0] && strcmp(c->cache_store, "memory"))
         fprintf(out, "cache_store %s\n", c->cache_store);
     if (c->cache_policy[0]) fprintf(out, "cache_policy %s\n", c->cache_policy);
+    if (c->session_store[0]) fprintf(out, "session_store %s\n", c->session_store);
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);
@@ -15654,14 +15657,19 @@ static void dump_config(FILE *out, const Config *c) {
             const Route *rt = &s->routes[k];
             char a[80];
             config_dump_addr(&rt->address, a, sizeof(a));
-            fprintf(out, "    %s %s %s%s", rt->type == ROUTE_PROXY ? "proxy" :
-                    (rt->type == ROUTE_FASTCGI ? "fastcgi" : "ws"),
-                    rt->prefix,
-                    rt->upstream_h2 ? "h2c://" :
-                    (rt->upstream_tls ? "https://" : ""), a);
-            if (rt->type == ROUTE_FASTCGI && rt->script[0])
-                fprintf(out, " %s", rt->script);
-            fputc('\n', out);
+            if (rt->type == ROUTE_UPSTREAM) {
+                fprintf(out, "    upstream %s %s %s\n",
+                        rt->upstream_protocol, rt->prefix, a);
+            } else {
+                fprintf(out, "    %s %s %s%s", rt->type == ROUTE_PROXY ? "proxy" :
+                        (rt->type == ROUTE_FASTCGI ? "fastcgi" : "ws"),
+                        rt->prefix,
+                        rt->upstream_h2 ? "h2c://" :
+                        (rt->upstream_tls ? "https://" : ""), a);
+                if (rt->type == ROUTE_FASTCGI && rt->script[0])
+                    fprintf(out, " %s", rt->script);
+                fputc('\n', out);
+            }
             for (unsigned pk = 0; pk < rt->pool_count && rt->type == ROUTE_PROXY; pk++) {
                 Address pa;
                 char pbuf[80];
@@ -15900,13 +15908,21 @@ int main(int argc, char **argv) {
     if (!cfg.shutdown_grace) cfg.shutdown_grace = 10;
     {
         int need_mod_validate = cfg.mod_block_count != 0 ||
+            ({ int up = 0; unsigned si, ri;
+               for (si = 0; si < cfg.site_count && !up; si++)
+                   for (ri = 0; ri < cfg.sites[si].route_count; ri++)
+                       if (cfg.sites[si].routes[ri].type == ROUTE_UPSTREAM)
+                           up = 1;
+               up; }) ||
             (cfg.lb_policy[0] && strcmp(cfg.lb_policy, "round_robin") &&
              strcmp(cfg.lb_policy, "rr") && strcmp(cfg.lb_policy, "builtin")) ||
             (cfg.cache_store[0] && strcmp(cfg.cache_store, "memory") &&
              strcmp(cfg.cache_store, "mem") && strcmp(cfg.cache_store, "builtin")) ||
             (cfg.cache_policy[0] && strcmp(cfg.cache_policy, "none") &&
              strcmp(cfg.cache_policy, "default") &&
-             strcmp(cfg.cache_policy, "builtin"));
+             strcmp(cfg.cache_policy, "builtin")) ||
+            (cfg.session_store[0] && strcmp(cfg.session_store, "none") &&
+             strcmp(cfg.session_store, "builtin"));
         if (need_mod_validate &&
             mf_modules_validate_fork(&cfg, err, sizeof(err))) {
             fprintf(stderr, "module error: %s\n", err);
