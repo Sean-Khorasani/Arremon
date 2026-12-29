@@ -6,7 +6,7 @@ against no Minnow object files or internal headers.
 
 ## Versioning
 
-* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 5` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering).
+* `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 7` (v1.1 appended async completion APIs; v1.2 appended authn/authz/upstream phase callbacks and shared KV host APIs; v1.3 adds the STREAM phase for streaming HTTP bodies/WebSocket frames; v1.4 added the TLS_HELLO phase; v1.5 adds the non-buffered REQUEST_BODY phase and H2 extended-CONNECT WebSocket frame filtering; v1.6 adds `http_request_ex` with h2c/TLS-ALPN-h2 HTTP/2, pooling, streaming callbacks and cancellation; v1.7 adds the shared SHM arena, shared module metrics, trace context/spans and audit-event APIs).
 * Entry point: `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
   `NULL` when it does not support the host major/minor.
@@ -54,6 +54,31 @@ against no Minnow object files or internal headers.
   `b64url_encode/decode`);
 * blocking HTTP client (`http_request`, `http_response_free`) for module
   loader/background threads only (never call inside an event-loop hook);
+  `http_request_ex` adds `http://`/`https://` (HTTP/1.1 or upgraded via
+  `MF_HTTP_FLAG_HTTP2`), `h2c://` (cleartext HTTP/2 prior knowledge), and
+  `h2://` (TLS with ALPN h2 required), plus CA-file/insecure TLS options,
+  per-worker pooled HTTP/2 connections, HPACK (including dynamic table size
+  updates), request/response flow control, GOAWAY retirement/stale retry,
+  `on_status/on_header/on_body/on_trailer` streaming callbacks,
+  `timeout_ms`, and cooperative `cancel_flag` cancellation;
+* shared-memory arena (`shm_alloc`, `shm_free`, `shm_offset`, `shm_ptr`,
+  `shm_size`, `shm_used`, `shm_lock`, `shm_unlock`): one per-instance SHM
+  segment (`module_shm_size`, default 8 MiB) shared by all workers, with
+  16-byte aligned allocations, block coalescing, exhaustion returning NULL,
+  offset conversion and process-shared spinlock helpers;
+* shared metrics (`metric_register`, `metric_add`, `metric_set`,
+  `metric_observe`, `metric_get`): counter/gauge/histogram series with static
+  labels, aggregated in SHM across workers and rendered on the Prometheus
+  endpoint as `minnow_module_<name>` (histograms include `_bucket`, `_sum`,
+  `_count`; default latency buckets in seconds);
+* trace context and spans (`trace_context`, `trace_format`,
+  `trace_inject_upstream`, `trace_span_start`, `trace_span_end`,
+  `trace_span_count`, `trace_span_get`): W3C traceparent/tracestate
+  extraction or generation per request, formatted traceparent injection into
+  proxy/FastCGI upstream headers, child spans with start/end timestamps and
+  status, queryable on the request;
+* audit logging (`audit_event`): JSONL records appended to global `audit_log`
+  with timestamp, module name, event/detail and request client/method/path;
 * external crypto provider dispatch (`crypto_sign`, `crypto_verify`);
 * WebTransport helpers (`wt_open_stream`, `wt_send_stream`,
   `wt_send_datagram`) valid inside `mf_wt_ops` callbacks;
