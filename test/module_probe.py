@@ -477,6 +477,7 @@ def test_admin_module_verbs():
 """
     p, conf = base_conf(extra_global=mod,
                         server_extra='    proxy /api 127.0.0.1:%d\n' % bp)
+    conf = conf.replace('workers 1', 'workers 2')
     srv = Server(conf, name='adminverbs')
     if not wait_port(p):
         check('admin verbs: server started', False, srv.output()[-300:])
@@ -509,15 +510,137 @@ def test_admin_module_verbs():
     check('admin verbs: module validate missing file returns ERR',
           vb.startswith('ERR'), vb[:200])
     ul = admin_cmd(srv.sock, 'module unload test_headers')
-    ld = admin_cmd(srv.sock, 'module load ' + so)
-    check('admin verbs: module load/unload explain config-driven scope',
-          ul.startswith('ERR') and 'config' in ul and ld.startswith('ERR') and
-          'config' in ld, (ul, ld))
+    check('admin verbs: module unload refuses a configured module',
+          ul.startswith('ERR') and 'config' in ul, ul[:200])
+    ld_conf = admin_cmd(srv.sock, 'module load ' + so)
+    check('admin verbs: module load refuses a module already referenced by config',
+          ld_conf.startswith('ERR') and 'config' in ld_conf, ld_conf[:200])
+    # Actual admin load of an unreferenced module from a copy outside module_dir.
+    odir = os.path.join(TMP, 'overlay-kv')
+    os.makedirs(odir, exist_ok=True)
+    ksrc = os.path.join(MOD_DIR, 'libminnow_mod_test_kv.so')
+    kdst = os.path.join(odir, 'libminnow_mod_test_kv.so')
+    shutil.copyfile(ksrc, kdst)
+    shutil.copyfile(ksrc + '.manifest', kdst + '.manifest')
+    ld = admin_cmd(srv.sock, 'module load ' + kdst)
+    lj = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm = {m.get('name'): m for m in json.loads(lj)}
+    except Exception:
+        lm = {}
+    kv = lm.get('test_kv', {})
+    check('admin verbs: module load activates unreferenced module in all workers',
+          ld.startswith('OK module test_kv loaded') and
+          kv.get('configured') is False and kv.get('id') == 'org.minnow.test.kv',
+          (ld, kv))
+    kinfo = admin_cmd(srv.sock, 'module info test_kv')
+    check('admin verbs: loaded module info shows unconfigured status and overlay path',
+          'configured=0' in kinfo and odir in kinfo, kinfo[:400])
+    r = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    time.sleep(0.25)
+    lj2 = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm2 = {m.get('name'): m for m in json.loads(lj2)}
+    except Exception:
+        lm2 = {}
+    check('admin verbs: admin-loaded module survives config reload',
+          r.startswith('OK') and lm2.get('test_kv', {}).get('configured') is False,
+          (r, lj2[:300]))
+    # Kill all workers; restarted workers must reload the committed overlay
+    # from SHM during startup (P7 worker-kill/restart path).
+    badf = os.path.join(odir, 'broken.so')
+    with open(badf, 'wb') as f:
+        f.write(b'not a shared object with a valid manifest')
+    badld = admin_cmd(srv.sock, 'module load ' + badf)
+    check('admin verbs: invalid module load aborts cleanly and keeps registry',
+          badld.startswith('ERR') and
+          'test_kv' in admin_cmd(srv.sock, 'module list'), badld[:200])
+    try:
+        kids = subprocess.check_output(['pgrep', '-P', str(srv.p.pid)]).decode().split()
+        oldkids = set(kids)
+        for kp in kids:
+            try: os.kill(int(kp), 9)
+            except OSError: pass
+        restarted = False
+        for _ in range(120):
+            time.sleep(0.04)
+            try:
+                nk = subprocess.check_output(['pgrep', '-P', str(srv.p.pid)]).decode().split()
+            except subprocess.CalledProcessError:
+                nk = []
+            if len(nk) >= 2 and not (set(nk) & oldkids):
+                restarted = True
+                break
+        time.sleep(0.25)
+        after = admin_cmd(srv.sock, 'module list --json') if restarted else ''
+        try:
+            akv = {m.get('name'): m for m in json.loads(after)}
+        except Exception:
+            akv = {}
+        check('admin verbs: restarted workers recover committed admin overlay from SHM',
+              restarted and akv.get('test_kv', {}).get('configured') is False,
+              (restarted, after[:300]))
+    except Exception as e:
+        check('admin verbs: restarted workers recover committed admin overlay from SHM',
+              False, repr(e))
+    # Config block now references test_kv by name; build_modset must resolve it
+    # through the admin overlay path even though it is outside module_dir.
+    kvmod = mod + """module test_kv {
+    op incr
+}
+"""
+    conf_kv = base_conf(extra_global=kvmod, port=p,
+                        server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+    conf_kv = conf_kv.replace('workers 1', 'workers 2')
+    with open(srv.conf, 'w') as f:
+        f.write(conf_kv.replace('@ADMIN@', srv.sock))
+    r2 = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    time.sleep(0.35)
+    lj3 = admin_cmd(srv.sock, 'module list --json')
+    try:
+        lm3 = {m.get('name'): m for m in json.loads(lj3)}
+    except Exception:
+        lm3 = {}
+    check('admin verbs: config reload uses admin-loaded module by name',
+          r2.startswith('OK') and lm3.get('test_kv', {}).get('configured') is True and
+          (lm3.get('test_kv', {}).get('filters') or [{}])[0].get('sites', 0) >= 1,
+          (r2, lj3[:400]))
+    ul2 = admin_cmd(srv.sock, 'module unload test_kv')
+    check('admin verbs: configured overlay module cannot be unloaded',
+          ul2.startswith('ERR') and 'config' in ul2, ul2[:200])
+    # Remove the block and reload: overlay entry becomes unconfigured again,
+    # then module unload removes it.
+    conf_back = base_conf(extra_global=mod, port=p,
+                          server_extra='    proxy /api 127.0.0.1:%d\n' % bp)[1]
+    conf_back = conf_back.replace('workers 1', 'workers 2')
+    with open(srv.conf, 'w') as f:
+        f.write(conf_back.replace('@ADMIN@', srv.sock))
+    r3 = admin_cmd(srv.sock, 'reload ' + srv.conf)
+    time.sleep(0.3)
+    ul3 = admin_cmd(srv.sock, 'module unload test_kv')
+    lj4 = admin_cmd(srv.sock, 'module list --json')
+    try:
+        names4 = [m.get('name') for m in json.loads(lj4)]
+    except Exception:
+        names4 = []
+    check('admin verbs: module unload removes unreferenced admin-loaded module',
+          r3.startswith('OK') and ul3.startswith('OK module test_kv unloaded') and
+          'test_kv' not in names4 and 'test_headers' in names4,
+          (r3, ul3, names4))
     r = admin_cmd(srv.sock, 'module reload ' + srv.conf)
     time.sleep(0.25)
     st, h, b = request(p, '/api/echo')
     check('admin verbs: module reload aliases atomic config/module reload',
           r.startswith('OK') and st == 200, (r, st, b[:120]))
+    rr = admin_cmd(srv.sock, 'module reload test_headers ' + so)
+    time.sleep(0.25)
+    st2, h2, b2 = request(p, '/api/echo')
+    check('admin verbs: module reload <name> <path> hot-reloads a configured module',
+          rr.startswith('OK module test_headers reloaded') and st2 == 200,
+          (rr, st2, b2[:120]))
+    badr = admin_cmd(srv.sock, 'module reload test_headers ' + kdst)
+    check('admin verbs: module reload rejects mismatched module binary name',
+          badr.startswith('ERR') and 'does not match' in badr, badr[:200])
     srv.stop()
 
 
