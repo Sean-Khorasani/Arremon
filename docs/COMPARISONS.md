@@ -1,6 +1,6 @@
 # Comparisons
 
-These notes compare Arremon 0.8.1 with mature projects that overlap part of
+These notes compare Arremon with mature projects that overlap part of
 its scope. They are engineering guidance, not benchmarks or compatibility
 promises. nginx, Caddy, HAProxy, Envoy and Traefik each span multiple versions,
 build options and module ecosystems; confirm the exact capabilities of the

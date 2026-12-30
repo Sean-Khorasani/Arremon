@@ -86,6 +86,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=${{ matrix.name }}
@@ -95,8 +97,9 @@ jobs:
         if: matrix.name != 'llm-guard' && github.event_name != 'push'
         run: |
           IMG="arremon-ci-${{ matrix.name }}:test"
-          docker build -f "${{ matrix.dockerfile }}" -t "$IMG" .
-          docker run --rm --entrypoint /usr/local/bin/arremon "$IMG" --version | grep 'arremon 0.8'
+          V=$(sed -n 's/^#define MF_VERSION "\([^"]*\)".*/\1/p' src/common.h | head -n1)
+          docker build --build-arg VERSION="$V" -f "${{ matrix.dockerfile }}" -t "$IMG" .
+          docker run --rm --entrypoint /usr/local/bin/arremon "$IMG" --version | grep "arremon $V"
           if [ "${{ matrix.name }}" = "full" ]; then
             docker run --rm --entrypoint sh "$IMG" -c 'test -f /usr/local/lib/arremon/modules/libarremon_mod_waf.so && test -f /usr/local/include/arremon/module.h'
           fi

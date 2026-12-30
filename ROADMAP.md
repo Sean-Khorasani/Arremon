@@ -5,8 +5,9 @@ based on security, user feedback and maintainer capacity.
 
 ## Current: 0.8.x (Arremon rename + LLM/MCP guardrail)
 
-- 0.8.1 is the first Arremon release (renamed from Minnow), adding the
-  `llm_guard` native module and 18-case `examples/llm-guard` lab/bundle.
+- The 0.8.x line is the first Arremon release line (renamed from Minnow),
+  adding the `llm_guard` native module and 18-case `examples/llm-guard`
+  lab/bundle.
 - Promotion/distribution foundations: static docs website, Docker/Compose
   images, packaging recipes, reproducible benchmarks and technical papers.
 

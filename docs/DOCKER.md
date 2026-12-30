@@ -15,25 +15,28 @@ stage. No host C toolchain is required.
 
 ```sh
 # Minimal image
-docker build -t arremon:0.8.1 .
-docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:0.8.1
+docker build -t arremon:x.y.z .
+docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:x.y.z
 curl -sS http://127.0.0.1:8080/ | head
 
 # Full modules image
-docker build -f Dockerfile.full -t arremon:0.8.1-full .
+docker build -f Dockerfile.full -t arremon:x.y.z-full .
 docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
   --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
-  arremon:0.8.1-full
+  arremon:x.y.z-full
 
 # LLM/MCP guardrail lab
-docker build -f Dockerfile.llm-guard -t arremon:0.8.1-llm-guard .
+docker build -f Dockerfile.llm-guard -t arremon:x.y.z-llm-guard .
 docker run --rm -p 8100:8100 -p 8101:8101 -p 8102:8102 \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   --tmpfs /var/lib/arremon/llm-guard:rw,noexec,nosuid,size=64m,uid=10001,gid=10001,mode=0755 \
   --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
-  arremon:0.8.1-llm-guard
+  arremon:x.y.z-llm-guard
 # dashboard: http://localhost:8100/ (enforce), :8101/ (observe), :8102/ (direct)
 ```
+
+Replace `x.y.z` in the image tags above with the release version you want to
+build or pull.
 
 ## Compose recipes
 
@@ -74,8 +77,10 @@ expose it to untrusted networks.
   `/__arremon_health` on port 8100.
 - **Signals:** `STOPSIGNAL SIGTERM`; the server performs graceful shutdown.
 - **Labels:** images carry OCI labels (title, description, source, version,
-  license, variant). CI builds attach BuildKit provenance and SBOM attestations
-  in the publish workflow.
+  license, variant). The runtime stage accepts `--build-arg VERSION=x.y.z`
+  (the CI workflow passes the version from `src/common.h` automatically;
+  manual builds default to `dev`). CI builds attach BuildKit provenance and
+  SBOM attestations in the publish workflow.
 - **Config:** the default `arremon.conf` and sample site are installed under
   `/etc/arremon/`. Provide a custom config by mounting it at
   `/etc/arremon/arremon.conf` and overriding the entrypoint arguments:
@@ -88,7 +93,7 @@ expose it to untrusted networks.
     -v "$PWD/site:/srv/site:ro" \
     --tmpfs /tmp --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
     --read-only \
-    arremon:0.8.1 /etc/arremon/custom.conf
+    arremon:x.y.z /etc/arremon/custom.conf
   ```
 
   Mounted configurations must use paths that exist inside the container and
@@ -164,13 +169,13 @@ blocked prompt-injection request (`403`, rule `LLM01-001`) plus the observe
 listener (`200`). Compose files are syntax-validated with
 `docker compose config --quiet`.
 
-The local test host used for the 0.8.1 release validated `linux/amd64`.
+Local release testing validated `linux/amd64`.
 `linux/arm64` images are built in CI with QEMU when the workflow runs; if you
 need to cross-build locally:
 
 ```sh
 docker buildx create --use --name arremon-builder
-docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile -t arremon:0.8.1 .
+docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile -t arremon:x.y.z .
 ```
 
 ## Security notes

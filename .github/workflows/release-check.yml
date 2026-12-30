@@ -51,9 +51,11 @@ jobs:
           expect("packaging/alpine/APKBUILD", f"pkgver={ver}")
           expect("packaging/nix/default.nix", f'version = "{ver}"')
           expect("packaging/snap/snapcraft.yaml", f"version: '{ver}'")
-          expect("Dockerfile", f'org.opencontainers.image.version="{ver}"')
-          expect("Dockerfile.full", f'org.opencontainers.image.version="{ver}"')
-          expect("Dockerfile.llm-guard", f'org.opencontainers.image.version="{ver}"')
+          for df in ("Dockerfile", "Dockerfile.full", "Dockerfile.llm-guard"):
+              expect(df, 'ARG VERSION=dev')
+              expect(df, 'org.opencontainers.image.version="${VERSION}"')
+          expect(".github/workflows/docker.yml", "steps.version.outputs.version")
+          expect(".github/workflows/docker.yml", "build-args:")
           tag = os.environ.get("GITHUB_REF", "")
           if tag.startswith("refs/tags/"):
               name = tag[len("refs/tags/"):]

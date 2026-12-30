@@ -30,8 +30,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "website" / "dist"
 BASE_URL = "https://sean-khorasani.github.io/Arremon/"
 REPO_URL = "https://github.com/Sean-Khorasani/Arremon"
-RELEASE_URL = f"{REPO_URL}/releases/tag/v0.8.1"
-RELEASE_DOWNLOAD = f"{REPO_URL}/releases/download/v0.8.1"
 SITE_TITLE = "Arremon"
 SITE_DESCRIPTION = (
     "Arremon is a compact C11 web server and reverse proxy for modern protocols: "
@@ -44,10 +42,14 @@ DEFAULT_DATE = "2026-12-30"
 def version() -> str:
     text = (ROOT / "src" / "common.h").read_text(errors="replace")
     m = re.search(r'#define\s+MF_VERSION\s+"([^"]+)"', text)
-    return m.group(1) if m else "0.8.1"
+    if not m:
+        raise RuntimeError("cannot determine MF_VERSION from src/common.h")
+    return m.group(1)
 
 
 VERSION = version()
+RELEASE_URL = f"{REPO_URL}/releases/tag/v{VERSION}"
+RELEASE_DOWNLOAD = f"{REPO_URL}/releases/download/v{VERSION}"
 
 
 # ---------------------------------------------------------------------------
@@ -860,7 +862,6 @@ class Site:
     <a class="brand" href="{rel or './'}" aria-label="Arremon home">
       <img src="{rel}assets/img/logo-mark.svg" alt="" width="34" height="34">
       <span class="brand-name">Arremon</span>
-      <span class="brand-version">v{VERSION}</span>
     </a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
     <nav id="primary-nav" class="primary-nav" aria-label="Primary">
@@ -880,7 +881,7 @@ class Site:
   <div class="footer-inner">
     <div class="footer-brand">
       <img src="{rel}assets/img/logo-mark.svg" alt="" width="28" height="28">
-      <div><strong>Arremon {VERSION}</strong><br><span class="muted">Apache-2.0 · formerly Minnow</span></div>
+      <div><strong>Arremon</strong><br><span class="muted">Apache-2.0 · formerly Minnow</span></div>
     </div>
     <div class="footer-cols">
       <div><div class="footer-h">Project</div>
@@ -926,7 +927,6 @@ class Site:
                     {
                         "@type": "SoftwareApplication",
                         "name": "Arremon",
-                        "softwareVersion": VERSION,
                         "applicationCategory": "DeveloperApplication",
                         "operatingSystem": "Linux",
                         "programmingLanguage": "C",
@@ -1088,18 +1088,18 @@ class Builder:
 <section class="hero">
   <div class="hero-inner">
     <div class="hero-copy">
-      <div class="eyebrow">v{VERSION} · first release as Arremon</div>
+      <div class="eyebrow">Open source · C11 · Apache-2.0</div>
       <h1>A compact C11 web server &amp; reverse proxy for modern protocols.</h1>
       <p class="lead">One small binary for HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS 1.2/1.3, static delivery, reverse proxy, FastCGI, WebSocket/SSE, API gateway, verified native modules, WebAssembly filters and zero-downtime reloads.</p>
       <div class="hero-cta">
-        <a class="btn primary" href="{rel('downloads/')}">Download {VERSION}</a>
+        <a class="btn primary" href="{rel('downloads/')}">Download latest</a>
         <a class="btn" href="{rel('docs/')}">Read the docs</a>
         <a class="btn ghost" href="{REPO_URL}" rel="noopener">GitHub ↗</a>
       </div>
       <div class="hero-badges">
         <span class="pill">Apache-2.0</span><span class="pill">Linux · C11</span>
-        <span class="pill">4 build variants</span><span class="pill">13 example bundles</span>
-        <span class="pill">1,010 tests passing</span>
+        <span class="pill">Native modules</span><span class="pill">WASM filters</span>
+        <span class="pill">CI tested</span>
       </div>
     </div>
     <div class="hero-demo">
@@ -1107,13 +1107,12 @@ class Builder:
         <div class="terminal-bar"><span></span><span></span><span></span><em>terminal</em></div>
         <pre><code><span class="prompt">$</span> make
 <span class="prompt">$</span> ./arremon --version
-arremon {VERSION} (TLS: mbedTLS 3.6.5)
+arremon x.y.z (TLS: mbedTLS 3.6.5)
 <span class="prompt">$</span> ./arremon arremon.conf
 listening on 0.0.0.0:8080
 <span class="prompt">$</span> ./arremon status
 workers 1 · keep-alive · 200 OK</code></pre>
       </div>
-      <img class="hero-shot" src="{rel('assets/img/screenshots/site-home.png')}" alt="Arremon documentation website" loading="lazy" onerror="this.style.display='none'">
     </div>
   </div>
 </section>
@@ -1141,7 +1140,7 @@ workers 1 · keep-alive · 200 OK</code></pre>
 
 <section class="section alt">
   <div class="section-inner">
-    <div class="section-head"><h2>New in {VERSION}: LLM/MCP guardrail lab</h2>
+    <div class="section-head"><h2>LLM/MCP guardrail lab</h2>
     <p>The native <code>llm_guard</code> module and a deterministic 18-case lab compare direct, observe and enforce listeners.</p></div>
     <div class="split">
       <figure class="shot">
@@ -1212,7 +1211,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
         <h3>Benchmarks and reports</h3>
         <ul class="link-list">
           <li><a href="{rel('docs/benchmarks/')}">Benchmarks methodology &amp; workloads</a></li>
-          <li><a href="{rel('papers/benchmark-report/')}">Benchmark report (0.8.1, measured on this host)</a></li>
+          <li><a href="{rel('papers/benchmark-report/')}">Benchmark report (measured on this host)</a></li>
           <li><a href="{rel('papers/whitepaper/')}">Technical whitepaper</a></li>
           <li><a href="{rel('papers/security-whitepaper/')}">Security whitepaper</a></li>
           <li><a href="{rel('papers/abi-wasm-paper/')}">Native ABI + WASM extension paper</a></li>
@@ -1250,7 +1249,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
   <div class="section-inner">
     <div class="section-head"><h2>Distribute &amp; deploy</h2><p>Release archives, Debian/RPM packages, Docker images, packaging recipes and verified checksums.</p></div>
     <div class="feature-grid three">
-      <article class="feature"><h3>Releases</h3><p>4 binary variants (vendored mbedTLS + OpenSSL builds), 13 example bundles, 4 packages and SHA-256 checksums on GitHub.</p><a class="btn" href="{rel('downloads/')}">Download {VERSION}</a></article>
+      <article class="feature"><h3>Releases</h3><p>Linux binary variants (vendored mbedTLS + OpenSSL builds), self-contained example bundles, packages, SHA-256 checksums and SBOM on GitHub.</p><a class="btn" href="{rel('downloads/')}">Download latest</a></article>
       <article class="feature"><h3>Containers</h3><p>Minimal, full-module and llm-guard images with multi-stage builds, non-root UID 10001 and read-only friendly defaults.</p><a class="btn" href="{rel('docs/docker/')}">Docker guide</a></article>
       <article class="feature"><h3>Packaging</h3><p>Homebrew, AUR, Alpine, Nix, Snap/Flatpak recipes plus local apt/yum repo builders and release verification scripts.</p><a class="btn" href="{rel('docs/testing/')}">Verify release</a></article>
     </div>
@@ -1292,13 +1291,13 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
             groups_html += ('<section class="section tight"><h2>More guides</h2><div class="card-grid">' +
                             "".join(self.page_card("docs/", p.route, p.title, p.summary) for p in rest) + "</div></section>")
         content = f'''<div class="page-head"><div class="breadcrumbs"><a href="{self.rel('docs/', '')}">Home</a> / Docs</div>
-<h1>Documentation</h1><p class="lead">Reference, operations, modules, security and project guides for Arremon {VERSION}.</p></div>
+<h1>Documentation</h1><p class="lead">Reference, operations, modules, security and project guides for Arremon.</p></div>
 <div class="section-inner">{groups_html}
 <section class="section tight"><h2>Content collections</h2><div class="card-grid">
-{self.page_card("docs/", "tutorials/", "Tutorials", "12 tested cookbook guides: static sites, reverse proxy, Docker, TLS/ACME, PKCS#11, WAF, WebSocket/SSE/HTTP3, WASM and more.")}
+{self.page_card("docs/", "tutorials/", "Tutorials", "Tested cookbook guides: static sites, reverse proxy, Docker, TLS/ACME, PKCS#11, WAF, WebSocket/SSE/HTTP3, WASM and more.")}
 {self.page_card("docs/", "comparisons/", "Comparisons", "Honest feature comparisons with nginx, Caddy, HAProxy, Envoy/Traefik and migration guidance.")}
 {self.page_card("docs/", "papers/", "Papers & reports", "Technical whitepaper, security whitepaper, ABI/WASM paper, benchmark report and artifact appendix.")}
-{self.page_card("docs/", "examples/", "Examples", "22 runnable local projects from core-only static serving to WAF, HSM, WASM and LLM guardrails.")}
+{self.page_card("docs/", "examples/", "Examples", "Runnable local projects from core-only static serving to WAF, HSM, WASM and LLM guardrails.")}
 </div></section>
 </div>'''
         self.write_page("docs/", "Documentation", "Arremon documentation index: configuration, architecture, modules, operations, security, testing and benchmarks.", content, section="docs")
@@ -1368,7 +1367,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
   <figure class="shot"><img src="{rel('assets/img/screenshots/llm-guard-blocked.png')}" alt="Blocked prompt injection request in enforce mode" loading="lazy"></figure>
 </div>
 </section></div>'''
-        content = f'<div class="page-head"><h1>Press Kit</h1><p class="lead">Factual boilerplate, brand assets and screenshots for writing about Arremon {VERSION}.</p></div>' + body + gallery
+        content = f'<div class="page-head"><h1>Press Kit</h1><p class="lead">Factual boilerplate, brand assets and screenshots for writing about Arremon.</p></div>' + body + gallery
         self.write_page("press/", "Press kit", "Arremon press kit: boilerplate, fact sheet, brand guide, logos and screenshots.", content, section="press", page=press_readme)
 
         # Examples index
@@ -1471,7 +1470,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
             ("Governance", "community/governance/", "How decisions, releases and maintainership work."),
             ("Maintainers", "community/maintainers/", "Current maintainer and areas of ownership."),
             ("Roadmap", "roadmap/", "Honest near- and medium-term priorities and non-goals."),
-            ("Good first issues", "docs/good-first-issues/", "14 concrete starter tasks for new contributors."),
+            ("Good first issues", "docs/good-first-issues/", "Concrete starter tasks for new contributors."),
             ("Security policy", "security/", "Supported versions and private vulnerability reporting."),
             ("Community guide", "docs/community/", "Contribution paths, triage labels and release cadence."),
             ("Trademarks", "community/trademarks/", "Arremon name and logo usage guidelines."),
@@ -1490,10 +1489,10 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
     def render_downloads(self) -> None:
         rel0 = lambda t: self.site.rel_to("downloads/", t)
         variants = [
-            ("Linux x86_64 · static mbedTLS 3.6.5", "arremon-0.8.1-linux-x86_64-mbedtls-3.6.5-static.zip", "Recommended default. Self-contained mbedTLS build, no runtime TLS library dependency."),
-            ("Linux x86_64 · OpenSSL 3.0.13 dynamic", "arremon-0.8.1-linux-x86_64-openssl-3.0.13-dynamic.zip", "Links system OpenSSL 3.x libraries."),
-            ("Linux x86_64 · OpenSSL 4.1.1 dynamic", "arremon-0.8.1-linux-x86_64-openssl-4.1.1-dynamic.zip", "OpenSSL 4.1.1 shared libraries; supports newer PQ/QUIC/ECH features where available."),
-            ("Linux x86_64 · OpenSSL 4.1.1 zlib dynamic", "arremon-0.8.1-linux-x86_64-openssl-4.1.1-zlib-dynamic.zip", "OpenSSL 4.1.1 plus zlib for dynamic gzip."),
+            ("Linux x86_64 · static mbedTLS 3.6.5", f"arremon-{VERSION}-linux-x86_64-mbedtls-3.6.5-static.zip", "Recommended default. Self-contained mbedTLS build, no runtime TLS library dependency."),
+            ("Linux x86_64 · OpenSSL 3.0.13 dynamic", f"arremon-{VERSION}-linux-x86_64-openssl-3.0.13-dynamic.zip", "Links system OpenSSL 3.x libraries."),
+            ("Linux x86_64 · OpenSSL 4.1.1 dynamic", f"arremon-{VERSION}-linux-x86_64-openssl-4.1.1-dynamic.zip", "OpenSSL 4.1.1 shared libraries; supports newer PQ/QUIC/ECH features where available."),
+            ("Linux x86_64 · OpenSSL 4.1.1 zlib dynamic", f"arremon-{VERSION}-linux-x86_64-openssl-4.1.1-zlib-dynamic.zip", "OpenSSL 4.1.1 plus zlib for dynamic gzip."),
         ]
         bundles = [
             "static-site", "core-only", "modular-static", "llm-guard", "embedded-waf",
@@ -1501,27 +1500,27 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
             "zero-downtime-reload", "web-app", "api-gateway", "reverse-proxy",
         ]
         pkgs = [
-            ("arremon_0.8.1_amd64.deb", "Debian/Ubuntu full package"),
-            ("arremon-minimal_0.8.1_amd64.deb", "Debian/Ubuntu minimal package"),
-            ("arremon-0.8.1-1.x86_64.rpm", "RPM full package"),
-            ("arremon-minimal-0.8.1-1.x86_64.rpm", "RPM minimal package"),
+            (f"arremon_{VERSION}_amd64.deb", "Debian/Ubuntu full package"),
+            (f"arremon-minimal_{VERSION}_amd64.deb", "Debian/Ubuntu minimal package"),
+            (f"arremon-{VERSION}-1.x86_64.rpm", "RPM full package"),
+            (f"arremon-minimal-{VERSION}-1.x86_64.rpm", "RPM minimal package"),
         ]
         vrows = "".join(f'<tr><td><strong>{html.escape(label)}</strong><br><span class="muted">{html.escape(desc)}</span></td>'
                         f'<td><a href="{RELEASE_DOWNLOAD}/{name}">{name}</a></td></tr>' for label, name, desc in variants)
-        brows = "".join(f'<tr><td><a href="{RELEASE_DOWNLOAD}/arremon-0.8.1-{b}-linux-x86_64.zip">arremon-0.8.1-{b}-linux-x86_64.zip</a></td></tr>' for b in bundles)
+        brows = "".join(f'<tr><td><a href="{RELEASE_DOWNLOAD}/arremon-{VERSION}-{b}-linux-x86_64.zip">arremon-{VERSION}-{b}-linux-x86_64.zip</a></td></tr>' for b in bundles)
         prows = "".join(f'<tr><td><a href="{RELEASE_DOWNLOAD}/{n}">{n}</a></td><td>{html.escape(d)}</td></tr>' for n, d in pkgs)
-        content = f'''<div class="page-head"><h1>Downloads</h1><p class="lead">Arremon 0.8.1 release assets, verified against <code>SHA256SUMS</code>. Tagged source archive is on GitHub.</p>
+        content = f'''<div class="page-head"><h1>Downloads</h1><p class="lead">Arremon {VERSION} release assets, verified against <code>SHA256SUMS</code>. Tagged source archive is on GitHub.</p>
 <p><a class="btn primary" href="{RELEASE_URL}">GitHub Release v{VERSION} ↗</a>
 <a class="btn" href="{RELEASE_DOWNLOAD}/SHA256SUMS">SHA256SUMS</a>
-<a class="btn" href="{RELEASE_DOWNLOAD}/arremon-0.8.1-SBOM.json">Combined SBOM (CycloneDX)</a>
-<a class="btn" href="{RELEASE_DOWNLOAD}/arremon-0.8.1-SBOM.json.sha256">SBOM SHA-256</a></p></div>
+<a class="btn" href="{RELEASE_DOWNLOAD}/arremon-{VERSION}-SBOM.json">Combined SBOM (CycloneDX)</a>
+<a class="btn" href="{RELEASE_DOWNLOAD}/arremon-{VERSION}-SBOM.json.sha256">SBOM SHA-256</a></p></div>
 <div class="section-inner">
 <section class="section tight"><h2>Binary variants</h2><div class="table-wrap"><table>
 <thead><tr><th>Variant</th><th>Asset</th></tr></thead><tbody>{vrows}</tbody></table></div>
 <p class="muted">All variants target Linux x86_64 in this release. Each archive includes the binary, default config, README, LICENSE and SBOM.</p></section>
-<section class="section tight"><h2>Example &amp; deployment bundles (13)</h2><div class="table-wrap"><table>
+<section class="section tight"><h2>Example &amp; deployment bundles ({len(bundles)})</h2><div class="table-wrap"><table>
 <thead><tr><th>Bundle</th></tr></thead><tbody>{brows}</tbody></table></div></section>
-<section class="section tight"><h2>Debian / RPM packages (4)</h2><div class="table-wrap"><table>
+<section class="section tight"><h2>Debian / RPM packages ({len(pkgs)})</h2><div class="table-wrap"><table>
 <thead><tr><th>Package</th><th>Description</th></tr></thead><tbody>{prows}</tbody></table></div></section>
 <section class="section tight"><h2>Install with Docker</h2>
 <pre><code>docker build -t arremon:{VERSION} .
@@ -1543,7 +1542,7 @@ sh scripts/build_apt_repo.sh release/linux-x86_64/packages
 # unified release validation
 sh scripts/verify_release.sh release</code></pre></section>
 </div>'''
-        self.write_page("downloads/", f"Download Arremon {VERSION}", "Download Arremon 0.8.1 binaries, example bundles, Debian/RPM packages, SBOM and checksums.", content, section="downloads")
+        self.write_page("downloads/", f"Download Arremon {VERSION}", f"Download Arremon {VERSION} binaries, example bundles, Debian/RPM packages, SBOM and checksums.", content, section="downloads")
 
     # ---- feed, sitemap, search, robots, manifest ------------------------
     def write_feeds(self) -> None:

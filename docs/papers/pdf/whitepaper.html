@@ -150,7 +150,7 @@ body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
 <header id="title-block-header">
 <h1 class="title">Arremon: A Compact Event-Driven Web Server and Reverse
 Proxy for Modern Protocols</h1>
-<p class="subtitle">Technical Whitepaper — Arremon 0.8.1</p>
+<p class="subtitle">Technical Whitepaper — Arremon</p>
 <p class="date">December 2026</p>
 </header>
 <nav id="TOC" role="doc-toc">
@@ -179,7 +179,7 @@ Work</a></li>
 Reading</a></li>
 </ul>
 </nav>
-<p><strong>Technical Whitepaper — Arremon 0.8.1</strong><br />
+<p><strong>Technical Whitepaper — Arremon</strong><br />
 Project: Arremon (formerly Minnow) · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · License:
 Apache-2.0</p>
 <h2 id="abstract">Abstract</h2>
@@ -199,7 +199,7 @@ configuration and module reloads without interrupting active
 connections, and a shared-memory control block supports cross-worker
 limits, metrics, rate limits and module state. This whitepaper describes
 the architecture, trust boundaries, operational model and verification
-methodology at version 0.8.1, and summarises <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a> without
+methodology, and summarises <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a> without
 introducing new measurements.</p>
 <h2 id="introduction-and-scope">1. Introduction and Scope</h2>
 <p>Web-facing infrastructure commonly combines a reverse proxy, TLS
@@ -211,7 +211,7 @@ small C11 process family with a bounded core, explicit optional
 extension points and fail-closed configuration, targeting Linux systems
 that need low-overhead protocol handling with a practical operational
 surface.</p>
-<p>This report covers the Arremon 0.8.1 tree and its documented
+<p>This report covers the Arremon source tree and its documented
 behaviour, with details in <a href="../../../README.md"><code>README.md</code></a>, <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../TESTING.md"><code>docs/TESTING.md</code></a> and <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a>. Companion
 papers examine security and the extension architecture. Arremon is not a
 general-purpose application server, a Kubernetes control plane, or a
@@ -601,9 +601,9 @@ coverage, and independent performance and security evaluation outside
 the current single-host virtualised setting. These are directions, not
 commitments.</p>
 <h2 id="conclusion">11. Conclusion</h2>
-<p>Arremon 0.8.1 packages a modern protocol and proxy data plane into a
-small C11 core while keeping policy-heavy and third-party capabilities
-behind explicit optional boundaries. Master/worker supervision, staged
+<p>Arremon packages a modern protocol and proxy data plane into a small
+C11 core while keeping policy-heavy and third-party capabilities behind
+explicit optional boundaries. Master/worker supervision, staged
 all-worker reloads, a stable append-only ABI, a deny-by-default
 WebAssembly host, an external-key provider model and scripted
 verification/release tooling form a coherent design aimed at predictable

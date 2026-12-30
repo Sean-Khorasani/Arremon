@@ -3,9 +3,10 @@
 ## Goal
 
 Run Arremon in Kubernetes with a minimal, self-contained manifest using the
-published image `ghcr.io/sean-khorasani/arremon:0.8.1`. This is an
-experimental/starting-point recipe; adapt storage, TLS, probes, resources and
-replica strategy to your cluster.
+published image `ghcr.io/sean-khorasani/arremon:x.y.z` (replace `x.y.z` with
+the release tag you want to run). This is an experimental/starting-point
+recipe; adapt storage, TLS, probes, resources and replica strategy to your
+cluster.
 
 > No official Helm chart repository is published or claimed. The manifest below
 > is a starter that you can apply directly or wrap in a locally authored Helm
@@ -72,7 +73,7 @@ spec:
     spec:
       containers:
         - name: arremon
-          image: ghcr.io/sean-khorasani/arremon:0.8.1
+          image: ghcr.io/sean-khorasani/arremon:x.y.z
           ports:
             - containerPort: 8080
           readinessProbe:
@@ -149,7 +150,7 @@ kubectl rollout status deployment/arremon
 - **TLS**: terminate at an Ingress/load balancer, or mount a TLS `Secret` and
   add `tls_listen 0.0.0.0:8443`, `tls_cert`, `tls_key` to the config and expose
   the extra port. Remember TCP vs UDP listeners if adding HTTP/3.
-- **Modules**: the `0.8.1` image in this starter is treated as the server
+- **Modules**: the `x.y.z` image in this starter is treated as the server
   image; if you need first-party modules, use an image built from the full
   image recipe or mount compatible module libraries/manifests and set
   `module_dir`/`MF_MODULE_DIR`. Module files must be readable inside the pod.
@@ -185,7 +186,7 @@ document its repository and version explicitly.
 ## Troubleshooting
 
 - **ImagePullBackOff**: check cluster egress or mirror
-  `ghcr.io/sean-khorasani/arremon:0.8.1` into a registry the cluster can pull
+  `ghcr.io/sean-khorasani/arremon:x.y.z` into a registry the cluster can pull
   from. Confirm the image supports your cluster’s CPU architecture.
 - **Pod restarts / readiness failing**: inspect `kubectl logs` and
   `kubectl describe pod`; verify the ConfigMap mounted at

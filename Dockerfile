@@ -4,8 +4,8 @@
 # vendored mbedTLS backend inside the builder stage, then copies only the
 # binary, default config and sample static site into a small non-root runtime.
 #
-#   docker build -t arremon:0.8.1 .
-#   docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:0.8.1
+#   docker build -t arremon:x.y.z .
+#   docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:x.y.z
 
 FROM debian:bookworm-slim AS build
 
@@ -27,6 +27,7 @@ RUN make -j"$(nproc)" TARGET=arremon \
  && ./arremon -t arremon.conf
 
 FROM debian:bookworm-slim AS runtime
+ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="Arremon" \
       org.opencontainers.image.description="Compact C11 web server and reverse proxy for modern protocols" \
@@ -34,7 +35,7 @@ LABEL org.opencontainers.image.title="Arremon" \
       org.opencontainers.image.source="https://github.com/Sean-Khorasani/Arremon" \
       org.opencontainers.image.documentation="https://github.com/Sean-Khorasani/Arremon/blob/main/docs/DOCKER.md" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.version="0.8.1" \
+      org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.variant="minimal"
 
 RUN apt-get update \

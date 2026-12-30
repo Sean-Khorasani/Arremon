@@ -14,7 +14,7 @@ body:
     attributes:
       label: Arremon version / commit
       description: Output of `./arremon --version` or the release tag
-      placeholder: "arremon 0.8.1 (TLS: mbedTLS 3.6.5)"
+      placeholder: "arremon x.y.z (TLS: mbedTLS 3.6.5)"
     validations:
       required: true
   - type: dropdown

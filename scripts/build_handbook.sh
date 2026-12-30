@@ -7,7 +7,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 VER=$(sed -n 's/^#define MF_VERSION "\([^"]*\)".*/\1/p' "$ROOT/src/common.h" | head -n1)
-[ -n "$VER" ] || VER=0.8.1
+[ -n "$VER" ] || { echo "cannot determine version from src/common.h" >&2; exit 1; }
 OUT=${1:-$ROOT/build/docs-package}
 CHROME=${CHROME:-google-chrome}
 CSS="$ROOT/scripts/paper-style.css"

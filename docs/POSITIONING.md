@@ -10,7 +10,7 @@ WebSocket/SSE, an API gateway, runtime control, and optional native modules,
 WebAssembly filters and external-authorization sidecars. The core runs without
 modules; module libraries are loaded only when referenced by configuration.
 
-Version 0.8.1. Design goals, process model and extension boundaries are
+Design goals, process model and extension boundaries are
 documented in [ARCHITECTURE.md](ARCHITECTURE.md), directives in
 [CONFIG.md](CONFIG.md), and modules in [MODULES.md](MODULES.md).
 

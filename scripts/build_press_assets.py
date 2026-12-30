@@ -274,7 +274,7 @@ def write_social_preview() -> None:
 
     f_url = font(FONT_MONO, 21)
     d.text((72, H - 62), "github.com/Sean-Khorasani/Arremon", font=f_url, fill=hexrgb(MUTED))
-    ver_text = "v0.8.1 · Apache-2.0"
+    ver_text = "Apache-2.0"
     vw = d.textlength(ver_text, font=f_url)
     d.text((W - 64 - vw, H - 62), ver_text, font=f_url, fill=hexrgb(MUTED))
 
@@ -288,7 +288,7 @@ def write_social_preview() -> None:
     fmb = font(FONT_MONO_BOLD, 15)
     lines = [
         ("$ arremon --version", MUTED),
-        ("arremon 0.8.1", TEXT),
+        ("arremon x.y.z", TEXT),
         ("$ arremon -t arremon.conf", MUTED),
         ("configuration OK", GREEN),
         ("$ curl -sI localhost:8080/", MUTED),
@@ -298,7 +298,7 @@ def write_social_preview() -> None:
     ]
     ty = 178
     for line, color in lines:
-        d.text((844, ty), line, font=fmb if line.startswith("arremon 0.8.1") else fm,
+        d.text((844, ty), line, font=fmb if line.startswith("arremon x.y.z") else fm,
                fill=hexrgb(color))
         ty += 40
 
@@ -342,7 +342,7 @@ def write_architecture_svg() -> None:
              SVG_DEFS,
              f'<rect width="{w}" height="{h}" fill="url(#bg)"/>',
              f'<text x="48" y="58" font-family="system-ui, sans-serif" font-size="28" font-weight="700" fill="{TEXT}">Arremon process model and request pipeline</text>',
-             f'<text x="48" y="86" font-family="system-ui, sans-serif" font-size="15" fill="{MUTED}">Supervising master (no module code) + nonblocking workers + optional module/KTLS offload pool · Arremon 0.8.1</text>']
+             f'<text x="48" y="86" font-family="system-ui, sans-serif" font-size="15" fill="{MUTED}">Supervising master (no module code) + nonblocking workers + optional module/KTLS offload pool · Arremon</text>']
 
     # Clients
     for i, (t, s) in enumerate([("Clients", "HTTP/1.1 · H2 · H3/QUIC"), ("TLS", "mbedTLS / OpenSSL"),
@@ -545,10 +545,10 @@ def write_demo_gif() -> bool:
         canvas.paste(fr, (0, 54))
         d = ImageDraw.Draw(canvas)
         f = font(FONT_BOLD, 22)
-        labels = ["Arremon 0.8.1 — compact docs site", "LLM/MCP Guardrail Lab — enforce dashboard",
+        labels = ["Arremon — compact docs site", "LLM/MCP Guardrail Lab — enforce dashboard",
                   "Guardrail enforce: OWASP LLM01 blocked"]
         d.text((22, 13), labels[i] if i < len(labels) else "Arremon", font=f, fill=hexrgb(TEXT))
-        d.text((out_size[0] - 190, 16), "arremon 0.8.1", font=font(FONT_MONO, 16), fill=hexrgb(ACCENT))
+        d.text((out_size[0] - 120, 16), "Apache-2.0", font=font(FONT_MONO, 16), fill=hexrgb(ACCENT))
         rendered.append(canvas)
     rendered[0].save(OUT / "demo.gif", save_all=True, append_images=rendered[1:],
                      duration=[2200, 2200, 2400], loop=0, optimize=True)

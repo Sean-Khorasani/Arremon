@@ -111,7 +111,7 @@ pre{{margin:0;padding:22px 24px;font:15px/1.55 ui-monospace,Menlo,Consolas,monos
 .grid{{display:grid;grid-template-columns:1.05fr .95fr;gap:22px}}
 .note{{color:#94a7c8;font-size:13px;margin-top:8px}}
 </style></head><body>
-<div class="brand"><span class="dot"></span>Arremon 0.8.1 · llm_guard module · enforce listener :8100</div>
+<div class="brand"><span class="dot"></span>Arremon · llm_guard module · enforce listener :8100</div>
 <div class="badge">HTTP 403 · BLOCKED BY LLM_GUARD</div>
 <h1>Prompt-injection request stopped at the gateway</h1>
 <p class="sub">The enforce listener returned a JSON error before the mock LLM/MCP backend saw the request.</p>

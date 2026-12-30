@@ -1,23 +1,23 @@
 ---
 title: "Arremon: A Compact Event-Driven Web Server and Reverse Proxy for Modern Protocols"
-subtitle: "Technical Whitepaper — Arremon 0.8.1"
+subtitle: "Technical Whitepaper — Arremon"
 date: "December 2026"
 ---
 
 # Arremon: A Compact Event-Driven Web Server and Reverse Proxy for Modern Protocols
 
-**Technical Whitepaper — Arremon 0.8.1**  
+**Technical Whitepaper — Arremon**  
 Project: Arremon (formerly Minnow) · Repository: <https://github.com/Sean-Khorasani/Arremon> · License: Apache-2.0
 
 ## Abstract
 
-Arremon is a compact, event-driven web server and reverse proxy written in C11 for Linux. It combines bounded HTTP/1.1, HTTP/2 and HTTP/3/QUIC processing, TLS 1.2/1.3, static delivery, reverse proxy and FastCGI offload, WebSocket and SSE streaming, an API gateway, runtime control, zero-downtime reloads and an optional module system in one native binary with no application runtime dependency. The core stays small: WAF inspection, ACME issuance, OpenID Connect, LDAP, external secrets, third-party WAF bridges and WebAssembly filters are separately loaded modules. Native modules compile against a versioned, append-only C ABI under `include/arremon/`, while untrusted request logic can run in a capability-restricted WebAssembly host or an external authorization sidecar. An all-worker staged transaction coordinates configuration and module reloads without interrupting active connections, and a shared-memory control block supports cross-worker limits, metrics, rate limits and module state. This whitepaper describes the architecture, trust boundaries, operational model and verification methodology at version 0.8.1, and summarises [`docs/BENCHMARKS.md`](../BENCHMARKS.md) without introducing new measurements.
+Arremon is a compact, event-driven web server and reverse proxy written in C11 for Linux. It combines bounded HTTP/1.1, HTTP/2 and HTTP/3/QUIC processing, TLS 1.2/1.3, static delivery, reverse proxy and FastCGI offload, WebSocket and SSE streaming, an API gateway, runtime control, zero-downtime reloads and an optional module system in one native binary with no application runtime dependency. The core stays small: WAF inspection, ACME issuance, OpenID Connect, LDAP, external secrets, third-party WAF bridges and WebAssembly filters are separately loaded modules. Native modules compile against a versioned, append-only C ABI under `include/arremon/`, while untrusted request logic can run in a capability-restricted WebAssembly host or an external authorization sidecar. An all-worker staged transaction coordinates configuration and module reloads without interrupting active connections, and a shared-memory control block supports cross-worker limits, metrics, rate limits and module state. This whitepaper describes the architecture, trust boundaries, operational model and verification methodology, and summarises [`docs/BENCHMARKS.md`](../BENCHMARKS.md) without introducing new measurements.
 
 ## 1. Introduction and Scope
 
 Web-facing infrastructure commonly combines a reverse proxy, TLS termination point, static file server, API gateway and policy enforcement layer. Deployments that need several of these functions often assemble multiple processes or link large plugin ecosystems into one server. Arremon explores a different point in the design space: one small C11 process family with a bounded core, explicit optional extension points and fail-closed configuration, targeting Linux systems that need low-overhead protocol handling with a practical operational surface.
 
-This report covers the Arremon 0.8.1 tree and its documented behaviour, with details in [`README.md`](../../README.md), [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md), [`docs/ABI.md`](../ABI.md), [`docs/WASM.md`](../WASM.md), [`docs/MODULES.md`](../MODULES.md), [`docs/OPERATIONS.md`](../OPERATIONS.md), [`docs/TESTING.md`](../TESTING.md) and [`docs/BENCHMARKS.md`](../BENCHMARKS.md). Companion papers examine security and the extension architecture. Arremon is not a general-purpose application server, a Kubernetes control plane, or a complete replacement for specialised security products; the limitations section makes these boundaries explicit.
+This report covers the Arremon source tree and its documented behaviour, with details in [`README.md`](../../README.md), [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md), [`docs/ABI.md`](../ABI.md), [`docs/WASM.md`](../WASM.md), [`docs/MODULES.md`](../MODULES.md), [`docs/OPERATIONS.md`](../OPERATIONS.md), [`docs/TESTING.md`](../TESTING.md) and [`docs/BENCHMARKS.md`](../BENCHMARKS.md). Companion papers examine security and the extension architecture. Arremon is not a general-purpose application server, a Kubernetes control plane, or a complete replacement for specialised security products; the limitations section makes these boundaries explicit.
 
 ## 2. System Overview
 
@@ -116,7 +116,7 @@ Future work includes broader backend parity for newer TLS features, further hard
 
 ## 11. Conclusion
 
-Arremon 0.8.1 packages a modern protocol and proxy data plane into a small C11 core while keeping policy-heavy and third-party capabilities behind explicit optional boundaries. Master/worker supervision, staged all-worker reloads, a stable append-only ABI, a deny-by-default WebAssembly host, an external-key provider model and scripted verification/release tooling form a coherent design aimed at predictable operation, with scope, assumptions and measured limits documented for inspection.
+Arremon packages a modern protocol and proxy data plane into a small C11 core while keeping policy-heavy and third-party capabilities behind explicit optional boundaries. Master/worker supervision, staged all-worker reloads, a stable append-only ABI, a deny-by-default WebAssembly host, an external-key provider model and scripted verification/release tooling form a coherent design aimed at predictable operation, with scope, assumptions and measured limits documented for inspection.
 
 ## References and Further Reading
 

@@ -1,12 +1,12 @@
 ---
 title: "Extending Arremon: A Stable C Module ABI and Sandboxed WebAssembly Filter Host"
-subtitle: "Technical Paper — Arremon 0.8.1"
+subtitle: "Technical Paper — Arremon"
 date: "December 2026"
 ---
 
 # Extending Arremon: A Stable C Module ABI and Sandboxed WebAssembly Filter Host
 
-**Technical Paper — Arremon 0.8.1**  
+**Technical Paper — Arremon**  
 Project: Arremon · Repository: <https://github.com/Sean-Khorasani/Arremon> · License: Apache-2.0
 
 ## Abstract

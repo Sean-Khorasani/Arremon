@@ -10,7 +10,7 @@ interchangeable; see the [migration guide](migration-nginx.md).
 
 ## Feature comparison
 
-| Area | Arremon 0.8.1 | nginx |
+| Area | Arremon | nginx |
 |---|---|---|
 | Static files, caching, ranges, conditionals | Yes; bounded in-memory cache, precompressed sidecars, RFC 9842 dictionaries | Yes; mature caching and static feature set |
 | HTTP/1.1, HTTP/2, HTTP/3 | Yes; HTTP/3 requires a QUIC-capable OpenSSL build | Recent builds support HTTP/2 and HTTP/3 |

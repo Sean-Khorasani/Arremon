@@ -149,7 +149,7 @@ body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
 <body>
 <header id="title-block-header">
 <h1 class="title">Arremon Security Architecture and Threat Model</h1>
-<p class="subtitle">Security Whitepaper — Arremon 0.8.1</p>
+<p class="subtitle">Security Whitepaper — Arremon</p>
 <p class="date">December 2026</p>
 </header>
 <nav id="TOC" role="doc-toc">
@@ -176,18 +176,17 @@ Reporting and Limitations</a></li>
 <li><a href="#references" id="toc-references">References</a></li>
 </ul>
 </nav>
-<p><strong>Security Whitepaper — Arremon 0.8.1</strong><br />
+<p><strong>Security Whitepaper — Arremon</strong><br />
 Project: Arremon · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · Policy: <a href="../../../SECURITY.md"><code>SECURITY.md</code></a></p>
 <h2 id="abstract">Abstract</h2>
 <p>This paper describes the security architecture, trust boundaries and
-verification practices of Arremon 0.8.1, a Linux C11 web server and
-reverse proxy built on bounded parsing, fail-closed configuration,
-master/worker isolation, explicit native-module trust, a
-capability-restricted WebAssembly host and PKCS#11 external-key TLS. It
-covers request smuggling, gateway controls, module integrity, sandbox
-limits, key custody, supply chain, audit/observability and testing using
-documented controls; not an independent audit or formal
-verification.</p>
+verification practices of Arremon, a Linux C11 web server and reverse
+proxy built on bounded parsing, fail-closed configuration, master/worker
+isolation, explicit native-module trust, a capability-restricted
+WebAssembly host and PKCS#11 external-key TLS. It covers request
+smuggling, gateway controls, module integrity, sandbox limits, key
+custody, supply chain, audit/observability and testing using documented
+controls; not an independent audit or formal verification.</p>
 <h2 id="assets-and-trust-boundaries">1. Assets and Trust Boundaries</h2>
 <p>Critical assets include TLS private keys/certificates; API keys, HMAC
 secrets, admin tokens and module secrets (HSM PINs, LDAP passwords,

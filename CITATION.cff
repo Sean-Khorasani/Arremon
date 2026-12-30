@@ -14,9 +14,9 @@ abstract: >-
   Arremon is an event-driven C11 web server and reverse proxy for Linux with
   HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS (mbedTLS or OpenSSL), FastCGI, WebSocket,
   SSE, an API gateway, a native module ABI, WebAssembly filters and
-  zero-downtime configuration/module reloads. Version 0.8.1 is the first
-  release under the Arremon name and adds the llm_guard module for OWASP
-  LLM01/LLM02 and MCP policy enforcement.
+  zero-downtime configuration/module reloads. Arremon (formerly Minnow)
+  includes the llm_guard module for OWASP LLM01/LLM02 and MCP policy
+  enforcement.
 keywords:
   - web server
   - reverse proxy

@@ -1,17 +1,17 @@
 ---
-title: "Arremon 0.8.1 Artifact Appendix"
+title: "Arremon Artifact Appendix"
 subtitle: "Build, Verification and Evidence Guide"
 date: "December 2026"
 ---
 
-# Arremon 0.8.1 Artifact Appendix
+# Arremon Artifact Appendix
 
-**Version:** Arremon 0.8.1 (the first release published under the Arremon name after the Minnow rename)  
+**Version:** the Arremon release under test  
 **Repository:** <https://github.com/Sean-Khorasani/Arremon> · **License:** Apache-2.0 ([`LICENSE`](../../LICENSE))
 
 ## Abstract
 
-This appendix describes the Arremon 0.8.1 software artifact: its contents, environment requirements, build and test commands, the mapping from report claims to executable evidence, and reproducibility caveats. It is intended for reviewers and operators who want to rebuild the core, exercise the optional modules and examples, or reproduce the documented verification results. The artifact is the source tree at version 0.8.1; it is not a frozen virtual-machine image.
+This appendix describes the Arremon software artifact: its contents, environment requirements, build and test commands, the mapping from report claims to executable evidence, and reproducibility caveats. It is intended for reviewers and operators who want to rebuild the core, exercise the optional modules and examples, or reproduce the documented verification results. The artifact is the source tree at the release under test; it is not a frozen virtual-machine image.
 
 ## 1. Artifact Contents
 
@@ -88,7 +88,7 @@ The LLM/MCP guardrail probe (`examples/llm-guard/scripts/probe.sh`) runs a 43-ch
 
 ## 5. Reproducibility Notes and Known Caveats
 
-1. **Version and state:** results correspond to Arremon 0.8.1. Record the git commit and build environment when archiving; generated artifacts (`build/`, `release/`, example `runtime/`, logs) are not the source of truth.
+1. **Version and state:** results correspond to the release under test. Record the git commit, version from `src/common.h` and build environment when archiving; generated artifacts (`build/`, `release/`, example `runtime/`, logs) are not the source of truth.
 2. **Ports and cleanup:** suites use fixed loopback ports and start/stop their own servers. Stop other instances first and do not run two suites concurrently; use example stop scripts to clean up interrupted runs.
 3. **Optional dependencies:** missing tools/libraries cause explicit skips, not silent passes. `make test` prerequisites differ from the PKCS#11, third-party WAF, wasmtime and release suites; install them deliberately for full coverage.
 4. **Benchmarks:** documented measurements came from one virtualised WSL2 x86_64 host over loopback with an OpenSSL 4.1.1 zlib build; absolute numbers are not portable, closed-loop tail latencies are not coordinated-omission corrected, and the single-client 1 MiB `ab` result is client-bound. Re-run the harnesses rather than treating quoted figures as guarantees.

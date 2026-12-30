@@ -4,6 +4,8 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+EXPECTED_VERSION=$(sed -n 's/^#define MF_VERSION "\([^"]*\)".*/\1/p' "$ROOT/src/common.h" | head -n1)
+[ -n "$EXPECTED_VERSION" ] || { echo "cannot determine version from src/common.h" >&2; exit 1; }
 WHICH=${1:-all}
 TAG_PREFIX=${DOCKER_TAG_PREFIX:-arremon:smoke}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-docker-smoke-XXXXXX")
@@ -53,7 +55,7 @@ check_image() {
     docker inspect "$img" >/dev/null
     ver=$(docker run --rm --entrypoint /usr/local/bin/arremon "$img" --version)
     echo "  version: $ver"
-    printf '%s' "$ver" | grep -q 'arremon 0.8' || { echo "unexpected version for $img" >&2; exit 1; }
+    printf '%s' "$ver" | grep -q "arremon $EXPECTED_VERSION" || { echo "unexpected version for $img: $ver" >&2; exit 1; }
     docker run -d --name "$cname" --read-only \
         --tmpfs /tmp:rw,noexec,nosuid,size=16m \
         --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
@@ -135,7 +137,7 @@ if [ "$WHICH" = "all" ] || [ "$WHICH" = "llm-guard" ]; then
     img="$TAG_PREFIX-llm-guard"
     docker build -t "$img" -f Dockerfile.llm-guard .
     ver=$(docker run --rm --entrypoint /usr/local/bin/arremon "$img" --version)
-    printf '%s' "$ver" | grep -q 'arremon 0.8' || { echo "unexpected version for $img" >&2; exit 1; }
+    printf '%s' "$ver" | grep -q "arremon $EXPECTED_VERSION" || { echo "unexpected version for $img: $ver" >&2; exit 1; }
     pe=$(free_port); po=$(free_port); pd=$(free_port)
     cname=arremon-smoke-llm-guard
     docker run -d --name "$cname" --read-only \

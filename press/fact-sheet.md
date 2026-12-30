@@ -1,15 +1,15 @@
 # Arremon Fact Sheet
 
-Current as of Arremon 0.8.1 (2026-12-30). For the canonical reference, see
-[`README.md`](../README.md) and [`docs/`](../docs).
+This fact sheet summarizes Arremon; see [GitHub Releases](https://github.com/Sean-Khorasani/Arremon/releases),
+[`CHANGELOG.md`](../CHANGELOG.md) and `src/common.h` for current version details.
+For the canonical reference, see [`README.md`](../README.md) and [`docs/`](../docs).
 
 ## Project
 
 | Field | Detail |
 |---|---|
 | Name | Arremon |
-| Former name | Minnow (renamed in the 0.8.1 release cycle) |
-| Version | 0.8.1 |
+| Former name | Minnow (see [`docs/MIGRATION-MINNOW.md`](../docs/MIGRATION-MINNOW.md) and CHANGELOG) |
 | License | Apache License 2.0 (`LICENSE`); vendored mbedTLS 3.6.5 is also Apache-2.0 |
 | Language | C11 |
 | Primary platform | Linux (epoll, nonblocking sockets, `sendfile`) |
@@ -49,7 +49,7 @@ modules loaded at runtime.
 - **Reliability:** bounded request parsing, fail-closed configuration
   validation, request-smuggling defenses, resource limits.
 
-## 0.8.1 release highlights
+## Release highlights
 
 - **Rename:** the project, binary, default configuration (`arremon.conf`),
   install paths, packages, modules and examples now use the Arremon name
@@ -68,35 +68,34 @@ modules loaded at runtime.
   18-case matrix (54 expectation checks), browser dashboard, manual
   playgrounds and an automated `probe.sh`. It does not call a real model or
   execute real shell commands.
-- **Release artifacts:** 13 self-contained example bundles, four stripped
-  Linux x86_64 binary variants, full and minimal `.deb`/`.rpm` packages,
-  `SHA256SUMS`, and a combined CycloneDX SBOM with its `.sha256` sidecar —
-  24 release assets in the 0.8.1 GitHub release.
+- **Release artifacts:** self-contained example bundles, stripped Linux x86_64
+  binary variants, full and minimal `.deb`/`.rpm` packages, `SHA256SUMS`, and
+  a combined CycloneDX SBOM with its `.sha256` sidecar.
 
-## Existing features carried into 0.8.1
+## Additional capabilities
 
-The 0.8 cycle also added or documented WAF integration (`waf` module,
-`modsecurity` and `coraza` bridges), PKCS#11/HSM and ACME support, ML-DSA
-signing workflows, and additional example bundles. See
-[`CHANGELOG.md`](../CHANGELOG.md) and [`docs/MODULES.md`](../docs/MODULES.md).
+The project also includes WAF integration (`waf` module, `modsecurity` and
+`coraza` bridges), PKCS#11/HSM and ACME support, ML-DSA signing workflows, and
+additional example bundles. See [`CHANGELOG.md`](../CHANGELOG.md) and
+[`docs/MODULES.md`](../docs/MODULES.md).
 
 ## Examples and releases
 
 There are 22 runnable examples under `examples/`, each with its own README and
 start/stop scripts (see [`examples/README.md`](../examples/README.md)).
 
-The 13 self-contained 0.8.1 example bundles are: `static-site`, `core-only`,
+Self-contained example bundles include: `static-site`, `core-only`,
 `modular-static`, `embedded-waf`, `llm-guard`, `third-party-waf`,
 `pkcs11-hsm`, `tls-pq-demo`, `dict-delta-demo`, `zero-downtime-reload`,
 `web-app`, `api-gateway` and `reverse-proxy`.
 
-The four binary variants are: static mbedTLS 3.6.5, dynamic OpenSSL 3.0.13,
-dynamic OpenSSL 4.1.1, and dynamic OpenSSL 4.1.1 with zlib. The release build
-also produces full/minimal Debian and RPM packages when packaging tools are
-available, plus `SHA256SUMS` covering archives and packages, and a combined
-CycloneDX SBOM with its checksum sidecar. `make release` writes artifacts to
-the git-ignored `release/` directory; published downloads and checksums are on
-the GitHub Releases page. Release verification is documented in
+Binary variants include static mbedTLS, dynamic OpenSSL 3.x, and dynamic
+OpenSSL 4.x with and without zlib. The release build also produces full and
+minimal Debian and RPM packages when packaging tools are available, plus
+`SHA256SUMS` covering archives and packages, and a combined CycloneDX SBOM
+with its checksum sidecar. `make release` writes artifacts to the git-ignored
+`release/` directory; published downloads and checksums are on the GitHub
+Releases page. Release verification is documented in
 [`docs/TESTING.md`](../docs/TESTING.md#release-verification).
 
 ## Testing and benchmarks

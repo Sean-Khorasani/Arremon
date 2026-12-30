@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>Arremon 0.8.1 Artifact Appendix</title>
+  <title>Arremon Artifact Appendix</title>
   <style>
 code{white-space: pre-wrap;}
 span.smallcaps{font-variant: small-caps;}
@@ -212,7 +212,7 @@ body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
 </head>
 <body>
 <header id="title-block-header">
-<h1 class="title">Arremon 0.8.1 Artifact Appendix</h1>
+<h1 class="title">Arremon Artifact Appendix</h1>
 <p class="subtitle">Build, Verification and Evidence Guide</p>
 <p class="date">December 2026</p>
 </header>
@@ -230,18 +230,17 @@ Notes and Known Caveats</a></li>
 <li><a href="#references" id="toc-references">References</a></li>
 </ul>
 </nav>
-<p><strong>Version:</strong> Arremon 0.8.1 (the first release published
-under the Arremon name after the Minnow rename)<br />
+<p><strong>Version:</strong> the Arremon release under test<br />
 <strong>Repository:</strong> <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> ·
 <strong>License:</strong> Apache-2.0 (<a href="../../../LICENSE"><code>LICENSE</code></a>)</p>
 <h2 id="abstract">Abstract</h2>
-<p>This appendix describes the Arremon 0.8.1 software artifact: its
-contents, environment requirements, build and test commands, the mapping
-from report claims to executable evidence, and reproducibility caveats.
-It is intended for reviewers and operators who want to rebuild the core,
+<p>This appendix describes the Arremon software artifact: its contents,
+environment requirements, build and test commands, the mapping from
+report claims to executable evidence, and reproducibility caveats. It is
+intended for reviewers and operators who want to rebuild the core,
 exercise the optional modules and examples, or reproduce the documented
-verification results. The artifact is the source tree at version 0.8.1;
-it is not a frozen virtual-machine image.</p>
+verification results. The artifact is the source tree at the release
+under test; it is not a frozen virtual-machine image.</p>
 <h2 id="artifact-contents">1. Artifact Contents</h2>
 <table>
 <colgroup>
@@ -472,8 +471,9 @@ SHA256SUMS, SBOM, packages</td>
 <h2 id="reproducibility-notes-and-known-caveats">5. Reproducibility
 Notes and Known Caveats</h2>
 <ol type="1">
-<li><strong>Version and state:</strong> results correspond to Arremon
-0.8.1. Record the git commit and build environment when archiving;
+<li><strong>Version and state:</strong> results correspond to the
+release under test. Record the git commit, version from
+<code>src/common.h</code> and build environment when archiving;
 generated artifacts (<code>build/</code>, <code>release/</code>, example
 <code>runtime/</code>, logs) are not the source of truth.</li>
 <li><strong>Ports and cleanup:</strong> suites use fixed loopback ports

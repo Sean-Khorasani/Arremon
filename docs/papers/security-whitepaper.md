@@ -1,17 +1,17 @@
 ---
 title: "Arremon Security Architecture and Threat Model"
-subtitle: "Security Whitepaper — Arremon 0.8.1"
+subtitle: "Security Whitepaper — Arremon"
 date: "December 2026"
 ---
 
 # Arremon Security Architecture and Threat Model
 
-**Security Whitepaper — Arremon 0.8.1**  
+**Security Whitepaper — Arremon**  
 Project: Arremon · Repository: <https://github.com/Sean-Khorasani/Arremon> · Policy: [`SECURITY.md`](../../SECURITY.md)
 
 ## Abstract
 
-This paper describes the security architecture, trust boundaries and verification practices of Arremon 0.8.1, a Linux C11 web server and reverse proxy built on bounded parsing, fail-closed configuration, master/worker isolation, explicit native-module trust, a capability-restricted WebAssembly host and PKCS#11 external-key TLS. It covers request smuggling, gateway controls, module integrity, sandbox limits, key custody, supply chain, audit/observability and testing using documented controls; not an independent audit or formal verification.
+This paper describes the security architecture, trust boundaries and verification practices of Arremon, a Linux C11 web server and reverse proxy built on bounded parsing, fail-closed configuration, master/worker isolation, explicit native-module trust, a capability-restricted WebAssembly host and PKCS#11 external-key TLS. It covers request smuggling, gateway controls, module integrity, sandbox limits, key custody, supply chain, audit/observability and testing using documented controls; not an independent audit or formal verification.
 
 ## 1. Assets and Trust Boundaries
 

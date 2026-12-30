@@ -2,7 +2,7 @@
 
 **A compact C11 web server and reverse proxy for modern protocols.**
 
-[![Release v0.8.1](https://img.shields.io/badge/release-v0.8.1-3d7bf0)](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
+[![Release](https://img.shields.io/github/v/release/Sean-Khorasani/Arremon)](https://github.com/Sean-Khorasani/Arremon/releases/latest)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-38b26a)](LICENSE)
 [![CI](https://github.com/Sean-Khorasani/Arremon/actions/workflows/ci.yml/badge.svg)](https://github.com/Sean-Khorasani/Arremon/actions/workflows/ci.yml)
 [![Docs](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docs.yml/badge.svg)](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docs.yml)
@@ -16,16 +16,17 @@ static delivery with a bounded cache, reverse proxy, FastCGI, WebSocket/SSE,
 API-gateway features, runtime control, zero-downtime reloads and optional
 native modules, WebAssembly filters and sidecars.
 
-Version **0.8.1** is the first release under the Arremon name (formerly
-[Minnow](docs/MIGRATION-MINNOW.md)) and adds the `llm_guard` module and a
-runnable OWASP LLM01/LLM02 + MCP guardrail lab.
+Arremon was formerly named [Minnow](docs/MIGRATION-MINNOW.md); see the
+migration notes and [CHANGELOG](CHANGELOG.md) for rename and release history.
+The repository includes the `llm_guard` module and a runnable OWASP
+LLM01/LLM02 + MCP guardrail lab.
 
 **Website:** <https://sean-khorasani.github.io/Arremon/> ·
 **Docs:** [docs/](docs/) · **Tutorials:** [docs/tutorials/](docs/tutorials/) ·
 **Comparisons:** [docs/COMPARISONS.md](docs/COMPARISONS.md) ·
 **Blog:** [docs/blog/](docs/blog/) · **Papers:** [docs/papers/](docs/papers/) ·
 **Press kit:** [press/](press/README.md) ·
-**Download:** [v0.8.1 release](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
+**Download:** [latest release](https://github.com/Sean-Khorasani/Arremon/releases/latest)
 
 ## Features
 
@@ -76,14 +77,14 @@ block.
 
 ```sh
 # Minimal core-only image (multi-stage build, non-root UID 10001)
-docker build -t arremon:0.8.1 .
-docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:0.8.1
+docker build -t arremon:x.y.z .
+docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:x.y.z
 
 # Full modules image
-docker build -f Dockerfile.full -t arremon:0.8.1-full .
+docker build -f Dockerfile.full -t arremon:x.y.z-full .
 docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
   --tmpfs /var/lib/arremon/modules:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
-  arremon:0.8.1-full
+  arremon:x.y.z-full
 
 # Compose recipes
 docker compose up --build                                    # minimal :8080
@@ -92,8 +93,9 @@ docker compose -f docker-compose.llm-guard.yml up --build   # guardrail lab :810
 ```
 
 GHCR images are built by [`.github/workflows/docker.yml`](.github/workflows/docker.yml)
-for `ghcr.io/sean-khorasani/arremon` (`0.8.1`, `0.8.1-full`,
-`0.8.1-llm-guard` and `latest` variants) once the workflow has run on GitHub.
+for `ghcr.io/sean-khorasani/arremon` (`x.y.z`, `x.y.z-full`,
+`x.y.z-llm-guard` and `latest` variants) once the workflow has run on GitHub.
+Replace `x.y.z` in the examples with the release version you want to build or pull.
 See [`docs/DOCKER.md`](docs/DOCKER.md) for mounting configs, read-only
 deployments, healthchecks, multi-arch notes and publishing details, and
 [`scripts/docker_smoke.sh`](scripts/docker_smoke.sh) for local build/smoke
@@ -118,13 +120,13 @@ defense-in-depth layer, not a guarantee against every attack. See
 
 ### Download binaries and packages
 
-The [v0.8.1 release](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
-ships **24 assets**: 4 Linux x86_64 binary variants (vendored mbedTLS,
-OpenSSL 3.0, OpenSSL 4.1.1, OpenSSL 4.1.1 + zlib), 13 self-contained example
-bundles (including `llm-guard`), 4 `.deb`/`.rpm` packages, `SHA256SUMS`, and
-the combined CycloneDX SBOM (`arremon-0.8.1-SBOM.json`) with its `.sha256`
-sidecar. Verify downloads with `sha256sum -c SHA256SUMS` and
-`sha256sum -c arremon-0.8.1-SBOM.json.sha256`; see
+The [latest release](https://github.com/Sean-Khorasani/Arremon/releases/latest)
+publishes Linux x86_64 binary variants (vendored mbedTLS and OpenSSL builds),
+self-contained example bundles (including `llm-guard`), `.deb`/`.rpm`
+packages, `SHA256SUMS`, and a combined CycloneDX SBOM
+(`arremon-x.y.z-SBOM.json`) with a `.sha256` sidecar. Verify downloads with
+`sha256sum -c SHA256SUMS` and `sha256sum -c arremon-x.y.z-SBOM.json.sha256`
+(replace `x.y.z` with the downloaded release version); see
 [`docs/TESTING.md`](docs/TESTING.md) for release verification and
 `scripts/verify_release.sh`. Packaging recipes for Homebrew, AUR, Alpine, Nix,
 Snap/Flatpak and local apt/yum repositories live under
@@ -277,7 +279,7 @@ python3 scripts/check_docs_links.py
 - [`docs/TESTING.md`](docs/TESTING.md) — suites, probes, fuzzing, release
   verification and prerequisites.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, workload matrix
-  and results; the reproducible 0.8.1 harness is
+  and results; the reproducible benchmark harness is
   [`scripts/bench_compare.py`](scripts/bench_compare.py) with raw measured data
   in [`docs/papers/data/`](docs/papers/data/) and the report at
   [`docs/papers/benchmark-report.md`](docs/papers/benchmark-report.md).

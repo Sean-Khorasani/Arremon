@@ -10,7 +10,7 @@ is a compact single-host web server and reverse proxy configured from files.
 
 ## Feature comparison
 
-| Area | Arremon 0.8.1 | Envoy | Traefik |
+| Area | Arremon | Envoy | Traefik |
 |---|---|---|---|
 | Primary role | Web server, reverse proxy, FastCGI/WebSocket/SSE front door, API gateway | L7 proxy and service-mesh data plane | Cloud-native ingress and reverse proxy |
 | Configuration and control plane | Local config file, admin Unix socket, staged reloads | xDS APIs from a control plane; static bootstrap | Provider discovery plus dynamic config, dashboard and API |

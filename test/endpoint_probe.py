@@ -261,12 +261,13 @@ def main():
                     except Exception:
                         pass
             _vout = subprocess.run([WS, '--version'], capture_output=True, text=True).stdout
-            _ver = _vout.split()[1] if len(_vout.split()) >= 2 else '0.8.1'
+            _parts = _vout.split()
+            _ver = _parts[1] if len(_parts) >= 2 else ''
             check('metrics-get-prometheus-text',
                   status == 200 and
                   'text/plain' in hdrs.get('content-type', '') and
                   '# TYPE arremon_requests_total counter' in body and
-                  ('arremon_build_info{version="%s"} 1' % _ver) in body and
+                  (not _ver or ('arremon_build_info{version="%s"} 1' % _ver) in body) and
                   'arremon_site_state{site="0",server_name=""} 0' in body and
                   'arremon_workers 2' in body and 'arremon_up 1' in body,
                   raw[:300])

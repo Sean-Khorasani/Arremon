@@ -10,7 +10,7 @@ platform.
 
 ## Feature comparison
 
-| Area | Arremon 0.8.1 | HAProxy |
+| Area | Arremon | HAProxy |
 |---|---|---|
 | Primary role | Web server, reverse proxy, FastCGI/WebSocket/SSE front door, API gateway | L4/L7 proxy and load balancer |
 | Static files and FastCGI | Yes, with bounded cache and ranges | Not a static-file server or FastCGI application gateway |

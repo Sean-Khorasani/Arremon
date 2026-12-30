@@ -10,7 +10,7 @@ configuration and extension models are unrelated.
 
 ## Feature comparison
 
-| Area | Arremon 0.8.1 | Caddy |
+| Area | Arremon | Caddy |
 |---|---|---|
 | Runtime | Single C11 binary with no application runtime dependency | Go binary with Go module plugins |
 | Configuration | Config file + Unix admin socket; staged reload | Caddyfile and JSON config with HTTP admin API |

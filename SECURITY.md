@@ -7,7 +7,7 @@ branch and the newest release line.
 
 | Version | Supported |
 |---|---|
-| 0.8.x (latest: 0.8.1) | Yes |
+| 0.8.x | Yes |
 | < 0.8 | No (historical Minnow releases; upgrade to Arremon) |
 
 ## Reporting a vulnerability

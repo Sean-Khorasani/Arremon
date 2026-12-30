@@ -1,6 +1,6 @@
 # When Not to Use Arremon
 
-Arremon 0.8.1 is a focused Linux web server and reverse proxy, not a universal
+Arremon is a focused Linux web server and reverse proxy, not a universal
 replacement for mature server ecosystems. Consider another project if these
 apply.
 
@@ -71,7 +71,7 @@ apply.
   `modsecurity` or `coraza` bridge modules, which require the corresponding
   external shared libraries.
 - **You require vendor certifications, an SLA or a long independent security
-  track record.** Arremon is a 0.8.1 project with extensive repository tests
+  track record.** Arremon is a young pre-1.0 project with extensive repository tests
   and verification tooling ([TESTING.md](../TESTING.md)), but claims no
   third-party certifications or independent audits. Check procurement and risk
   requirements against a mature vendor.

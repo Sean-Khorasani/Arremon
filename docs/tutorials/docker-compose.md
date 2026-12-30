@@ -33,13 +33,15 @@ The repository provides multi-stage Dockerfiles in the root:
 
 The images use a read-only-friendly runtime layout and expect writable `/tmp`
 (tmpfs) when you enable the default admin socket or other temporary files.
+Replace `x.y.z` in the image tags below with the release version you want to
+build or run (or use `latest`).
 
 ## 1. Build and smoke-test
 
 ```sh
-docker build -t arremon:0.8.1 -f Dockerfile .
-docker build -t arremon:0.8.1-full -f Dockerfile.full .
-docker build -t arremon:0.8.1-llm-guard -f Dockerfile.llm-guard .
+docker build -t arremon:x.y.z -f Dockerfile .
+docker build -t arremon:x.y.z-full -f Dockerfile.full .
+docker build -t arremon:x.y.z-llm-guard -f Dockerfile.llm-guard .
 
 # Optional repository smoke test for all three images
 sh scripts/docker_smoke.sh all
@@ -50,7 +52,7 @@ Run the minimal image with the same read-only posture as the Compose files:
 ```sh
 docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  arremon:0.8.1
+  arremon:x.y.z
 # in another terminal
 curl -i http://127.0.0.1:8080/
 ```
@@ -79,15 +81,15 @@ server {
 docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
   -v "$PWD/examples/static-gallery/public:/var/www/site:ro" \
   -v "$PWD/arremon.docker.conf:/etc/arremon/arremon.conf:ro" \
-  arremon:0.8.1
+  arremon:x.y.z
 
 # Validate the mounted config before starting
 docker run --rm \
   -v "$PWD/arremon.docker.conf:/etc/arremon/arremon.conf:ro" \
-  arremon:0.8.1 -t /etc/arremon/arremon.conf
+  arremon:x.y.z -t /etc/arremon/arremon.conf
 ```
 
-Use `arremon:0.8.1-full` when the config contains `module <name> { ... }`
+Use `arremon:x.y.z-full` when the config contains `module <name> { ... }`
 blocks; `/usr/local/lib/arremon/modules` is already on the module search path
 via `MF_MODULE_DIR`.
 
@@ -145,7 +147,7 @@ For the LLM guard image, check the enforce/observe/direct dashboards on
 - **Build failures**: check Docker network access to Debian package mirrors;
   the builder installs `build-essential` and, for the full image, OpenSSL/PCRE2
   headers.
-- **Module load failures**: use `arremon:0.8.1-full` and verify
+- **Module load failures**: use `arremon:x.y.z-full` and verify
   `module_dir`/`MF_MODULE_DIR` resolves to `/usr/local/lib/arremon/modules`;
   manifests must sit beside the `.so` files.
 - **Permission denied on mounted files**: the runtime UID is 10001; make

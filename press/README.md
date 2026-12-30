@@ -1,15 +1,16 @@
 # Arremon Press Kit
 
 This directory contains reusable, factual materials for writing about Arremon.
-Facts reflect Arremon 0.8.1 (2026-12-30). Brand assets are generated under
-`press/assets/` (see [`brand-guide.md`](brand-guide.md)).
+For version-specific details, see GitHub Releases, [`CHANGELOG.md`](../CHANGELOG.md)
+and `src/common.h`. Brand assets are generated under `press/assets/` (see
+[`brand-guide.md`](brand-guide.md)).
 
 ## Quick facts
 
 | Item | Value |
 |---|---|
 | Name | Arremon (formerly Minnow) |
-| Current version | 0.8.1 |
+| Version | See [GitHub Releases](https://github.com/Sean-Khorasani/Arremon/releases) and `src/common.h` |
 | What it is | Compact, event-driven C11 web server and reverse proxy for Linux |
 | License | Apache License 2.0 |
 | Repository | <https://github.com/Sean-Khorasani/Arremon> |
@@ -29,7 +30,7 @@ LLM02 risks plus MCP policy.
 | [`boilerplate.md`](boilerplate.md) | 25-, 50- and 100-word descriptions |
 | [`fact-sheet.md`](fact-sheet.md) | Detailed facts, features, release contents and limitations |
 | [`brand-guide.md`](brand-guide.md) | Press edition of naming, voice, colors, logo and asset guidance (canonical: [`docs/BRAND.md`](../docs/BRAND.md)) |
-| [`release-notes-0.8.1.md`](release-notes-0.8.1.md) | 0.8.1 release notes, including the Minnow rename |
+| [`release-notes-0.8.1.md`](release-notes-0.8.1.md) | 0.8.1 release notes, including the Minnow rename (historical release document) |
 
 ## Assets
 
