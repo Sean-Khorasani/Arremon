@@ -1,0 +1,38 @@
+name: arremon
+base: core22
+version: '0.8.1'
+summary: Compact C11 web server and reverse proxy
+description: |
+  Arremon is an event-driven C11 web server and reverse proxy for Linux with
+  HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS, FastCGI, WebSocket/SSE, API gateway,
+  native modules, WebAssembly filters and zero-downtime reloads.
+
+  Experimental snap recipe: validate with snapcraft before publishing.
+grade: devel
+confinement: strict
+architectures:
+  - amd64
+  - arm64
+
+apps:
+  arremon:
+    command: usr/bin/arremon /etc/arremon/arremon.conf
+    daemon: simple
+    plugs:
+      - network
+      - network-bind
+      - network-observe
+
+parts:
+  arremon:
+    plugin: dump
+    source: .
+    build-packages:
+      - build-essential
+    override-build: |
+      make -j"${SNAPCRAFT_PARALLEL_BUILD_COUNT:-2}"
+      install -Dm755 arremon "$SNAPCRAFT_PART_INSTALL/usr/bin/arremon"
+      install -Dm644 arremon.conf "$SNAPCRAFT_PART_INSTALL/etc/arremon/arremon.conf"
+      install -Dm644 man/arremon.8 "$SNAPCRAFT_PART_INSTALL/usr/share/man/man8/arremon.8"
+      install -Dm644 LICENSE "$SNAPCRAFT_PART_INSTALL/usr/share/doc/arremon/LICENSE"
+      install -Dm644 NOTICE "$SNAPCRAFT_PART_INSTALL/usr/share/doc/arremon/NOTICE"

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/Sean-Khorasani/Arremon/security/advisories/new
+    about: Please report security issues privately, not in public issues.
+  - name: Questions and ideas
+    url: https://github.com/Sean-Khorasani/Arremon/discussions
+    about: Ask usage questions or discuss ideas with the community.
+  - name: Documentation
+    url: https://sean-khorasani.github.io/Arremon/
+    about: Read the docs, tutorials, comparisons and papers.

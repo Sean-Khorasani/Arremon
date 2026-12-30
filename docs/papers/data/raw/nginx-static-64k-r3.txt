@@ -1,0 +1,13 @@
+Running 2s test @ http://127.0.0.1:36181/medium.bin
+  4 threads and 20 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.91ms    4.23ms  43.77ms   97.26%
+    Req/Sec    19.22k     1.33k   23.35k    84.52%
+  Latency Distribution
+     50%  252.00us
+     75%  273.00us
+     90%  297.00us
+     99%   28.76ms
+  160594 requests in 2.10s, 9.84GB read
+Requests/sec:  76478.47
+Transfer/sec:      4.69GB

@@ -1,0 +1,58 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-and-site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python syntax check
+        run: python3 -m py_compile scripts/*.py
+
+      - name: Install validation tools
+        run: python3 -m pip install --quiet pillow pyyaml
+
+      - name: Validate repository Markdown links
+        run: python3 scripts/check_docs_links.py
+
+      - name: Build press assets
+        run: python3 scripts/build_press_assets.py --check
+
+      - name: Build website (strict)
+        run: python3 scripts/build_website.py --strict
+
+      - name: Validate generated site
+        run: python3 scripts/check_site_links.py website/dist
+
+      - name: Validate YAML workflows and packaging manifests
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          for f in glob.glob(".github/workflows/*.yml") + [
+              ".github/dependabot.yml",
+              ".github/ISSUE_TEMPLATE/bug_report.yml",
+              ".github/ISSUE_TEMPLATE/feature_request.yml",
+              ".github/ISSUE_TEMPLATE/config.yml",
+              "packaging/snap/snapcraft.yaml",
+              "packaging/flatpak/org.arremon.Arremon.yml",
+              "docker-compose.yml",
+              "docker-compose.full.yml",
+              "docker-compose.llm-guard.yml",
+          ]:
+              with open(f) as fh:
+                  yaml.safe_load(fh)
+              print("YAML OK:", f)
+          PY

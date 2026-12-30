@@ -1,0 +1,17 @@
+pkgbase = arremon
+	pkgdesc = Compact C11 web server and reverse proxy for modern protocols
+	pkgver = 0.8.1
+	pkgrel = 1
+	url = https://github.com/Sean-Khorasani/Arremon
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	makedepends = make
+	makedepends = gcc
+	makedepends = openssl
+	makedepends = pcre2
+	depends = glibc
+	source = arremon-0.8.1.tar.gz::https://github.com/Sean-Khorasani/Arremon/archive/refs/tags/v0.8.1.tar.gz
+	sha256sums = c18b37e98c99c0e4c840b054b3788cb0c4454230aaa7fa3d36e61118ca075a17
+
+pkgname = arremon

@@ -159,7 +159,8 @@ server {
 * `arremon reload [path]` / the admin `reload` command runs a two-phase
   transaction across all workers. Each worker stages a new config + module set
   (verify manifest/signature, copy the library to
-  `/tmp/arremon-modules-<uid>/<sha256>.so`, `dlopen` with
+  `/tmp/arremon-modules-<uid>/<sha256>.so` — or under
+  `$ARREMON_MODULE_TMPDIR`/`$TMPDIR` when set — then `dlopen` with
   `RTLD_NOW|RTLD_LOCAL`, `init`, `configure`, per-site `compile`, new TLS
   context) without touching live state and acks in shared memory. The master
   (which never runs module code) coordinates: if all workers ack, it publishes

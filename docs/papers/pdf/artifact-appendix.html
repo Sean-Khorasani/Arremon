@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Arremon 0.8.1 Artifact Appendix</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ background-color: #f8f8f8; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ef2929; } 
+code span.an { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.at { color: #204a87; } 
+code span.bn { color: #0000cf; } 
+code span.cf { color: #204a87; font-weight: bold; } 
+code span.ch { color: #4e9a06; } 
+code span.cn { color: #8f5902; } 
+code span.co { color: #8f5902; font-style: italic; } 
+code span.cv { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.do { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.dt { color: #204a87; } 
+code span.dv { color: #0000cf; } 
+code span.er { color: #a40000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #0000cf; } 
+code span.fu { color: #204a87; font-weight: bold; } 
+code span.im { } 
+code span.in { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.kw { color: #204a87; font-weight: bold; } 
+code span.op { color: #ce5c00; font-weight: bold; } 
+code span.ot { color: #8f5902; } 
+code span.pp { color: #8f5902; font-style: italic; } 
+code span.sc { color: #ce5c00; font-weight: bold; } 
+code span.ss { color: #4e9a06; } 
+code span.st { color: #4e9a06; } 
+code span.va { color: #000000; } 
+code span.vs { color: #4e9a06; } 
+code span.wa { color: #8f5902; font-weight: bold; font-style: italic; } 
+</style>
+  <style type="text/css">:root {
+--ink: #16213a;
+--muted: #52627f;
+--accent: #1d4ed8;
+--accent-2: #0369a1;
+--rule: #d4deee;
+--code-bg: #f3f6fb;
+--panel: #f7f9fd;
+}
+* { box-sizing: border-box; }
+html { font-size: 11pt; }
+body {
+max-width: 820px;
+margin: 0 auto;
+padding: 28px 26px 60px;
+color: var(--ink);
+background: #fff;
+font-family: "DejaVu Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+line-height: 1.58;
+-webkit-print-color-adjust: exact;
+print-color-adjust: exact;
+overflow-wrap: break-word;
+}
+header#title-block-header {
+border-bottom: 2px solid var(--accent);
+margin-bottom: 26px;
+padding-bottom: 16px;
+}
+h1.title {
+font-size: 26pt;
+line-height: 1.18;
+margin: 0 0 8px;
+color: #0b1730;
+letter-spacing: -0.02em;
+border: 0;
+padding: 0;
+}
+p.subtitle {
+font-size: 13pt;
+color: var(--accent-2);
+margin: 4px 0;
+font-weight: 600;
+}
+p.date { color: var(--muted); margin: 4px 0 0; }
+h1, h2, h3, h4 {
+color: #0b1730;
+line-height: 1.25;
+letter-spacing: -0.01em;
+page-break-after: avoid;
+}
+h1 { font-size: 20pt; margin-top: 30px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+h2 { font-size: 15.5pt; margin-top: 26px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+h3 { font-size: 12.5pt; margin-top: 20px; }
+h4 { font-size: 11pt; margin-top: 16px; }
+p { margin: 0.65em 0; }
+a { color: var(--accent); text-decoration: none; }
+blockquote {
+margin: 1em 0;
+padding: 8px 14px;
+border-left: 3px solid var(--accent);
+background: var(--panel);
+color: #33415c;
+}
+code {
+font-family: "DejaVu Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+font-size: 0.87em;
+background: var(--code-bg);
+border: 1px solid #e1e8f4;
+border-radius: 4px;
+padding: 1px 4px;
+}
+pre {
+background: var(--code-bg);
+border: 1px solid var(--rule);
+border-radius: 8px;
+padding: 11px 13px;
+overflow-x: auto;
+font-size: 8.6pt;
+line-height: 1.45;
+page-break-inside: avoid;
+white-space: pre-wrap;
+word-break: break-word;
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+table {
+border-collapse: collapse;
+width: 100%;
+margin: 14px 0;
+font-size: 8.8pt;
+page-break-inside: avoid;
+}
+th, td { border: 1px solid var(--rule); padding: 6px 8px; vertical-align: top; text-align: left; }
+th { background: var(--panel); font-weight: 700; }
+tr:nth-child(even) td { background: #fbfcff; }
+ul, ol { padding-left: 1.45em; }
+li { margin: 0.25em 0; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 22px 0; }
+nav#TOC {
+background: var(--panel);
+border: 1px solid var(--rule);
+border-radius: 10px;
+padding: 12px 18px;
+margin: 18px 0 24px;
+font-size: 9.6pt;
+page-break-inside: avoid;
+}
+nav#TOC ul { padding-left: 1.2em; margin: 0.25em 0; }
+nav#TOC > ul { padding-left: 0; list-style: none; }
+nav#TOC a { color: var(--ink); }
+nav#TOC::before { content: "Contents"; display: block; font-weight: 700; font-size: 10pt; margin-bottom: 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+figure { margin: 16px 0; }
+figcaption { color: var(--muted); font-size: 9pt; }
+.footnotes { font-size: 9pt; color: #33415c; border-top: 1px solid var(--rule); margin-top: 28px; padding-top: 10px; }
+@media print {
+@page { size: A4; margin: 17mm 15mm 18mm; }
+body { max-width: none; padding: 0; margin: 0; }
+a { color: var(--accent); }
+h1 { page-break-before: auto; }
+pre, table, blockquote, figure { page-break-inside: avoid; }
+}
+@media screen {
+body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Arremon 0.8.1 Artifact Appendix</h1>
+<p class="subtitle">Build, Verification and Evidence Guide</p>
+<p class="date">December 2026</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#abstract" id="toc-abstract">Abstract</a></li>
+<li><a href="#artifact-contents" id="toc-artifact-contents">1. Artifact
+Contents</a></li>
+<li><a href="#environment-requirements" id="toc-environment-requirements">2. Environment Requirements</a></li>
+<li><a href="#build-and-test-commands" id="toc-build-and-test-commands">3. Build and Test Commands</a></li>
+<li><a href="#claims-to-evidence-map" id="toc-claims-to-evidence-map">4.
+Claims-to-Evidence Map</a></li>
+<li><a href="#reproducibility-notes-and-known-caveats" id="toc-reproducibility-notes-and-known-caveats">5. Reproducibility
+Notes and Known Caveats</a></li>
+<li><a href="#references" id="toc-references">References</a></li>
+</ul>
+</nav>
+<p><strong>Version:</strong> Arremon 0.8.1 (the first release published
+under the Arremon name after the Minnow rename)<br />
+<strong>Repository:</strong> <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> ·
+<strong>License:</strong> Apache-2.0 (<a href="../../../LICENSE"><code>LICENSE</code></a>)</p>
+<h2 id="abstract">Abstract</h2>
+<p>This appendix describes the Arremon 0.8.1 software artifact: its
+contents, environment requirements, build and test commands, the mapping
+from report claims to executable evidence, and reproducibility caveats.
+It is intended for reviewers and operators who want to rebuild the core,
+exercise the optional modules and examples, or reproduce the documented
+verification results. The artifact is the source tree at version 0.8.1;
+it is not a frozen virtual-machine image.</p>
+<h2 id="artifact-contents">1. Artifact Contents</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Path</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/</code></td>
+<td>Core server, HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS adapters, crypto
+(ML-KEM, ML-DSA, Keccak), gateway, proxy/FastCGI, logging, module
+kernel</td>
+</tr>
+<tr>
+<td><code>include/arremon/</code></td>
+<td>Public module ABI headers (<code>abi.h</code>,
+<code>module.h</code>, <code>host.h</code>, <code>http.h</code>,
+<code>config.h</code>, <code>crypto.h</code>, <code>protocol.h</code>,
+<code>observability.h</code>)</td>
+</tr>
+<tr>
+<td><code>modules/</code></td>
+<td>First-party optional modules: <code>waf</code>,
+<code>llm_guard</code>, <code>pkcs11</code>, <code>acme</code>, auth
+modules, WAF bridges, codecs, cache/session/upstream providers,
+WebAssembly host, and test fixtures</td>
+</tr>
+<tr>
+<td><code>sdk/</code></td>
+<td><code>wit/arremon-filter.wit</code>, Rust component template,
+JavaScript workflow outline and SDK documentation</td>
+</tr>
+<tr>
+<td><code>docs/</code></td>
+<td>Architecture, configuration, module, ABI, WASM, operations, ACME,
+testing, benchmark documentation and these papers</td>
+</tr>
+<tr>
+<td><code>examples/</code></td>
+<td>Twenty-two runnable examples, including <code>core-only</code>,
+<code>with-modules</code>, <code>proxy-pool-cache</code>,
+<code>llm-guard</code>, <code>pkcs11-hsm</code>,
+<code>third-party-waf</code> and <code>zero_downtime_reload</code></td>
+</tr>
+<tr>
+<td><code>test/</code></td>
+<td>Integration/protocol probes, fuzzers, fixtures, property tests,
+sanitizer/static-analysis scripts and the QA runner</td>
+</tr>
+<tr>
+<td><code>scripts/</code></td>
+<td>Release builder, packaging, SBOM generator, manifest signer, ACME
+provisioning, systemd unit</td>
+</tr>
+<tr>
+<td><code>bench/</code>, <code>docs/BENCHMARKS.md</code></td>
+<td>Benchmark harnesses, baseline metadata and documented
+methodology/results</td>
+</tr>
+</tbody>
+</table>
+<p>Entry documentation: <a href="../../../README.md"><code>README.md</code></a>, <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../TESTING.md"><code>docs/TESTING.md</code></a>, <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a>.</p>
+<h2 id="environment-requirements">2. Environment Requirements</h2>
+<ul>
+<li><strong>Core:</strong> Linux (epoll, non-blocking sockets,
+<code>sendfile</code>), a C11 compiler (<code>gcc</code> or
+<code>clang</code>), <code>make</code> and standard build tools. The
+default build uses vendored mbedTLS 3.6.5;
+<code>TLS_BACKEND=openssl</code> builds against system OpenSSL or
+<code>OPENSSL_PREFIX</code>.</li>
+<li><strong>Main tests/examples:</strong> Python 3, Node.js,
+<code>curl</code>, OpenSSL CLI, <code>fuser</code> and free loopback
+ports (the main suite starts at 18080); unavailable optional
+dependencies are detected and explicitly skipped.</li>
+<li><strong>Optional modules/WASM:</strong> module libraries (for
+example <code>libpcre2-dev</code>, OpenSSL headers); Rust/Cargo plus
+<code>wasm32-wasip2</code>/<code>wasm32-unknown-unknown</code> targets
+for <code>make module-wasmtime</code>.</li>
+<li><strong>Optional hardening/release:</strong> Clang, Valgrind, GCC
+ThreadSanitizer and OpenSSL headers;
+<code>dpkg-deb</code>/<code>rpmbuild</code> for packages.</li>
+<li><strong>Example-specific:</strong> <code>examples/llm-guard</code>
+needs only Python 3 stdlib, <code>curl</code> and <code>fuser</code>;
+<code>examples/pkcs11-hsm</code> requires OpenSSL 3.5+ tooling, Go for
+local Pebble ACME, <code>pkcs11-tool</code> and the bundled SoftHSM
+2.7.0 PKCS#11 simulator; <code>examples/third-party-waf</code>
+additionally needs or builds <code>libmodsecurity3</code> and
+<code>libcoraza</code>. SoftHSM is a PKCS#11 crypto simulator, not
+hardware; operators may substitute a market HSM exposing a PKCS#11
+shared library, such as SafeNet/Gemalto Luna, Bull/Eviden or Utimaco,
+after adapting paths, tokens and PINs.</li>
+</ul>
+<h2 id="build-and-test-commands">3. Build and Test Commands</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Core build (stripped by default; KEEP_SYMBOLS=1 retains symbols)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> TLS_BACKEND=openssl</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> modules</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> module-wasm          <span class="co"># optional sandboxed WebAssembly host</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> module-wasmtime      <span class="co"># optional wasmtime 49 component/Proxy-Wasm helper</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="co"># Primary verification</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> test                 <span class="co"># integration + module/example probes + PQ KATs</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> test-codecs          <span class="co"># standalone codec/data-structure/gateway/resolver/QUIC tests</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> test-pq              <span class="co"># ML-KEM known-answer tests</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> test-dsa             <span class="co"># ML-DSA known-answer tests</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> test-hardening       <span class="co"># fuzz-lite, static analysis, Valgrind, TSan smoke</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a><span class="co"># Focused probes</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> test/module_probe.py ./arremon</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> test/examples_probe.py ./arremon</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> test/asan_probe.sh</span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> test/static_analysis.sh</span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> test/run_qa.sh ./arremon</span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a><span class="co"># Example probes</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> examples/llm-guard/scripts/probe.sh</span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> examples/pkcs11-hsm/scripts/probe.sh</span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> examples/third-party-waf/scripts/probe.sh</span></code></pre></div>
+<p>The LLM/MCP guardrail probe
+(<code>examples/llm-guard/scripts/probe.sh</code>) runs a 43-check
+end-to-end verification over the 18-case matrix across direct, enforce
+and observe listeners (54 matrix expectation cells), checking
+configuration validation, startup/health/UI, JSON-aware redaction, MCP
+policy, backend call counters, audit JSONL secrecy/validity, Prometheus
+counters, custom rules and clean shutdown. It exits nonzero on any
+failed expectation. The PKCS#11/SoftHSM and third-party WAF probes are
+normally run explicitly rather than as part of <code>make test</code>
+because of their external prerequisites.</p>
+<h2 id="claims-to-evidence-map">4. Claims-to-Evidence Map</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Claim in the papers</th>
+<th>Evidence / command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core binary runs without modules; core
+static/cache/health/metrics/admin work</td>
+<td><code>make</code>, <code>sh examples/core-only/start.sh</code>,
+<code>python3 test/examples_probe.py ./arremon</code></td>
+</tr>
+<tr>
+<td>Stable ABI v1.14 with manifest/signature verification and all-worker
+reload transactions</td>
+<td><code>include/arremon/abi.h</code>, <code>docs/ABI.md</code>,
+<code>python3 test/module_probe.py ./arremon</code>,
+<code>make test-hardening</code></td>
+</tr>
+<tr>
+<td>Hot-pluggable modules and provider interfaces (WAF, auth, PKCS#11,
+cache, codecs, etc.)</td>
+<td><code>make modules</code>,
+<code>sh examples/with-modules/start.sh</code>,
+<code>sh examples/proxy-pool-cache/start.sh</code>,
+<code>test/module_probe.py</code></td>
+</tr>
+<tr>
+<td>Sandboxed WebAssembly backends (MVP interpreter, WASI 0.3 component,
+Proxy-Wasm) with deny-by-default capabilities</td>
+<td><code>make module-wasm</code>, <code>make module-wasmtime</code>,
+WASM cases in <code>test/module_probe.py</code>,
+<code>docs/WASM.md</code>, <code>sdk/wit/arremon-filter.wit</code></td>
+</tr>
+<tr>
+<td>LLM01/LLM02 guardrails, MCP policy, enforce/observe modes, audit and
+metrics</td>
+<td><code>sh examples/llm-guard/scripts/probe.sh</code> (43 checks;
+18-case × 3-listener matrix)</td>
+</tr>
+<tr>
+<td>TLS/mTLS/CRL/OCSP, ACME HTTP-01, external PKCS#11 TLS keys and
+handshake offload</td>
+<td>TLS/ACME probes and <code>test/module_probe.py</code>;
+<code>examples/pkcs11-hsm</code> (SoftHSM simulator lab);
+<code>docs/ACME.md</code></td>
+</tr>
+<tr>
+<td>Third-party WAF integration (ModSecurity, Coraza, OWASP CRS 4.32)
+with HSM TLS</td>
+<td><code>examples/third-party-waf</code> setup/start/probe; optional
+<code>test/module_probe.py</code> when libraries are installed</td>
+</tr>
+<tr>
+<td>Zero-downtime reloads under load</td>
+<td><code>sh examples/zero_downtime_reload/reload-demo.sh</code>;
+<code>test/module_bench_gate.py</code> live reload cycles (see
+<code>docs/BENCHMARKS.md</code>)</td>
+</tr>
+<tr>
+<td>Bounded parsing and request-smuggling rejection</td>
+<td><code>make test</code>; <code>test/upload_cache_probe.py</code>;
+<code>test/session_features_probe.py</code> backend framing checks</td>
+</tr>
+<tr>
+<td>Hardening: fuzzing, sanitizers, static analysis, leaks/races</td>
+<td><code>make test-hardening</code>,
+<code>sh test/asan_probe.sh</code>,
+<code>sh test/static_analysis.sh</code>, <code>test/fuzz_lite.c</code>,
+<code>test/fuzz_target.c</code></td>
+</tr>
+<tr>
+<td>Documented benchmark figures (quoted with caveats)</td>
+<td><code>docs/BENCHMARKS.md</code>, <code>test/bench_matrix.py</code>,
+<code>test/bench_probe.py</code>,
+<code>test/module_bench_gate.py</code></td>
+</tr>
+<tr>
+<td>Release integrity: four binary variants, 13 example bundles,
+SHA256SUMS, SBOM, packages</td>
+<td><code>make release</code> / <code>scripts/build_releases.sh</code>,
+<code>scripts/generate_sbom.sh</code>,
+<code>scripts/sign_module_manifest.sh</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="reproducibility-notes-and-known-caveats">5. Reproducibility
+Notes and Known Caveats</h2>
+<ol type="1">
+<li><strong>Version and state:</strong> results correspond to Arremon
+0.8.1. Record the git commit and build environment when archiving;
+generated artifacts (<code>build/</code>, <code>release/</code>, example
+<code>runtime/</code>, logs) are not the source of truth.</li>
+<li><strong>Ports and cleanup:</strong> suites use fixed loopback ports
+and start/stop their own servers. Stop other instances first and do not
+run two suites concurrently; use example stop scripts to clean up
+interrupted runs.</li>
+<li><strong>Optional dependencies:</strong> missing tools/libraries
+cause explicit skips, not silent passes. <code>make test</code>
+prerequisites differ from the PKCS#11, third-party WAF, wasmtime and
+release suites; install them deliberately for full coverage.</li>
+<li><strong>Benchmarks:</strong> documented measurements came from one
+virtualised WSL2 x86_64 host over loopback with an OpenSSL 4.1.1 zlib
+build; absolute numbers are not portable, closed-loop tail latencies are
+not coordinated-omission corrected, and the single-client 1 MiB
+<code>ab</code> result is client-bound. Re-run the harnesses rather than
+treating quoted figures as guarantees.</li>
+<li><strong>Examples vs. production:</strong>
+<code>examples/llm-guard</code> uses synthetic secrets and a
+deterministic mock backend; its guard is heuristic.
+<code>examples/pkcs11-hsm</code> and the third-party WAF labs include
+deliberately vulnerable applications, demo CAs, local Pebble ACME, fixed
+test PINs and SoftHSM (a PKCS#11 crypto simulator, not hardware). Never
+expose these labs to untrusted networks. Production HSM deployments
+should use hardware exposing a PKCS#11 library with proper PIN/token
+management.</li>
+<li><strong>WASM helper:</strong> component and Proxy-Wasm cases need
+<code>make module-wasmtime</code> and the Rust targets; without the
+helper, interpreter-only configurations still work and other backends
+fail configuration compile with a diagnostic. <code>.cwasm</code> AOT
+artifacts must come from trusted paths.</li>
+<li><strong>Network-dependent checks:</strong> OSV dependency scanning
+and some optional QA stages require network access; unavailable stages
+skip. CI fuzz durations are short (for example 30 seconds of libFuzzer
+in the workflow), so passing CI is a regression signal rather than proof
+of absence of defects.</li>
+<li><strong>License:</strong> source is Apache-2.0; vendored mbedTLS is
+Apache-2.0. Individual examples or optional dependencies may carry their
+own licenses or require separate installations.</li>
+</ol>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="../../../README.md"><code>README.md</code></a>, <a href="../../../CHANGELOG.md"><code>CHANGELOG.md</code></a>, <a href="../../../LICENSE"><code>LICENSE</code></a>, <a href="../../../SECURITY.md"><code>SECURITY.md</code></a></li>
+<li><a href="../../TESTING.md"><code>docs/TESTING.md</code></a>, <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a></li>
+<li><a href="../../../examples/README.md"><code>examples/README.md</code></a>, <a href="../../../examples/llm-guard/README.md"><code>examples/llm-guard/README.md</code></a>,
+<a href="../../../examples/pkcs11-hsm/README.md"><code>examples/pkcs11-hsm/README.md</code></a>,
+<a href="../../../examples/third-party-waf/README.md"><code>examples/third-party-waf/README.md</code></a></li>
+</ul>
+</body>
+</html>

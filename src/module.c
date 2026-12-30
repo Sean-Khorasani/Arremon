@@ -2995,13 +2995,21 @@ static int verify_module_manifest(const Config *cfg, const char *path,
 
 static int copy_module_binary(const char *src, const char *sha_hex,
                               char *out, size_t cap) {
-    char dir[256], dst[512];
+    char dir[512], dst[1024];
     int sfd, dfd;
     char buf[65536];
     ssize_t n;
-    snprintf(dir, sizeof(dir), "/tmp/arremon-modules-%u", (unsigned)getuid());
+    const char *base = getenv("ARREMON_MODULE_TMPDIR");
+    if (!base || !*base) base = getenv("TMPDIR");
+    if (!base || !*base) base = "/tmp";
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/') blen--;
+    int dlen = snprintf(dir, sizeof(dir), "%.*s/arremon-modules-%u",
+                        (int)blen, base, (unsigned)getuid());
+    if (dlen <= 0 || (size_t)dlen >= sizeof(dir)) return -1;
     if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
-    snprintf(dst, sizeof(dst), "%s/%s.so", dir, sha_hex);
+    int dstlen = snprintf(dst, sizeof(dst), "%s/%s.so", dir, sha_hex);
+    if (dstlen <= 0 || (size_t)dstlen >= sizeof(dst)) return -1;
     if (file_exists_regular(dst)) { snprintf(out, cap, "%s", dst); return 0; }
     sfd = open(src, O_RDONLY | O_CLOEXEC);
     if (sfd < 0) return -1;

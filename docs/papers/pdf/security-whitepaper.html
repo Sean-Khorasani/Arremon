@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Arremon Security Architecture and Threat Model</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+</style>
+  <style type="text/css">:root {
+--ink: #16213a;
+--muted: #52627f;
+--accent: #1d4ed8;
+--accent-2: #0369a1;
+--rule: #d4deee;
+--code-bg: #f3f6fb;
+--panel: #f7f9fd;
+}
+* { box-sizing: border-box; }
+html { font-size: 11pt; }
+body {
+max-width: 820px;
+margin: 0 auto;
+padding: 28px 26px 60px;
+color: var(--ink);
+background: #fff;
+font-family: "DejaVu Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+line-height: 1.58;
+-webkit-print-color-adjust: exact;
+print-color-adjust: exact;
+overflow-wrap: break-word;
+}
+header#title-block-header {
+border-bottom: 2px solid var(--accent);
+margin-bottom: 26px;
+padding-bottom: 16px;
+}
+h1.title {
+font-size: 26pt;
+line-height: 1.18;
+margin: 0 0 8px;
+color: #0b1730;
+letter-spacing: -0.02em;
+border: 0;
+padding: 0;
+}
+p.subtitle {
+font-size: 13pt;
+color: var(--accent-2);
+margin: 4px 0;
+font-weight: 600;
+}
+p.date { color: var(--muted); margin: 4px 0 0; }
+h1, h2, h3, h4 {
+color: #0b1730;
+line-height: 1.25;
+letter-spacing: -0.01em;
+page-break-after: avoid;
+}
+h1 { font-size: 20pt; margin-top: 30px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+h2 { font-size: 15.5pt; margin-top: 26px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+h3 { font-size: 12.5pt; margin-top: 20px; }
+h4 { font-size: 11pt; margin-top: 16px; }
+p { margin: 0.65em 0; }
+a { color: var(--accent); text-decoration: none; }
+blockquote {
+margin: 1em 0;
+padding: 8px 14px;
+border-left: 3px solid var(--accent);
+background: var(--panel);
+color: #33415c;
+}
+code {
+font-family: "DejaVu Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+font-size: 0.87em;
+background: var(--code-bg);
+border: 1px solid #e1e8f4;
+border-radius: 4px;
+padding: 1px 4px;
+}
+pre {
+background: var(--code-bg);
+border: 1px solid var(--rule);
+border-radius: 8px;
+padding: 11px 13px;
+overflow-x: auto;
+font-size: 8.6pt;
+line-height: 1.45;
+page-break-inside: avoid;
+white-space: pre-wrap;
+word-break: break-word;
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+table {
+border-collapse: collapse;
+width: 100%;
+margin: 14px 0;
+font-size: 8.8pt;
+page-break-inside: avoid;
+}
+th, td { border: 1px solid var(--rule); padding: 6px 8px; vertical-align: top; text-align: left; }
+th { background: var(--panel); font-weight: 700; }
+tr:nth-child(even) td { background: #fbfcff; }
+ul, ol { padding-left: 1.45em; }
+li { margin: 0.25em 0; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 22px 0; }
+nav#TOC {
+background: var(--panel);
+border: 1px solid var(--rule);
+border-radius: 10px;
+padding: 12px 18px;
+margin: 18px 0 24px;
+font-size: 9.6pt;
+page-break-inside: avoid;
+}
+nav#TOC ul { padding-left: 1.2em; margin: 0.25em 0; }
+nav#TOC > ul { padding-left: 0; list-style: none; }
+nav#TOC a { color: var(--ink); }
+nav#TOC::before { content: "Contents"; display: block; font-weight: 700; font-size: 10pt; margin-bottom: 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+figure { margin: 16px 0; }
+figcaption { color: var(--muted); font-size: 9pt; }
+.footnotes { font-size: 9pt; color: #33415c; border-top: 1px solid var(--rule); margin-top: 28px; padding-top: 10px; }
+@media print {
+@page { size: A4; margin: 17mm 15mm 18mm; }
+body { max-width: none; padding: 0; margin: 0; }
+a { color: var(--accent); }
+h1 { page-break-before: auto; }
+pre, table, blockquote, figure { page-break-inside: avoid; }
+}
+@media screen {
+body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Arremon Security Architecture and Threat Model</h1>
+<p class="subtitle">Security Whitepaper — Arremon 0.8.1</p>
+<p class="date">December 2026</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#abstract" id="toc-abstract">Abstract</a></li>
+<li><a href="#assets-and-trust-boundaries" id="toc-assets-and-trust-boundaries">1. Assets and Trust
+Boundaries</a></li>
+<li><a href="#bounded-parsing-and-request-smuggling-defences" id="toc-bounded-parsing-and-request-smuggling-defences">2. Bounded
+Parsing and Request-Smuggling Defences</a></li>
+<li><a href="#gateway-authentication-and-guardrails" id="toc-gateway-authentication-and-guardrails">3. Gateway,
+Authentication and Guardrails</a></li>
+<li><a href="#native-module-trust-and-manifest-verification" id="toc-native-module-trust-and-manifest-verification">4. Native Module
+Trust and Manifest Verification</a></li>
+<li><a href="#webassembly-sandbox-and-capability-controls" id="toc-webassembly-sandbox-and-capability-controls">5. WebAssembly
+Sandbox and Capability Controls</a></li>
+<li><a href="#tls-pki-pkcs11-and-key-custody" id="toc-tls-pki-pkcs11-and-key-custody">6. TLS, PKI, PKCS#11 and Key
+Custody</a></li>
+<li><a href="#supply-chain-packaging-and-sbom" id="toc-supply-chain-packaging-and-sbom">7. Supply Chain, Packaging and
+SBOM</a></li>
+<li><a href="#audit-logging-metrics-and-testing" id="toc-audit-logging-metrics-and-testing">8. Audit, Logging, Metrics
+and Testing</a></li>
+<li><a href="#vulnerability-reporting-and-limitations" id="toc-vulnerability-reporting-and-limitations">9. Vulnerability
+Reporting and Limitations</a></li>
+<li><a href="#references" id="toc-references">References</a></li>
+</ul>
+</nav>
+<p><strong>Security Whitepaper — Arremon 0.8.1</strong><br />
+Project: Arremon · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · Policy: <a href="../../../SECURITY.md"><code>SECURITY.md</code></a></p>
+<h2 id="abstract">Abstract</h2>
+<p>This paper describes the security architecture, trust boundaries and
+verification practices of Arremon 0.8.1, a Linux C11 web server and
+reverse proxy built on bounded parsing, fail-closed configuration,
+master/worker isolation, explicit native-module trust, a
+capability-restricted WebAssembly host and PKCS#11 external-key TLS. It
+covers request smuggling, gateway controls, module integrity, sandbox
+limits, key custody, supply chain, audit/observability and testing using
+documented controls; not an independent audit or formal
+verification.</p>
+<h2 id="assets-and-trust-boundaries">1. Assets and Trust Boundaries</h2>
+<p>Critical assets include TLS private keys/certificates; API keys, HMAC
+secrets, admin tokens and module secrets (HSM PINs, LDAP passwords,
+Vault tokens); configuration, module binaries and manifests;
+request/response data; logs and metrics; and availability. Filesystem
+permissions on configuration, trust keys, module directories, key
+material and the admin socket are therefore security-critical.</p>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Trusted side</th>
+<th>Less-trusted side</th>
+<th>Controls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Network edge</td>
+<td>Arremon listeners</td>
+<td>Clients and malformed HTTP</td>
+<td>Bounded parsing, framing checks, limits, timeouts, TLS
+validation</td>
+</tr>
+<tr>
+<td>Master/worker</td>
+<td>Master supervision</td>
+<td>Worker handling and modules</td>
+<td>Master never loads module code; workers fork and drop
+privileges/chroot; crash isolation</td>
+</tr>
+<tr>
+<td>Native module</td>
+<td>Core and operator modules</td>
+<td>Third-party shared libraries</td>
+<td>Manifest hash, optional Ed25519 signature, content-addressed copy,
+<code>RTLD_NOW \| RTLD_LOCAL</code></td>
+</tr>
+<tr>
+<td>WASM guest</td>
+<td>Host and operator</td>
+<td>Guest filter logic</td>
+<td>Deny-by-default capabilities, fuel/memory/time limits, empty WASI
+context</td>
+</tr>
+<tr>
+<td>Key custody</td>
+<td>Token/HSM</td>
+<td>Server process and disk</td>
+<td>PKCS#11 provider operations; private key never exported to worker or
+files</td>
+</tr>
+<tr>
+<td>Admin plane</td>
+<td>Local operator/CLI</td>
+<td>Other local users or remote attackers</td>
+<td>Mode-0600 Unix socket, optional <code>admin_token</code>
+(constant-time), privilege drop</td>
+</tr>
+<tr>
+<td>Supply chain</td>
+<td>Maintainer/release builder</td>
+<td>Downloads and dependencies</td>
+<td>Checksums, signed manifests, SBOM, OSV scan, CI</td>
+</tr>
+</tbody>
+</table>
+<p>The model assumes the kernel, root account and filesystem permissions
+are uncompromised. Native modules are trusted worker-privileged code;
+WebAssembly and <code>extproc</code> serve less-trusted logic. Arremon
+does not defend against a local attacker controlling the worker account,
+a compromised TLS library/kernel, or volumetric exhaustion beyond
+configured limits.</p>
+<h2 id="bounded-parsing-and-request-smuggling-defences">2. Bounded
+Parsing and Request-Smuggling Defences</h2>
+<p>Parsing is incremental and bounded by <code>max_header</code>
+(default 16 KiB), <code>max_body</code>, protocol header-list limits and
+timeouts (<code>header_timeout</code>, <code>body_timeout</code>,
+<code>keepalive_timeout</code>, <code>send_timeout</code>). Before
+routing or modules, the core validates HTTP/1.1 request lines/headers,
+chunked encoding and trailers, duplicate or ambiguous framing, HTTP/2
+frame/header rules and HTTP/3/QUIC state. Documented behaviour includes
+HTTP 400 and connection close for TE+CL conflicts, duplicate
+<code>Transfer-Encoding</code>, comma-separated TE lists and forbidden
+trailers, and 501 for non-chunked transfer codings. Regression cases
+such as <code>te-cl-smuggling-400-and-close</code>,
+<code>duplicate-transfer-encoding-400</code>,
+<code>transfer-encoding-list-400</code> and
+<code>chunked-forbidden-trailer-400</code> appear in <a href="../../../test/upload_cache_probe.py"><code>test/upload_cache_probe.py</code></a>
+and the main suite. Malformed, duplicate or conflicting backend framing
+returns 502 rather than being relayed.</p>
+<h2 id="gateway-authentication-and-guardrails">3. Gateway,
+Authentication and Guardrails</h2>
+<p>The API gateway provides API-key authentication (up to 16 keys,
+environment expansion), token-bucket limits per IP/API-key/client and
+optional route limits, HMAC-SHA256 signing with a skew window and
+bounded shared replay cache, and header/body transforms. Bounded route
+rate-limit buckets fail open on exhaustion, while the replay cache has
+finite FIFO capacity across the skew window; these are availability
+trade-offs rather than absolute guarantees. Secrets are omitted from
+<code>--dump-config</code> and not logged.</p>
+<p>Optional modules provide Basic auth, OIDC/JWT bearer validation and
+browser Authorization Code + PKCE login with encrypted cookies and
+server-side one-time state, LDAP/Active Directory checks, forward-auth
+(<code>extproc</code>) and shared rate limiting. Treat these as trusted
+native policy modules. The <code>llm_guard</code> module implements
+heuristic OWASP LLM01/LLM02 guardrails and MCP policy: it scans
+decoded/normalised JSON, checks hidden Unicode and base64 prompts, and
+masks spans while preserving valid JSON. It is not an ML classifier or
+complete LLM security suite; heuristic bypasses are outside its
+enforcement guarantee unless a stated invariant such as valid JSON after
+redaction breaks. WAF modules (<code>waf</code>, optional
+<code>modsecurity</code>/<code>coraza</code> bridges) augment rather
+than replace patched backends and least privilege.</p>
+<h2 id="native-module-trust-and-manifest-verification">4. Native Module
+Trust and Manifest Verification</h2>
+<p>Native modules load only after <code>fork()</code> in workers; the
+master coordinates reloads without executing module code. Libraries are
+found via <code>module_dir</code>/defaults and verified against a
+sibling <code>.manifest</code> with <code>name=</code> and
+<code>sha256=</code>, optionally <code>sig=ed25519:&lt;base64&gt;</code>
+and <code>key_id=</code>. Signatures cover
+<code>name=&lt;name&gt;\nsha256=&lt;sha256 hex&gt;\n</code> and are
+created by <a href="../../../scripts/sign_module_manifest.sh"><code>scripts/sign_module_manifest.sh</code></a>.
+Trust keys come from <code>module_trust_dir</code>,
+<code>$MF_MODULE_TRUST_DIR</code> and
+<code>/etc/arremon/trusted-keys.d</code>. Invalid signatures are always
+rejected; <code>require_signed_modules 1</code> rejects unsigned
+hash-only manifests, and <code>allow_unsigned_modules 1</code> is a
+development-only override. Verified libraries are copied to a
+content-addressed path before <code>dlopen</code> with
+<code>RTLD_NOW | RTLD_LOCAL</code>, so replacing the source cannot alter
+a loaded generation. A crash affects one worker, which the master
+restarts.</p>
+<p>Native modules still run with worker privileges and can bypass core
+controls if malicious or memory-unsafe. Use signed manifests, root-owned
+module directories, minimal module sets, privilege drop/chroot and
+separate secrets; put untrusted logic in WebAssembly or a sidecar.
+Module blocks are opaque to the parser and omitted from
+<code>--dump-config</code>, but the configuration file must be
+protected. <code>arremon -t</code> validates before deployment, and
+reload failures keep the previous generation active.</p>
+<h2 id="webassembly-sandbox-and-capability-controls">5. WebAssembly
+Sandbox and Capability Controls</h2>
+<p>The optional <code>wasm</code> module hosts guests via a
+dependency-free WebAssembly 1.0 MVP-subset interpreter, a WASI 0.3
+Component Model backend (optional wasmtime 49 helper), or a Proxy-Wasm
+ABI v0.2.x adapter. Capabilities are deny-by-default:
+<code>request_headers</code>, <code>request_body</code>,
+<code>respond</code>, <code>response_headers</code>,
+<code>response_body</code>, <code>kv</code>, <code>log</code>,
+<code>time</code>, <code>metrics</code> and <code>async</code> must be
+explicitly allowed; denied calls return failure values rather than
+trapping. Guests are bounded by fuel, memory pages (default 32 pages / 2
+MiB), artifact size, component timeout, per-site instance pools and
+checked host-call pointers. WASI contexts grant no filesystem preopens,
+environment, arguments or network by default. Traps, out-of-bounds
+accesses, fuel exhaustion and timeouts become HTTP 500 or stream denial
+with a warning; poisoned pool slots are discarded. The interpreter
+rejects floats, tables/<code>call_indirect</code>, bulk memory, SIMD,
+threads and non-function imports; Proxy-Wasm Envoy-only features are
+fail-closed stubs.</p>
+<p>Caveats: the <code>wasm</code> module is native and needs a trusted,
+preferably signed install; <code>.cwasm</code> AOT artifacts are native
+code and not independently sandbox-verifiable, so only trusted cache
+paths should be used; granted capabilities can expose headers or KV
+data; and resource bugs can still cause denial of service within
+budgets. The interpreter is a strict subset; richer guests need the
+wasmtime helper.</p>
+<h2 id="tls-pki-pkcs11-and-key-custody">6. TLS, PKI, PKCS#11 and Key
+Custody</h2>
+<p>TLS material fails closed: invalid certificates, keys, CRLs,
+client-CA bundles or OCSP responses prevent activation or reject
+connections. Controls include TLS 1.2/1.3 policy, SNI, ALPN, mTLS with
+CRL, OCSP stapling (OpenSSL), resumption, certificate compression, ECH
+and ML-KEM/ML-DSA by backend capability. ACME supports HTTP-01 only (not
+DNS-01/TLS-ALPN-01), with challenge serving, certificate mtime watching,
+zero-downtime reloads and an optional renewal hook.</p>
+<p>The <code>pkcs11</code> module is a generic crypto provider over
+PKCS#11 tokens. Key URIs select token/slot and object
+(<code>token=</code>, <code>slot=</code>, <code>slot_id=</code>,
+<code>id=</code>, <code>label=</code>, <code>object=</code>); operations
+include RSA/ECDSA signing, random, key generation, public-key export and
+ML-DSA where supported. On OpenSSL builds, TLS listeners using
+<code>tls_key pkcs11:...</code> sign handshakes through the provider so
+private keys never leave the token; failures abort the handshake rather
+than falling back to software keys. With offload, provider callbacks can
+run on worker threads, must synchronise shared state, and are protected
+by generation pinning; external-key QUIC handshakes remain synchronous.
+Protect configuration, <code>pin_file</code> and PINs, and use dedicated
+tokens.</p>
+<p>The bundled lab uses SoftHSM, a PKCS#11 crypto simulator, not
+hardware; it stores software keys on the host filesystem for
+development/CI only. Production should use market HSMs exposing PKCS#11
+shared libraries, such as SafeNet/Gemalto Luna, Bull/Eviden and Utimaco
+devices (among others). Even with an HSM, workers handle plaintext
+traffic and authorised signatures; an HSM protects key
+confidentiality/non-exportability, not a fully compromised host.</p>
+<h2 id="supply-chain-packaging-and-sbom">7. Supply Chain, Packaging and
+SBOM</h2>
+<p>The repository vendors mbedTLS 3.6.5 (Apache-2.0) and can build
+against system/custom OpenSSL; modules have individual dependencies
+(PCRE2, OpenSSL, or runtime <code>dlopen</code> of
+ModSecurity/Coraza/Brotli/Zstd/LDAP). <a href="../../../scripts/build_releases.sh"><code>scripts/build_releases.sh</code></a>
+builds four stripped binary variants, thirteen example bundles, zips,
+full/minimal <code>.deb</code>/<code>.rpm</code> packages where tools
+exist, and <code>SHA256SUMS</code>; <a href="../../../scripts/generate_sbom.sh"><code>scripts/generate_sbom.sh</code></a>
+writes a CycloneDX-style JSON SBOM with binary/library/module hashes and
+optional key metadata. Manifests can be Ed25519-signed with OpenSSL 3+.
+The QA runner calls <a href="../../../test/dependency_scan.py"><code>test/dependency_scan.py</code></a>,
+querying OSV for vendored mbedTLS, OpenSSL and pinned Python
+requirements (offline mode skips the lookup). CI runs mbedTLS/OpenSSL
+builds, tests, static analysis, ASan/UBSan, fuzzing and a wasmtime job.
+The project does not document reproducible-build attestation, a
+transparency log or independent audit. <code>SHA256SUMS</code> protects
+integrity only when obtained over a trusted channel; verify
+hashes/signatures out of band, pin module trust keys and rebuild from
+source when required. Third-party library patching remains the
+deployer’s responsibility.</p>
+<h2 id="audit-logging-metrics-and-testing">8. Audit, Logging, Metrics
+and Testing</h2>
+<p>Access logs support <code>common</code> and JSON with escaping
+against header injection; file writes use a bounded asynchronous queue.
+Modules append JSONL audit records via <code>audit_event</code>. WAF and
+<code>llm_guard</code> events record rule/category/scope/action and omit
+matched secret/PII text; the LLM example probe verifies audit files
+contain no synthetic secrets or private-key material. Shared
+<code>metric_*</code> series appear as <code>arremon_module_*</code> on
+<code>metrics_path</code>; health endpoints reflect pause/drain. Logs,
+audits and metrics remain sensitive and must be access-controlled; audit
+files are not tamper-proof against a privileged local attacker.</p>
+<p>Verification includes the main integration suite (framing/smuggling,
+limits, TLS/mTLS/CRL/OCSP, gateway, admin control, privilege
+drop/chroot), module probes (ABI, manifests, reload transactions, async
+timeouts, PKCS#11/SoftHSM, external-key TLS, offload, kTLS, WASM, ACME),
+ASan/UBSan fuzz-lite, libFuzzer/AFL++, Hypothesis property tests, Clang
+Static Analyzer (zero warnings), Valgrind and ThreadSanitizer checks.
+<code>make test-hardening</code>, <code>test/asan_probe.sh</code>,
+<code>test/static_analysis.sh</code>, <code>test/run_qa.sh</code> and
+GitHub Actions coordinate them; missing tools report skips. CI fuzzing
+is short, and no formal proof or third-party penetration test is
+claimed.</p>
+<h2 id="vulnerability-reporting-and-limitations">9. Vulnerability
+Reporting and Limitations</h2>
+<p><a href="../../../SECURITY.md"><code>SECURITY.md</code></a> lists
+supported versions (0.8.x), in-scope components (core, first-party
+modules, public ABI, packaging, safe-default examples) and out-of-scope
+items (upstream dependency bugs, intentionally vulnerable labs,
+volumetric DoS, heuristic <code>llm_guard</code> bypasses without an
+enforcement break). Suspected vulnerabilities should
+<strong>not</strong> be filed as public issues. Use GitHub private
+vulnerability reporting at <a href="https://github.com/Sean-Khorasani/Arremon/security/advisories/new" class="uri">https://github.com/Sean-Khorasani/Arremon/security/advisories/new</a>;
+if unavailable, open a minimal public issue requesting a private channel
+without exploit details. Reports should include version/commit, TLS
+backend, platform, build flags and redacted configuration, a minimal
+reproduction, impact and affected component.</p>
+<p>Residual risks: Arremon is pre-1.0; native modules and the kernel/TLS
+stack are trusted; bounded rate-limit/replay tables fail open on
+exhaustion; streaming responses are not fully buffered; HTTP/3 and
+post-quantum features depend on the OpenSSL build (mbedTLS lacks ML-DSA,
+OCSP stapling, QUIC/HTTP/3, ECH and certificate compression);
+external-key QUIC handshakes are synchronous; HSM custody depends on
+token configuration and PIN handling. Intentionally vulnerable example
+apps and the SoftHSM simulator are local labs only and must never be
+exposed to untrusted networks. Hardening should include TLS everywhere,
+<code>require_signed_modules 1</code>, minimal capabilities/modules,
+worker privilege drop/chroot, protected config/keys, authenticated admin
+access, tested key backups and monitoring. Independent review and longer
+fuzzing remain future work.</p>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="../../../SECURITY.md"><code>SECURITY.md</code></a>; <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../CONFIG.md"><code>docs/CONFIG.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../TESTING.md"><code>docs/TESTING.md</code></a></li>
+<li><a href="../../../examples/llm-guard/README.md"><code>examples/llm-guard/README.md</code></a>,
+<a href="../../../examples/pkcs11-hsm/README.md"><code>examples/pkcs11-hsm/README.md</code></a>;
+RFC 9112/9113/9114/9000/8446/8555; OASIS PKCS#11; OWASP LLM Top 10</li>
+</ul>
+</body>
+</html>

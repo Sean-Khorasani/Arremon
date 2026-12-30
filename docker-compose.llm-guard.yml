@@ -1,0 +1,24 @@
+# Arremon LLM/MCP Guardrail Lab (OWASP LLM01/LLM02 + MCP policy).
+#   docker compose -f docker-compose.llm-guard.yml up --build
+#   enforce: http://localhost:8100/  observe: http://localhost:8101/  direct: http://localhost:8102/
+# The mock backend (:9220) stays inside the container network.
+services:
+  arremon-llm-guard:
+    build:
+      context: .
+      dockerfile: Dockerfile.llm-guard
+    image: arremon:local-llm-guard
+    ports:
+      - "127.0.0.1:8100:8100"
+      - "127.0.0.1:8101:8101"
+      - "127.0.0.1:8102:8102"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/lib/arremon/llm-guard:rw,noexec,nosuid,size=64m,uid=10001,gid=10001,mode=0755
+      - /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped

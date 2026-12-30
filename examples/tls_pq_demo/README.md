@@ -266,7 +266,7 @@ done
   passes all checks including the no-SNI/default and `localhost` ML-DSA-44
   selection, all three ML-DSA parameter sets and six ML-KEM groups.
 
-See the main [README](../../README.md#post-quantum-tls) for the capability
+See the main [configuration reference](../../docs/CONFIG.md#tls-and-acme) for the capability
 matrix, fail-closed rules and TLS directives.
 
 

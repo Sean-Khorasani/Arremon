@@ -1,0 +1,44 @@
+worker_processes 1;
+pid /tmp/arremon-bench-nginx-4oshpzz6/nginx.pid;
+error_log /tmp/arremon-bench-nginx-4oshpzz6/nginx-error.log crit;
+events { worker_connections 4096; }
+http {
+    upstream arremon_backend {
+        server 127.0.0.1:45395;
+        keepalive 64;
+    }
+    access_log off;
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    gzip on;
+    gzip_min_length 256;
+    gzip_types text/plain application/octet-stream;
+    client_body_temp_path /tmp/arremon-bench-nginx-4oshpzz6/body;
+    proxy_temp_path /tmp/arremon-bench-nginx-4oshpzz6/proxy;
+    fastcgi_temp_path /tmp/arremon-bench-nginx-4oshpzz6/fastcgi;
+    uwsgi_temp_path /tmp/arremon-bench-nginx-4oshpzz6/uwsgi;
+    scgi_temp_path /tmp/arremon-bench-nginx-4oshpzz6/scgi;
+    server {
+        listen 127.0.0.1:36181;
+        root /tmp/arremon-bench-root-4tvrnr6l/www;
+        index small.txt;
+        location /proxy {
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://arremon_backend;
+        }
+    }
+    server {
+        listen 127.0.0.1:42253 ssl;
+        ssl_certificate /tmp/arremon-bench-nginx-4oshpzz6/cert.pem;
+        ssl_certificate_key /tmp/arremon-bench-nginx-4oshpzz6/key.pem;
+        root /tmp/arremon-bench-root-4tvrnr6l/www;
+        location /proxy {
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://arremon_backend;
+        }
+    }
+}

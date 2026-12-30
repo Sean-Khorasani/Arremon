@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Arremon logo">
+  <rect width="256" height="256" rx="56" fill="#0b1020"/><rect x="3" y="3" width="250" height="250" rx="54" fill="none" stroke="#2a3a5c" stroke-width="3"/>
+  <g transform="translate(20 12) scale(0.86)"><defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#6ea8fe"/>
+    </linearGradient>
+  </defs><polygon points="128,178 142,226 128,216 114,226" fill="#38bdf8" opacity="0.85"/>
+  <polygon points="108,102 26,62 52,112 78,152 108,156 102,126" fill="#6ea8fe"/>
+  <polygon points="148,102 230,62 204,112 178,152 148,156 154,126" fill="#6ea8fe"/>
+  <polygon points="128,48 164,104 154,152 128,192 102,152 92,104" fill="url(#body)"/>
+  <polygon points="128,18 148,60 108,60" fill="#d9a126"/>
+  <path d="M 60 84 L 96 108 M 196 84 L 160 108 M 128 112 L 128 164" stroke="#0b1020" stroke-opacity="0.28" stroke-width="4" stroke-linecap="round" fill="none"/></g>
+</svg>

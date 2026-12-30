@@ -62,6 +62,6 @@ Capabilities differ by backend and are reported in the startup line
 and ML-DSA dual-certificate selection, while the vendored mbedTLS 3.6.5 build
 negotiates ML-KEM groups but fails closed on `tls_cert_pq`/`tls_key_pq`.
 OCSP stapling is supported only on OpenSSL. See the main
-[README](../../README.md#https--tls) and
-[Post-quantum TLS](../../README.md#post-quantum-tls) for every TLS directive,
+[configuration reference](../../docs/CONFIG.md#tls-and-acme) and
+[TLS and ACME reference](../../docs/CONFIG.md#tls-and-acme) for every TLS directive,
 defaults, fail-closed rules, the capability matrix and supported features.

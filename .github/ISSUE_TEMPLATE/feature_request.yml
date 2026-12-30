@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest an improvement to Arremon core, modules, docs, examples, or packaging
+title: "feat: "
+labels: ["enhancement", "needs-decision"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What problem are you trying to solve? Who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Config syntax, CLI, module ABI, behavior or documentation changes you have in mind
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing features, workarounds or competing tools
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core server / protocols
+        - TLS / PKI / ACME / PKCS#11
+        - Modules / ABI / WASM
+        - Gateway / LLM guardrail
+        - Packaging / Docker / releases
+        - Documentation / website / examples
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I checked the roadmap and existing issues/discussions
+          required: true
+        - label: I understand Arremon prioritizes a small dependency-light core
+          required: true

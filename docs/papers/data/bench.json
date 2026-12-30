@@ -1,0 +1,996 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-30T20:49:47Z",
+  "host": "12th Gen Intel(R) Core(TM) i9-12900K",
+  "environment": {
+    "hostname": "UbuntuHost",
+    "kernel": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+    "cpu": "12th Gen Intel(R) Core(TM) i9-12900K",
+    "logical_cpus": 16,
+    "memory": "Mem:            23Gi       4.2Gi        16Gi       2.0Gi       5.3Gi        19Gi",
+    "loadavg_at_start": [
+      "2.97",
+      "4.64",
+      "5.00"
+    ],
+    "wrk": "wrk 4.2.0 [epoll] Copyright (C) 2012 Will Glozer",
+    "node": "v22.23.2",
+    "openssl": "OpenSSL 4.1.1 1 Dec 2026 (Library: OpenSSL 4.1.1 1 Dec 2026)",
+    "nginx": "nginx version: nginx/1.24.0 (Ubuntu)",
+    "caddy": "absent",
+    "arremon": "arremon 0.8.1 (TLS: mbedTLS 3.6.5)"
+  },
+  "tool": {
+    "script": "scripts/bench_compare.py",
+    "load_generator": "wrk",
+    "note": "Closed-loop load; loopback measurements; medians across rounds."
+  },
+  "config": {
+    "rounds": 3,
+    "duration_s": 2,
+    "warmup_s": 1,
+    "wrk_threads": 4,
+    "server_workers": 1,
+    "access_logging": "disabled (log_level silent / access_log off)"
+  },
+  "comparators": {
+    "arremon": {
+      "available": true,
+      "path": "/mnt/d/src/minimal_fast_webserver/arremon",
+      "version": "arremon 0.8.1 (TLS: mbedTLS 3.6.5)"
+    },
+    "nginx": {
+      "available": true,
+      "path": "/usr/sbin/nginx",
+      "version": "nginx version: nginx/1.24.0 (Ubuntu)"
+    },
+    "caddy": {
+      "available": false,
+      "path": "",
+      "reason": "not installed / not provided on this host"
+    }
+  },
+  "absent_comparators": [
+    "caddy"
+  ],
+  "scenarios": [
+    {
+      "id": "static-1k-keepalive",
+      "concurrency": 1,
+      "path": "/small.txt",
+      "title": "Static 1 KiB keep-alive c=1",
+      "headers": [],
+      "tls": false
+    },
+    {
+      "id": "static-1k-keepalive",
+      "concurrency": 20,
+      "path": "/small.txt",
+      "title": "Static 1 KiB keep-alive c=20",
+      "headers": [],
+      "tls": false
+    },
+    {
+      "id": "static-1k-keepalive",
+      "concurrency": 100,
+      "path": "/small.txt",
+      "title": "Static 1 KiB keep-alive c=100",
+      "headers": [],
+      "tls": false
+    },
+    {
+      "id": "connection-churn",
+      "concurrency": 20,
+      "path": "/small.txt",
+      "title": "Connection churn c=20",
+      "headers": [
+        "Connection: close"
+      ],
+      "tls": false
+    },
+    {
+      "id": "static-64k",
+      "concurrency": 20,
+      "path": "/medium.bin",
+      "title": "Static 64 KiB keep-alive c=20",
+      "headers": [],
+      "tls": false
+    },
+    {
+      "id": "static-1m",
+      "concurrency": 8,
+      "path": "/large.bin",
+      "title": "Static 1 MiB keep-alive c=8",
+      "headers": [],
+      "tls": false
+    },
+    {
+      "id": "gzip-1k",
+      "concurrency": 20,
+      "path": "/small.txt",
+      "title": "Dynamic gzip 1 KiB c=20",
+      "headers": [
+        "Accept-Encoding: gzip"
+      ],
+      "tls": false
+    },
+    {
+      "id": "tls-keepalive",
+      "concurrency": 20,
+      "path": "/small.txt",
+      "title": "TLS 1.3 keep-alive c=20",
+      "headers": [],
+      "tls": true
+    },
+    {
+      "id": "reverse-proxy",
+      "concurrency": 20,
+      "path": "/proxy",
+      "title": "Reverse proxy to HTTP backend c=20",
+      "headers": [],
+      "tls": false
+    }
+  ],
+  "verification": {
+    "arremon": {
+      "static_1k_200": true,
+      "gzip_encoding": true,
+      "proxy_ok": true,
+      "tls_200": true
+    },
+    "nginx": {
+      "static_1k_200": true,
+      "gzip_encoding": true,
+      "proxy_ok": true,
+      "tls_200": true
+    }
+  },
+  "results": [
+    {
+      "server": "arremon",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=1",
+      "concurrency": 1,
+      "requests_per_sec": 32850.9,
+      "rps": 32850.9,
+      "latency_ms": {
+        "p50": 0.028,
+        "p99": 0.094
+      },
+      "p50_ms": 0.028,
+      "p99_ms": 0.094,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 33014.67,
+          "transfer_per_sec": "41.43 MB",
+          "p50_ms": 0.028,
+          "p99_ms": 0.094,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-static-1k-keepalive-c1-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 32754.06,
+          "transfer_per_sec": "41.11 MB",
+          "p50_ms": 0.028,
+          "p99_ms": 0.104,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-static-1k-keepalive-c1-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 32850.89,
+          "transfer_per_sec": "41.23 MB",
+          "p50_ms": 0.028,
+          "p99_ms": 0.094,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-static-1k-keepalive-c1-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=1",
+      "concurrency": 1,
+      "requests_per_sec": 28112.2,
+      "rps": 28112.2,
+      "latency_ms": {
+        "p50": 0.033,
+        "p99": 0.139
+      },
+      "p50_ms": 0.033,
+      "p99_ms": 0.139,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 15359.31,
+          "transfer_per_sec": "18.65 MB",
+          "p50_ms": 0.034,
+          "p99_ms": 1550.0,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-static-1k-keepalive-c1-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 28112.19,
+          "transfer_per_sec": "34.13 MB",
+          "p50_ms": 0.033,
+          "p99_ms": 0.139,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-static-1k-keepalive-c1-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 29349.29,
+          "transfer_per_sec": "35.63 MB",
+          "p50_ms": 0.031,
+          "p99_ms": 0.127,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-static-1k-keepalive-c1-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 171194.0,
+      "rps": 171194.0,
+      "latency_ms": {
+        "p50": 0.103,
+        "p99": 0.262
+      },
+      "p50_ms": 0.103,
+      "p99_ms": 0.262,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 171193.99,
+          "transfer_per_sec": "214.85 MB",
+          "p50_ms": 0.103,
+          "p99_ms": 0.262,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-static-1k-keepalive-c20-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 172892.15,
+          "transfer_per_sec": "216.99 MB",
+          "p50_ms": 0.102,
+          "p99_ms": 0.259,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-static-1k-keepalive-c20-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 169221.63,
+          "transfer_per_sec": "212.38 MB",
+          "p50_ms": 0.104,
+          "p99_ms": 0.271,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-static-1k-keepalive-c20-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 102781.2,
+      "rps": 102781.2,
+      "latency_ms": {
+        "p50": 0.191,
+        "p99": 0.324
+      },
+      "p50_ms": 0.191,
+      "p99_ms": 0.324,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 102809.31,
+          "transfer_per_sec": "124.81 MB",
+          "p50_ms": 0.189,
+          "p99_ms": 0.339,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-static-1k-keepalive-c20-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 102781.23,
+          "transfer_per_sec": "124.78 MB",
+          "p50_ms": 0.191,
+          "p99_ms": 0.322,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-static-1k-keepalive-c20-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 101267.64,
+          "transfer_per_sec": "122.94 MB",
+          "p50_ms": 0.192,
+          "p99_ms": 0.324,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-static-1k-keepalive-c20-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=100",
+      "concurrency": 100,
+      "requests_per_sec": 230445.6,
+      "rps": 230445.6,
+      "latency_ms": {
+        "p50": 0.421,
+        "p99": 0.795
+      },
+      "p50_ms": 0.421,
+      "p99_ms": 0.795,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 230445.58,
+          "transfer_per_sec": "289.22 MB",
+          "p50_ms": 0.421,
+          "p99_ms": 0.795,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-static-1k-keepalive-c100-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 215876.62,
+          "transfer_per_sec": "270.93 MB",
+          "p50_ms": 0.421,
+          "p99_ms": 0.93,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-static-1k-keepalive-c100-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 248611.76,
+          "transfer_per_sec": "312.02 MB",
+          "p50_ms": 0.393,
+          "p99_ms": 0.79,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-static-1k-keepalive-c100-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "static-1k-keepalive",
+      "title": "Static 1 KiB keep-alive c=100",
+      "concurrency": 100,
+      "requests_per_sec": 101530.9,
+      "rps": 101530.9,
+      "latency_ms": {
+        "p50": 0.95,
+        "p99": 3.09
+      },
+      "p50_ms": 0.95,
+      "p99_ms": 3.09,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 101530.89,
+          "transfer_per_sec": "123.26 MB",
+          "p50_ms": 0.94,
+          "p99_ms": 2.68,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-static-1k-keepalive-c100-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 54832.67,
+          "transfer_per_sec": "66.57 MB",
+          "p50_ms": 1.02,
+          "p99_ms": 1550.0,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-static-1k-keepalive-c100-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 102402.96,
+          "transfer_per_sec": "124.32 MB",
+          "p50_ms": 0.95,
+          "p99_ms": 3.09,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-static-1k-keepalive-c100-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "connection-churn",
+      "title": "Connection churn c=20",
+      "concurrency": 20,
+      "requests_per_sec": 94918.9,
+      "rps": 94918.9,
+      "latency_ms": {
+        "p50": 0.177,
+        "p99": 0.484
+      },
+      "p50_ms": 0.177,
+      "p99_ms": 0.484,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 92300.66,
+          "transfer_per_sec": "115.40 MB",
+          "p50_ms": 0.182,
+          "p99_ms": 0.485,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-connection-churn-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 94918.87,
+          "transfer_per_sec": "118.67 MB",
+          "p50_ms": 0.177,
+          "p99_ms": 0.474,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-connection-churn-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 95597.74,
+          "transfer_per_sec": "119.52 MB",
+          "p50_ms": 0.176,
+          "p99_ms": 0.484,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-connection-churn-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "connection-churn",
+      "title": "Connection churn c=20",
+      "concurrency": 20,
+      "requests_per_sec": 67169.2,
+      "rps": 67169.2,
+      "latency_ms": {
+        "p50": 0.273,
+        "p99": 0.507
+      },
+      "p50_ms": 0.273,
+      "p99_ms": 0.507,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 69508.26,
+          "transfer_per_sec": "84.05 MB",
+          "p50_ms": 0.263,
+          "p99_ms": 0.474,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-connection-churn-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 67169.22,
+          "transfer_per_sec": "81.22 MB",
+          "p50_ms": 0.273,
+          "p99_ms": 0.507,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-connection-churn-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 66601.18,
+          "transfer_per_sec": "80.54 MB",
+          "p50_ms": 0.274,
+          "p99_ms": 0.537,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-connection-churn-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "static-64k",
+      "title": "Static 64 KiB keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 90538.6,
+      "rps": 90538.6,
+      "latency_ms": {
+        "p50": 0.198,
+        "p99": 0.455
+      },
+      "p50_ms": 0.198,
+      "p99_ms": 0.455,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 90538.55,
+          "transfer_per_sec": "5.55 GB",
+          "p50_ms": 0.198,
+          "p99_ms": 0.455,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-static-64k-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+        },
+        {
+          "requests_per_sec": 91712.63,
+          "transfer_per_sec": "5.62 GB",
+          "p50_ms": 0.195,
+          "p99_ms": 0.44,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-static-64k-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+        },
+        {
+          "requests_per_sec": 88898.15,
+          "transfer_per_sec": "5.45 GB",
+          "p50_ms": 0.201,
+          "p99_ms": 0.467,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-static-64k-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "static-64k",
+      "title": "Static 64 KiB keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 78361.6,
+      "rps": 78361.6,
+      "latency_ms": {
+        "p50": 0.247,
+        "p99": 26.85
+      },
+      "p50_ms": 0.247,
+      "p99_ms": 26.85,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 79748.86,
+          "transfer_per_sec": "4.89 GB",
+          "p50_ms": 0.242,
+          "p99_ms": 20.92,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-static-64k-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+        },
+        {
+          "requests_per_sec": 78361.64,
+          "transfer_per_sec": "4.80 GB",
+          "p50_ms": 0.247,
+          "p99_ms": 26.85,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-static-64k-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+        },
+        {
+          "requests_per_sec": 76478.47,
+          "transfer_per_sec": "4.69 GB",
+          "p50_ms": 0.252,
+          "p99_ms": 28.76,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-static-64k-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "static-1m",
+      "title": "Static 1 MiB keep-alive c=8",
+      "concurrency": 8,
+      "requests_per_sec": 27349.5,
+      "rps": 27349.5,
+      "latency_ms": {
+        "p50": 0.259,
+        "p99": 0.473
+      },
+      "p50_ms": 0.259,
+      "p99_ms": 0.473,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 27051.53,
+          "transfer_per_sec": "26.42 GB",
+          "p50_ms": 0.263,
+          "p99_ms": 0.473,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-static-1m-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+        },
+        {
+          "requests_per_sec": 27349.54,
+          "transfer_per_sec": "26.72 GB",
+          "p50_ms": 0.256,
+          "p99_ms": 0.499,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-static-1m-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+        },
+        {
+          "requests_per_sec": 27506.28,
+          "transfer_per_sec": "26.87 GB",
+          "p50_ms": 0.259,
+          "p99_ms": 0.462,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-static-1m-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "static-1m",
+      "title": "Static 1 MiB keep-alive c=8",
+      "concurrency": 8,
+      "requests_per_sec": 25745.1,
+      "rps": 25745.1,
+      "latency_ms": {
+        "p50": 0.305,
+        "p99": 0.49
+      },
+      "p50_ms": 0.305,
+      "p99_ms": 0.49,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 25745.13,
+          "transfer_per_sec": "25.15 GB",
+          "p50_ms": 0.305,
+          "p99_ms": 0.506,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-static-1m-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+        },
+        {
+          "requests_per_sec": 25756.46,
+          "transfer_per_sec": "25.16 GB",
+          "p50_ms": 0.305,
+          "p99_ms": 0.49,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-static-1m-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+        },
+        {
+          "requests_per_sec": 25174.02,
+          "transfer_per_sec": "24.59 GB",
+          "p50_ms": 0.312,
+          "p99_ms": 0.474,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-static-1m-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "gzip-1k",
+      "title": "Dynamic gzip 1 KiB c=20",
+      "concurrency": 20,
+      "requests_per_sec": 132764.9,
+      "rps": 132764.9,
+      "latency_ms": {
+        "p50": 0.132,
+        "p99": 0.353
+      },
+      "p50_ms": 0.132,
+      "p99_ms": 0.353,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 143132.54,
+          "transfer_per_sec": "55.01 MB",
+          "p50_ms": 0.124,
+          "p99_ms": 0.314,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-gzip-1k-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 131547.95,
+          "transfer_per_sec": "50.56 MB",
+          "p50_ms": 0.136,
+          "p99_ms": 0.353,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-gzip-1k-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+        },
+        {
+          "requests_per_sec": 132764.86,
+          "transfer_per_sec": "51.03 MB",
+          "p50_ms": 0.132,
+          "p99_ms": 0.361,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-gzip-1k-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "gzip-1k",
+      "title": "Dynamic gzip 1 KiB c=20",
+      "concurrency": 20,
+      "requests_per_sec": 69690.0,
+      "rps": 69690.0,
+      "latency_ms": {
+        "p50": 0.279,
+        "p99": 0.516
+      },
+      "p50_ms": 0.279,
+      "p99_ms": 0.516,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 68847.68,
+          "transfer_per_sec": "24.69 MB",
+          "p50_ms": 0.281,
+          "p99_ms": 0.528,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-gzip-1k-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 69689.96,
+          "transfer_per_sec": "24.99 MB",
+          "p50_ms": 0.279,
+          "p99_ms": 0.516,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-gzip-1k-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+        },
+        {
+          "requests_per_sec": 69791.75,
+          "transfer_per_sec": "25.03 MB",
+          "p50_ms": 0.279,
+          "p99_ms": 0.481,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-gzip-1k-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "tls-keepalive",
+      "title": "TLS 1.3 keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 92746.2,
+      "rps": 92746.2,
+      "latency_ms": {
+        "p50": 0.193,
+        "p99": 0.477
+      },
+      "p50_ms": 0.193,
+      "p99_ms": 0.477,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 53598.86,
+          "transfer_per_sec": "67.27 MB",
+          "p50_ms": 0.202,
+          "p99_ms": 1500.0,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-tls-keepalive-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+        },
+        {
+          "requests_per_sec": 92746.17,
+          "transfer_per_sec": "116.40 MB",
+          "p50_ms": 0.193,
+          "p99_ms": 0.477,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-tls-keepalive-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+        },
+        {
+          "requests_per_sec": 102011.9,
+          "transfer_per_sec": "128.03 MB",
+          "p50_ms": 0.174,
+          "p99_ms": 0.477,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-tls-keepalive-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "tls-keepalive",
+      "title": "TLS 1.3 keep-alive c=20",
+      "concurrency": 20,
+      "requests_per_sec": 77155.4,
+      "rps": 77155.4,
+      "latency_ms": {
+        "p50": 0.249,
+        "p99": 0.474
+      },
+      "p50_ms": 0.249,
+      "p99_ms": 0.474,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 76833.32,
+          "transfer_per_sec": "93.28 MB",
+          "p50_ms": 0.249,
+          "p99_ms": 0.524,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-tls-keepalive-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+        },
+        {
+          "requests_per_sec": 77155.36,
+          "transfer_per_sec": "93.67 MB",
+          "p50_ms": 0.25,
+          "p99_ms": 0.463,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-tls-keepalive-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+        },
+        {
+          "requests_per_sec": 77932.22,
+          "transfer_per_sec": "94.61 MB",
+          "p50_ms": 0.247,
+          "p99_ms": 0.474,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-tls-keepalive-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+        }
+      ]
+    },
+    {
+      "server": "arremon",
+      "scenario": "reverse-proxy",
+      "title": "Reverse proxy to HTTP backend c=20",
+      "concurrency": 20,
+      "requests_per_sec": 60298.7,
+      "rps": 60298.7,
+      "latency_ms": {
+        "p50": 0.329,
+        "p99": 0.573
+      },
+      "p50_ms": 0.329,
+      "p99_ms": 0.573,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 60413.67,
+          "transfer_per_sec": "9.16 MB",
+          "p50_ms": 0.329,
+          "p99_ms": 0.573,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/arremon-reverse-proxy-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+        },
+        {
+          "requests_per_sec": 60298.69,
+          "transfer_per_sec": "9.14 MB",
+          "p50_ms": 0.33,
+          "p99_ms": 0.577,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/arremon-reverse-proxy-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+        },
+        {
+          "requests_per_sec": 60222.17,
+          "transfer_per_sec": "9.13 MB",
+          "p50_ms": 0.329,
+          "p99_ms": 0.564,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/arremon-reverse-proxy-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+        }
+      ]
+    },
+    {
+      "server": "nginx",
+      "scenario": "reverse-proxy",
+      "title": "Reverse proxy to HTTP backend c=20",
+      "concurrency": 20,
+      "requests_per_sec": 64857.7,
+      "rps": 64857.7,
+      "latency_ms": {
+        "p50": 0.3,
+        "p99": 0.547
+      },
+      "p50_ms": 0.3,
+      "p99_ms": 0.547,
+      "errors": 0,
+      "rounds": [
+        {
+          "requests_per_sec": 66304.29,
+          "transfer_per_sec": "9.99 MB",
+          "p50_ms": 0.293,
+          "p99_ms": 0.533,
+          "errors": 0,
+          "round": 1,
+          "raw_file": "raw/nginx-reverse-proxy-r1.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+        },
+        {
+          "requests_per_sec": 64505.16,
+          "transfer_per_sec": "9.72 MB",
+          "p50_ms": 0.301,
+          "p99_ms": 0.547,
+          "errors": 0,
+          "round": 2,
+          "raw_file": "raw/nginx-reverse-proxy-r2.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+        },
+        {
+          "requests_per_sec": 64857.73,
+          "transfer_per_sec": "9.77 MB",
+          "p50_ms": 0.3,
+          "p99_ms": 0.547,
+          "errors": 0,
+          "round": 3,
+          "raw_file": "raw/nginx-reverse-proxy-r3.txt",
+          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+        }
+      ]
+    }
+  ]
+}

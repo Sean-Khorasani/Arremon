@@ -1,0 +1,13 @@
+Running 2s test @ http://127.0.0.1:36181/proxy
+  4 threads and 20 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   301.84us   59.77us   1.49ms   90.95%
+    Req/Sec    16.66k   395.59    17.44k    70.24%
+  Latency Distribution
+     50%  293.00us
+     75%  312.00us
+     90%  337.00us
+     99%  533.00us
+  139205 requests in 2.10s, 20.97MB read
+Requests/sec:  66304.29
+Transfer/sec:      9.99MB

@@ -1,0 +1,20 @@
+# Full Arremon image with all first-party modules and public headers.
+#   docker compose -f docker-compose.full.yml up --build
+#   open http://localhost:8081/
+services:
+  arremon-full:
+    build:
+      context: .
+      dockerfile: Dockerfile.full
+    image: arremon:local-full
+    ports:
+      - "127.0.0.1:8081:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped

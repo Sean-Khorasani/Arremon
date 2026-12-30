@@ -1,0 +1,13 @@
+Running 2s test @ http://127.0.0.1:45315/small.txt
+  4 threads and 20 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   115.98us   47.85us   1.41ms   81.71%
+    Req/Sec    43.03k     5.03k   54.23k    65.48%
+  Latency Distribution
+     50%  103.00us
+     75%  128.00us
+     90%  181.00us
+     99%  262.00us
+  359386 requests in 2.10s, 451.04MB read
+Requests/sec: 171193.99
+Transfer/sec:    214.85MB

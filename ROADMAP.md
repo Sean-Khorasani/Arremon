@@ -1,0 +1,47 @@
+# Arremon Roadmap
+
+This roadmap is directional, not a promise of dates. Priorities may change
+based on security, user feedback and maintainer capacity.
+
+## Current: 0.8.x (Arremon rename + LLM/MCP guardrail)
+
+- 0.8.1 is the first Arremon release (renamed from Minnow), adding the
+  `llm_guard` native module and 18-case `examples/llm-guard` lab/bundle.
+- Promotion/distribution foundations: static docs website, Docker/Compose
+  images, packaging recipes, reproducible benchmarks and technical papers.
+
+## Near term (0.8.x → 0.9)
+
+- **Distribution:** GHCR multi-arch images, Linux packaging coverage
+  (Homebrew, AUR, Alpine, Nix, local apt/yum repos), signed checksums and
+  release automation.
+- **Documentation:** website with search, tested cookbook tutorials, honest
+  comparison/migration guides, FAQ and security whitepaper.
+- **LLM/MCP guardrail:** tune `llm_guard` rules, expand benign/adversarial
+  regression cases, document false-positive/negative behavior; keep it a
+  transparent heuristic layer, not an ML classifier.
+- **Benchmarks:** reproducible competitor comparison harness and published raw
+  results with methodology/limitations.
+- **Platforms:** validate additional Linux architectures (arm64) and improve
+  OpenSSL/HTTP3 feature coverage where the backend supports it.
+- **Observability/operations:** broader Prometheus examples, OpenTelemetry
+  module improvements, Kubernetes starter manifests.
+
+## Medium term
+
+- Broader native module SDK examples and third-party module ecosystem.
+- More WASM/component examples and conformance tests.
+- Expanded fuzzing, long-duration stability/performance CI and supply-chain
+  hardening (SBOM, provenance, signed releases).
+- Additional package registries and curated deployment guides.
+
+## Non-goals
+
+- Becoming a large multi-provider AI gateway, Kubernetes ingress controller or
+  complete application runtime.
+- Replacing nginx/Envoy/HAProxy in every feature area; Arremon prioritizes a
+  small dependency-light core with optional modules.
+- Guaranteeing heuristic prompt-injection detection or full MCP authorization;
+  those remain defense-in-depth components with documented limitations.
+- Windows production builds (Linux is the supported platform; portability
+  guards are kept where practical).

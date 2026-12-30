@@ -1,116 +1,142 @@
 # Arremon
 
-**A compact, high-performance web server and reverse proxy for modern protocols.**
+**A compact C11 web server and reverse proxy for modern protocols.**
 
-Arremon is an event-driven web server written in C11 for Linux. It combines
-low-overhead static file delivery with TLS 1.2/1.3, HTTP/2, HTTP/3/QUIC,
-reverse proxy, FastCGI, WebSocket and SSE, response compression, API gateway
-features, runtime control, zero-downtime configuration reloads and an optional
-native module system — all in a small single binary with no application runtime
-dependency.
+[![Release v0.8.1](https://img.shields.io/badge/release-v0.8.1-3d7bf0)](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
+[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-38b26a)](LICENSE)
+[![CI](https://github.com/Sean-Khorasani/Arremon/actions/workflows/ci.yml/badge.svg)](https://github.com/Sean-Khorasani/Arremon/actions/workflows/ci.yml)
+[![Docs](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docs.yml/badge.svg)](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docs.yml)
+[![Docker](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docker.yml/badge.svg)](https://github.com/Sean-Khorasani/Arremon/actions/workflows/docker.yml)
+[![Website](https://img.shields.io/badge/website-sean--khorasani.github.io%2FArremon-6ea8fe)](https://sean-khorasani.github.io/Arremon/)
 
-[Features](#features) · [Quick start](#quick-start) · [Configuration](#configuration) · [Operations](#operations) · [Modules](#modules) · [Examples](#examples) · [Documentation](#documentation)
+Arremon is an event-driven web server and reverse proxy written in C11 for Linux.
+One small binary provides HTTP/1.1, HTTP/2 (h2/h2c), HTTP/3 over QUIC (on
+QUIC-capable OpenSSL builds), TLS 1.2/1.3 via vendored mbedTLS or OpenSSL,
+static delivery with a bounded cache, reverse proxy, FastCGI, WebSocket/SSE,
+API-gateway features, runtime control, zero-downtime reloads and optional
+native modules, WebAssembly filters and sidecars.
+
+Version **0.8.1** is the first release under the Arremon name (formerly
+[Minnow](docs/MIGRATION-MINNOW.md)) and adds the `llm_guard` module and a
+runnable OWASP LLM01/LLM02 + MCP guardrail lab.
+
+**Website:** <https://sean-khorasani.github.io/Arremon/> ·
+**Docs:** [docs/](docs/) · **Tutorials:** [docs/tutorials/](docs/tutorials/) ·
+**Comparisons:** [docs/COMPARISONS.md](docs/COMPARISONS.md) ·
+**Blog:** [docs/blog/](docs/blog/) · **Papers:** [docs/papers/](docs/papers/) ·
+**Press kit:** [press/](press/README.md) ·
+**Download:** [v0.8.1 release](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
 
 ## Features
 
 | Area | Capabilities |
 |---|---|
-| **Protocols** | HTTP/1.1, HTTP/2 (h2/h2c, RFC 9218 priorities), HTTP/3 over QUIC v1, WebSocket (HTTP/1.1 and RFC 8441), SSE streaming, WebTransport draft-17 |
-| **Static delivery** | Bounded in-memory cache, `sendfile()` and HTTP/2/3 file streaming, byte ranges, conditional requests, precompressed sidecars, RFC 9842 dictionary transport |
+| **Protocols** | HTTP/1.1, HTTP/2 (h2/h2c, RFC 9218 priorities, RFC 8441 WebSocket), HTTP/3 over QUIC v1, WebSocket, SSE streaming, WebTransport draft-17 |
+| **Static delivery** | Bounded in-memory cache, `sendfile()` and HTTP/2/3 streaming, byte ranges, conditional requests, precompressed sidecars, RFC 9842 dictionary transport |
 | **Compression** | Built-in gzip/DEFLATE; optional dynamic Brotli/Zstandard through modules; precompressed `.br`/`.zst`/`.gz` sidecars |
-| **Application offload** | HTTP/HTTPS reverse proxy, HTTP/2 (`h2c`) upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels, SSE passthrough, route mirroring |
+| **Application offload** | HTTP(S) reverse proxy, HTTP/2 (`h2c`) upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels, SSE passthrough, route mirroring |
 | **API gateway** | API keys, per-IP/API-key/client rate limits, HMAC-SHA256 request signing with replay protection, request/response header and body transforms |
-| **LLM/MCP guardrails** | Native `llm_guard` module: OWASP LLM01 prompt-injection detection, LLM02 sensitive-data redaction with valid JSON, MCP method/tool/header policy, enforce/observe modes and audit/metrics |
-| **TLS and PKI** | Vendored mbedTLS or OpenSSL backends, SNI, ALPN, mTLS/CRL, OCSP stapling, ML-KEM and ML-DSA, ECH, certificate compression, ACME HTTP-01, HSM/PKCS#11 external TLS keys |
-| **Operations** | Multi-site virtual hosting, runtime control socket, pause/drain, live log-level changes, atomic config/module reloads, certificate-change reloads, systemd notifications, graceful shutdown |
-| **Extensibility** | Hot-pluggable native C modules, sandboxed WebAssembly filters (MVP interpreter, WASI 0.3 components, Proxy-Wasm), external authorization sidecars |
+| **LLM/MCP guardrails** | Native `llm_guard` module: OWASP LLM01 prompt-injection rules, LLM02 sensitive-data redaction with valid JSON, MCP method/tool/header policy, enforce/observe modes, audit JSONL and metrics |
+| **TLS and PKI** | Vendored mbedTLS or OpenSSL backends, SNI, ALPN, mTLS/CRL, OCSP stapling, ML-KEM and ML-DSA, ECH, certificate compression, ACME HTTP-01, HSM/PKCS#11 external keys |
+| **Operations** | Multi-site virtual hosting, admin Unix socket, pause/drain, live log-level changes, atomic config/module reloads, certificate-change reloads, systemd notifications, graceful shutdown |
+| **Extensibility** | Hot-pluggable native C modules with verified manifests/signatures, sandboxed WebAssembly filters (MVP interpreter, WASI 0.3 components, Proxy-Wasm), external authorization sidecars |
 | **Reliability** | Bounded request parsing, fail-closed configuration validation, request-smuggling defenses, predictable resource limits |
 
 ## Quick start
 
-### Requirements
-
-- Linux (epoll, nonblocking sockets, `sendfile`)
-- C11 compiler (`gcc` or `clang`) and `make`
-- Optional for examples and tests: Python 3, Node.js, OpenSSL CLI
-
-### Build
+Requirements: Linux (epoll, nonblocking sockets, `sendfile`), C11 compiler
+(`gcc`/`clang`) and `make`. Python 3, Node.js, `curl` and OpenSSL CLI are
+needed only for examples/tests.
 
 ```sh
-# Core binary with vendored mbedTLS 3.6.5 (stripped by default;
-# use KEEP_SYMBOLS=1 to keep symbols)
+# Core binary with vendored mbedTLS 3.6.5 (stripped by default)
 make
 
-# Build optional first-party modules and manifests into build/modules/
+# Optional first-party modules and manifests -> build/modules/
 make modules
 
-# OpenSSL backend using system libssl/libcrypto
-make TLS_BACKEND=openssl
-
-# OpenSSL from a custom installation prefix
-make TLS_BACKEND=openssl OPENSSL_PREFIX=/path/to/openssl
+# Validate and run the default configuration (http://localhost:8080)
+./arremon -t arremon.conf
+./arremon arremon.conf
 ```
 
-The core binary runs without modules. Optional native modules are loaded at
-runtime from `module_dir` when referenced by a configuration block.
-
-`./arremon --tls-features` prints the selected backend and compile-time
-capabilities:
-
-```text
-backend=OpenSSL cert_compression_zlib=1 mldsa=1 quic_tls=1 early_data=1 ech=1 mtls=1 ktls=1 offload=1
-```
-
-### Run
-
-`./arremon` reads `./arremon.conf` when present or accepts an explicit path:
+Other build variants:
 
 ```sh
-./arremon
-./arremon /etc/arremon/arremon.conf
+make TLS_BACKEND=openssl                         # system OpenSSL
+make TLS_BACKEND=openssl OPENSSL_PREFIX=/path    # custom OpenSSL (4.x for QUIC/ECH/zlib)
+./arremon --tls-features                         # print backend capabilities
 ```
 
-Command-line options:
+The core binary runs without modules. Optional native modules are loaded from
+`module_dir` only when referenced by a `module <name> { ... }` configuration
+block.
 
-| Option | Description |
-|---|---|
-| `-h`, `--help` | Show command-line and control-command help |
-| `-V`, `-v`, `--version` | Print version and selected TLS backend |
-| `-c`, `--config <file>` | Use an explicit configuration file |
-| `-a`, `--admin <socket>` | Target a specific admin socket for control commands |
-| `-t`, `--test-config` | Validate configuration and TLS material, then exit |
-| `-T`, `--dump-config` | Print effective core configuration and exit |
-| `--tls-features` | Print TLS backend capability flags and exit |
-| `--` | End option processing |
+### Docker and Compose
 
-Minimal configuration:
+```sh
+# Minimal core-only image (multi-stage build, non-root UID 10001)
+docker build -t arremon:0.8.1 .
+docker run --rm -p 8080:8080 --read-only --tmpfs /tmp arremon:0.8.1
 
-```nginx
-workers 2
-listen 0.0.0.0:8080
-root /var/www/site
-index index.html
+# Full modules image
+docker build -f Dockerfile.full -t arremon:0.8.1-full .
+docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
+  --tmpfs /var/lib/arremon/modules:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
+  arremon:0.8.1-full
+
+# Compose recipes
+docker compose up --build                                    # minimal :8080
+docker compose -f docker-compose.full.yml up --build        # modules :8081
+docker compose -f docker-compose.llm-guard.yml up --build   # guardrail lab :8100-8102
 ```
 
-### Common make targets
+GHCR images are built by [`.github/workflows/docker.yml`](.github/workflows/docker.yml)
+for `ghcr.io/sean-khorasani/arremon` (`0.8.1`, `0.8.1-full`,
+`0.8.1-llm-guard` and `latest` variants) once the workflow has run on GitHub.
+See [`docs/DOCKER.md`](docs/DOCKER.md) for mounting configs, read-only
+deployments, healthchecks, multi-arch notes and publishing details, and
+[`scripts/docker_smoke.sh`](scripts/docker_smoke.sh) for local build/smoke
+checks.
 
-| Target | Description |
-|---|---|
-| `make` | Build `./arremon` with vendored mbedTLS (stripped by default) |
-| `make TLS_BACKEND=openssl [OPENSSL_PREFIX=...]` | Build with OpenSSL |
-| `make modules` | Build first-party modules and manifests in `build/modules/` |
-| `make module-wasmtime` | Build optional wasmtime component/Proxy-Wasm helper |
-| `make test` | Run the integration and probe suites |
-| `make release` | Build stripped binaries, example bundles, packages and checksums |
-| `make run` | Build and run with `arremon.conf` |
-| `make install` | Install binary, modules, headers, docs and default config |
-| `make clean` | Remove build artifacts |
+### LLM/MCP guardrail lab in one minute
+
+```sh
+make modules
+sh examples/llm-guard/scripts/start.sh
+# dashboard: enforce http://localhost:8100 · observe :8101 · direct :8102
+sh examples/llm-guard/scripts/probe.sh     # 43 checks, 18-case matrix
+sh examples/llm-guard/scripts/stop-all.sh
+```
+
+The module detects selected prompt-injection and sensitive-data patterns,
+redacts JSON responses while keeping valid JSON, enforces MCP method/tool
+policy and emits audit/metrics. It is a transparent heuristic
+defense-in-depth layer, not a guarantee against every attack. See
+[`examples/llm-guard/README.md`](examples/llm-guard/README.md) and
+[`docs/tutorials/llm-mcp-guardrail.md`](docs/tutorials/llm-mcp-guardrail.md).
+
+### Download binaries and packages
+
+The [v0.8.1 release](https://github.com/Sean-Khorasani/Arremon/releases/tag/v0.8.1)
+ships **24 assets**: 4 Linux x86_64 binary variants (vendored mbedTLS,
+OpenSSL 3.0, OpenSSL 4.1.1, OpenSSL 4.1.1 + zlib), 13 self-contained example
+bundles (including `llm-guard`), 4 `.deb`/`.rpm` packages, `SHA256SUMS`, and
+the combined CycloneDX SBOM (`arremon-0.8.1-SBOM.json`) with its `.sha256`
+sidecar. Verify downloads with `sha256sum -c SHA256SUMS` and
+`sha256sum -c arremon-0.8.1-SBOM.json.sha256`; see
+[`docs/TESTING.md`](docs/TESTING.md) for release verification and
+`scripts/verify_release.sh`. Packaging recipes for Homebrew, AUR, Alpine, Nix,
+Snap/Flatpak and local apt/yum repositories live under
+[`packaging/`](packaging/README.md). A combined CycloneDX SBOM is built by
+`scripts/build_sbom_release.sh` and attached to the release.
 
 ## Configuration
 
 Configuration is line-oriented text with `#` comments. Global directives set
-defaults; `server { ... }` blocks define virtual hosts. One level of `server`
-blocks is supported, and `include <path|glob>` loads additional files.
+defaults; `server { ... }` blocks define virtual hosts. `include <path|glob>`
+loads additional files. Relative paths resolve against the config file
+directory.
 
 ```nginx
 workers 2
@@ -128,30 +154,23 @@ server {
 }
 ```
 
-Key conventions:
-
-- Relative paths resolve against the configuration file directory.
-- Process-wide directives (`workers`, `max_connections`, `shutdown_grace`,
-  `admin_listen`, `admin_token`, logging, privilege, module search paths and
-  TLS offload settings) are global-only.
-- Configuration and module errors fail closed with `path:line` diagnostics.
-- `arremon -t` validates configuration and modules before deployment.
-- `--dump-config` prints the effective core configuration and omits raw module
-  blocks so module secrets are not exposed.
-
-The complete directive reference with defaults, ranges and examples is in
+Process-wide directives (`workers`, `max_connections`, `shutdown_grace`,
+`admin_listen`, `admin_token`, logging, privilege, module search paths and TLS
+offload settings) are global-only. Configuration and module errors fail closed
+with `path:line` diagnostics; `./arremon -t` validates config and TLS material
+before deployment, and `--dump-config` prints effective core configuration
+without module secrets. Complete directive reference:
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
 ## Operations
 
-Arremon exposes a mode-0600 Unix control socket (`/tmp/mfws-admin-<uid>.sock`
-by default). The server binary is also the control client:
+The server binary is also the admin control client for the mode-0600 Unix
+socket:
 
 ```sh
 ./arremon status example.com
-./arremon list
 ./arremon stats
-./arremon pause example.com       # new requests return 503
+./arremon pause example.com        # new requests return 503
 ./arremon resume example.com
 ./arremon log_level debug
 ./arremon cache flush [site]
@@ -160,23 +179,17 @@ by default). The server binary is also the control client:
 ./arremon quit
 ```
 
-When `admin_token` is configured, prefix commands with `token <secret>` or set
-`MF_ADMIN_TOKEN` in the environment.
-
 Reloads are staged and applied at safe points without dropping active
-connections. Configuration, certificate/key/CRL/OCSP material and module
-generations can be updated live; process-wide settings such as listener
-layout, worker count, cache/timing limits and TLS policy require a restart.
-TLS certificate changes can be detected automatically and trigger a reload
-plus an optional `acme_renew_hook`.
-
-Operational topics — runtime control, logging, audit events, health/metrics,
-systemd, privilege drop/chroot, graceful shutdown, multi-worker behavior and
-capacity planning — are documented in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+connections; configuration, certificate/key/CRL/OCSP material and module
+generations update live, while process-wide settings (listeners, worker count,
+cache/timing limits, TLS policy) require a restart. See
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md) for runtime control, logging, audit
+events, health/metrics, systemd, privilege drop/chroot, graceful shutdown and
+capacity planning.
 
 ## TLS, PKI and ACME
 
-Arremon supports two TLS backends behind a common internal interface:
+Arremon supports two TLS backends behind a common interface:
 
 | Backend | ML-KEM | ML-DSA | OCSP stapling | mTLS/CRL | QUIC/HTTP/3 | ECH | kTLS |
 |---|---|---|---|---|---|---|---|
@@ -184,185 +197,205 @@ Arremon supports two TLS backends behind a common internal interface:
 | System OpenSSL 3.x | No | No | Yes | Yes | No | No | Kernel-dependent |
 | OpenSSL 3.5+ / 4.x | Yes | Yes | Yes | Yes | Yes | OpenSSL 4+ | Kernel-dependent |
 
-External private keys can be held in PKCS#11/HSM tokens through the generic
-crypto-provider interface (`tls_key pkcs11:...` on OpenSSL builds). External
-TLS handshakes can run on the per-worker offload pool so slow HSM signatures
-do not stall the event loop, and kTLS can be enabled where supported.
+External private keys can live in PKCS#11 tokens through the generic
+crypto-provider interface (`tls_key pkcs11:...` on OpenSSL builds), with
+external-key handshake offload on a per-worker offload pool and kTLS where
+supported. The repository examples use SoftHSM, a PKCS#11 crypto simulator,
+not hardware; production deployments can use market HSMs exposing PKCS#11
+shared libraries such as SafeNet/Gemalto Luna, Bull/Eviden or Utimaco after
+adapting paths, tokens and PINs.
 
-ACME HTTP-01 challenge serving, automatic certificate reload, renewal hooks
-and the built-in ACME client are documented in [`docs/ACME.md`](docs/ACME.md).
-The [`examples/pkcs11-hsm/`](examples/pkcs11-hsm/README.md) example provides
-a complete SoftHSM, manual CA, local Pebble ACME and active/passive WAF lab.
+ACME HTTP-01 serving, automatic certificate reload, renewal hooks and the
+built-in ACME client are documented in [`docs/ACME.md`](docs/ACME.md).
+[`examples/pkcs11-hsm/`](examples/pkcs11-hsm/README.md) provides a complete
+local PKCS#11/ACME/WAF lab.
 
-## Modules
+## Modules and extensions
 
-Arremon supports optional modules loaded from `module_dir` and configured with
-`module <name> { ... }` blocks. Supported extension mechanisms:
+Native modules compile against the public C ABI in
+[`include/arremon/`](include/arremon/) (ABI v1.14, append-only within major
+version 1). Signed/hashed manifests are verified before loading in workers;
+config and module reloads use an all-worker staged transaction. The optional
+`wasm` module provides a dependency-free MVP interpreter, a WASI 0.3 Component
+Model backend and Proxy-Wasm compatibility with capability allowlists;
+`extproc` forwards authorization decisions to an external HTTP service.
 
-- **Native modules** — shared libraries compiled against the stable C ABI in
-  `include/arremon/`. Signed/hashed manifests are verified before loading in
-  workers, and configuration/module reloads use an all-worker staged
-  transaction.
-- **WebAssembly filters** — optional `wasm` module with a dependency-free MVP
-  interpreter, WASI 0.3 Component Model backend (`arremon:filter@1.0.0`) and
-  Proxy-Wasm compatibility layer, with capability allowlists and resource
-  limits.
-- **Sidecars** — `extproc` forwards authorization/policy decisions to an
-  external HTTP service asynchronously.
+First-party modules include: `waf`, `llm_guard`, `modsecurity`, `coraza`,
+`acme`, `pkcs11`, `oidc`, `auth_basic`, `auth_ldap`, `extproc`, `otel`,
+`secret_vault`, `ratelimit_shared`, `regex`, `geoip`, `log_http`, `lb_policy`,
+`cache_disk`, `cache_policy`, `session_redis`, `scgi`, `uwsgi`, `ajp`,
+`wt_echo`, `wt_proxy`, `codec_brotli`, `codec_zstd` and `wasm`.
 
-Available first-party modules include:
+References: [`docs/MODULES.md`](docs/MODULES.md),
+[`docs/ABI.md`](docs/ABI.md), [`docs/WASM.md`](docs/WASM.md),
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`sdk/README.md`](sdk/README.md).
 
-`waf`, `llm_guard`, `modsecurity`, `coraza`, `acme`, `pkcs11`, `oidc`, `auth_basic`,
-`auth_ldap`, `extproc`, `otel`, `secret_vault`, `ratelimit_shared`,
-`regex`, `geoip`, `log_http`, `lb_policy`, `cache_disk`, `cache_policy`,
-`session_redis`, `scgi`, `uwsgi`, `ajp`, `wt_echo`, `wt_proxy`,
-`codec_brotli`, `codec_zstd` and `wasm`.
+## Examples and tutorials
 
-Key references:
+Twenty-two runnable examples live under [`examples/`](examples/README.md), each
+with a README, configuration and start/stop scripts. Recommended entry points:
+[`core-only`](examples/core-only/README.md),
+[`with-modules`](examples/with-modules/README.md),
+[`proxy-pool-cache`](examples/proxy-pool-cache/README.md),
+[`embedded-waf`](examples/embedded-waf/README.md),
+[`llm-guard`](examples/llm-guard/README.md),
+[`third-party-waf`](examples/third-party-waf/README.md),
+[`pkcs11-hsm`](examples/pkcs11-hsm/README.md) and
+[`tls_pq_demo`](examples/tls_pq_demo/README.md).
 
-- [`docs/MODULES.md`](docs/MODULES.md) — module catalog, configuration,
-  lifecycle, security model and limitations
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — runtime, request pipeline
-  and extension architecture
-- [`docs/ABI.md`](docs/ABI.md) — public module ABI reference
-- [`docs/WASM.md`](docs/WASM.md) — WebAssembly host and component ABI
-- [`sdk/README.md`](sdk/README.md) — module SDK and templates
+The 12 tested cookbook guides under [`docs/tutorials/`](docs/tutorials/)
+cover static VPS deployment, reverse proxy for Node/Python/Ruby/PHP, Docker
+Compose, TLS/ACME, PKCS#11 HSMs, WAF (ModSecurity/Coraza), WebSocket/SSE/HTTP3,
+WASM filters, LLM/MCP guardrails, systemd operations, Kubernetes basics and an
+nginx migration cheatsheet. Examples and some lab apps are intentionally
+synthetic/vulnerable teaching material — never expose them to untrusted
+networks.
 
-## Examples
+## Comparisons and migration
 
-Twenty-two runnable examples live under [`examples/`](examples/README.md),
-each with its own README, configuration and start/stop scripts. Recommended
-starting points:
+Honest engineering notes compare Arremon with nginx, Caddy, HAProxy and
+Envoy/Traefik, including when not to use Arremon:
+[`docs/COMPARISONS.md`](docs/COMPARISONS.md),
+[`docs/comparisons/`](docs/comparisons/), and the migration guides
+[`docs/comparisons/migration-nginx.md`](docs/comparisons/migration-nginx.md)
+and [`docs/comparisons/migration-caddy.md`](docs/comparisons/migration-caddy.md).
+Historical Minnow → Arremon rename notes are in
+[`docs/MIGRATION-MINNOW.md`](docs/MIGRATION-MINNOW.md).
 
-| Example | Demonstrates |
-|---|---|
-| [`examples/core-only/`](examples/core-only/README.md) | Arremon alone: static site, cache, `/healthz`, `/metrics`, admin socket |
-| [`examples/with-modules/`](examples/with-modules/README.md) | `auth_basic`, `waf` and `ratelimit_shared` modules |
-| [`examples/proxy-pool-cache/`](examples/proxy-pool-cache/README.md) | `lb_policy least_conn`, `cache_disk` and `cache_policy` |
-| [`examples/embedded-waf/`](examples/embedded-waf/README.md) | In-tree WAF in active/passive modes with an interactive vulnerable app |
-| [`examples/llm-guard/`](examples/llm-guard/README.md) | LLM/MCP guardrail gateway: OWASP LLM01/LLM02 rules, MCP policy and 18-case enforce/observe/direct lab |
-| [`examples/third-party-waf/`](examples/third-party-waf/README.md) | ModSecurity + OWASP Coraza + OWASP CRS 4.32 with SoftHSM TLS and test console |
-| [`examples/pkcs11-hsm/`](examples/pkcs11-hsm/README.md) | SoftHSM/PKCS#11 ECDSA and ML-DSA TLS, manual CA, local ACME and WAF |
-| [`examples/tls_pq_demo/`](examples/tls_pq_demo/README.md) | TLS/SNI, HTTP→HTTPS redirect and ML-KEM/ML-DSA showcase |
-
-Start scripts free only the ports they own, run processes detached and are
-safe to re-run. Stop scripts use the admin socket for graceful shutdown before
-falling back to port cleanup. See [`examples/README.md`](examples/README.md)
-for the full catalog and port map.
-
-## Releases and packages
-
-`scripts/build_releases.sh` (or `make release`) produces:
-
-- four stripped Linux x86_64 binary variants (static mbedTLS, system OpenSSL
-  3.x, OpenSSL 4.x and OpenSSL 4.x with zlib);
-- self-contained example bundles for `static-site`, `core-only`,
-  `modular-static`, `embedded-waf`, `third-party-waf`, `llm-guard`,
-  `pkcs11-hsm`, `tls-pq-demo`, `dict-delta-demo`, `zero-downtime-reload`,
-  `web-app`, `api-gateway` and `reverse-proxy`;
-- zip archives for every variant and bundle;
-- full and minimal `.deb`/`.rpm` packages when packaging tools are available;
-- `SHA256SUMS` covering archives and packages.
-
-The full packages install `/usr/bin/arremon`, `/etc/arremon/arremon.conf`, the
-manual page, modules, manifests and public headers. Minimal packages install
-only the core binary, default configuration and manual page. Use
-`RELEASE_DIR=/path` to choose an output directory, `ARREMON_VARIANT=minimal`
-for standalone package builds and `JOBS=N` for build parallelism. A systemd
-unit is provided in `scripts/arremon.service`; minimal and full container
-definitions are in `Dockerfile` and `Dockerfile.full`.
-
-## Testing and benchmarks
-
-- [`docs/TESTING.md`](docs/TESTING.md) — integration suites, module and example
-  probes, fuzzing, sanitizers, QA runner and release verification
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmark methodology, workload
-  matrix, results and limitations
-
-Common commands:
+## Testing, benchmarks and papers
 
 ```sh
-make test
-make test-hardening
-make test-codecs
-bash test/acme_probe.sh
-sh examples/llm-guard/scripts/probe.sh
-bash examples/pkcs11-hsm/scripts/probe.sh
-bash examples/third-party-waf/scripts/probe.sh
+make test                                   # integration + module/example probes
+make test-hardening                         # sanitizers/static analysis where available
+sh examples/llm-guard/scripts/probe.sh      # 43-check guardrail lab probe
+sh scripts/verify_release.sh release        # release archive/checksum/SBOM check
+python3 scripts/build_website.py --strict   # build static site
+python3 scripts/check_site_links.py website/dist
+python3 scripts/check_docs_links.py
 ```
+
+- [`docs/TESTING.md`](docs/TESTING.md) — suites, probes, fuzzing, release
+  verification and prerequisites.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, workload matrix
+  and results; the reproducible 0.8.1 harness is
+  [`scripts/bench_compare.py`](scripts/bench_compare.py) with raw measured data
+  in [`docs/papers/data/`](docs/papers/data/) and the report at
+  [`docs/papers/benchmark-report.md`](docs/papers/benchmark-report.md).
+- Papers: [`whitepaper`](docs/papers/whitepaper.md),
+  [`security whitepaper`](docs/papers/security-whitepaper.md),
+  [`ABI/WASM paper`](docs/papers/abi-wasm-paper.md),
+  [`artifact appendix`](docs/papers/artifact-appendix.md) and
+  [`arXiv submission notes`](docs/papers/arxiv-submission.md) (owner must
+  submit; no acceptance is claimed). PDFs/HTML exports are built by
+  `scripts/build_papers.sh`; `scripts/build_handbook.sh` and
+  `scripts/build_docs_package.sh` assemble handbook artifacts.
 
 ## Architecture and source layout
 
-Arremon uses a supervising master process and one or more worker processes.
-The master binds listeners, preloads the static cache, supervises workers and
-coordinates transactions without executing module code. Workers run a
-nonblocking event loop, module callbacks and optional offload/background
-threads. Protocol code (HTTP/1.1, HTTP/2, HTTP/3/QUIC), TLS adapters, routing,
-caching, gateway and module kernel are implemented in C11 with bounded
-buffers and runtime-dispatched SIMD scanning.
+A supervising master binds listeners, preloads the startup static cache,
+supervises workers and coordinates all-worker transactions without executing
+module code. Workers run a nonblocking event loop for network I/O, protocol
+state machines, filters and timers, plus an admin control thread and optional
+loader/offload pool. Shared memory holds configuration generations, site
+state, metrics, rate-limit/replay state, module arena/KV and transaction
+acknowledgements using fixed-layout offsets rather than shared pointers.
 
 ```text
 include/arremon/   Public module ABI headers
-modules/          First-party modules and test fixtures
-src/              Core server, protocols, TLS adapters, crypto and module kernel
-sdk/              WASM WIT world, Rust/JS templates and SDK documentation
-docs/             Architecture, configuration, operations, module, API and test docs
-examples/         Runnable examples and release-bundle sources
-scripts/          Build, packaging, signing and certificate helpers
-test/             Integration suites, probes, fuzzers and fixtures
-third-party/      Vendored mbedTLS and ACME test/reference tooling
+modules/           First-party modules and test fixtures
+src/               Core server, protocols, TLS adapters, crypto and module kernel
+sdk/               WASM WIT world, Rust/JS templates and SDK documentation
+docs/              Architecture, config, operations, modules, tutorials, comparisons, papers
+examples/          Runnable examples and release-bundle sources
+scripts/           Build, release, packaging, website, press, docs and benchmark tools
+test/              Integration suites, probes, fuzzers and fixtures
+packaging/         Homebrew, AUR, Alpine, Nix, Snap/Flatpak recipes and repo notes
+website/           Static site generator assets/README (generated dist is ignored)
+press/             Press kit materials and generated brand assets/screenshots
+third-party/       Vendored mbedTLS and ACME test/reference tooling
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the detailed design.
+## Releases and packaging
 
-## Scope and constraints
-
-- Linux is the primary platform. Request headers and bodies are bounded by
-  `max_header`/`max_body` and protocol-specific limits.
-- Proxy/FastCGI connections are pooled per worker. Responses above the
-  streaming threshold use streaming delivery and are not buffered or
-  compressed; upstream response headers are capped at 64 KiB.
-- HTTP/3 serves static, proxy/FastCGI and RFC 9220 WebSocket extended CONNECT
-  routes; plain WebSocket upgrade over HTTP/3 returns `501`. HTTP/3 requires
-  an OpenSSL build with QUIC support.
-- Backend addresses accept IPv4/IPv6 literals, `unix:` paths or DNS hostnames
-  resolved through the async resolver (IPv4 preferred). SRV/service discovery
-  is not part of the core resolver.
-- mbedTLS builds do not provide ML-DSA, OCSP stapling, QUIC/HTTP3, ECH or
-  server certificate compression. ECH and certificate compression require
-  OpenSSL 4.x; ML-DSA requires OpenSSL 3.5+.
-- API gateway rate limits and signing replay state use bounded tables;
-  secrets are read from configuration or referenced secret providers and are
-  never written to logs.
-- Native modules run with worker privileges and are trusted code. Use signed
-  manifests and restricted module directories, or use WebAssembly/sidecars for
-  untrusted logic.
-- Streaming/long-lived responses are not buffered for full-body inspection;
-  modules use streaming phases for in-place transforms where applicable.
-- External-key QUIC handshakes are synchronous, and kTLS is not used for
-  memory-BIO offloaded handshakes.
-- `chroot` applies to workers only. Required paths must exist inside the jail;
-  the master remains outside for supervision.
+`scripts/build_releases.sh` (or `make release`) produces stripped Linux
+x86_64 variants (mbedTLS static; OpenSSL 3.x; OpenSSL 4.x; OpenSSL 4.x with
+zlib), 13 example bundles, `.deb`/`.rpm` packages and `SHA256SUMS`, plus
+per-variant SBOMs. `scripts/verify_release.sh` validates checksums, zip
+integrity, version strings, packages and the llm-guard bundle;
+`scripts/build_sbom_release.sh` creates a combined CycloneDX SBOM;
+`scripts/build_apt_repo.sh`/`build_rpm_repo.sh` build local repository
+metadata. Package recipes and tool prerequisites are documented in
+[`packaging/README.md`](packaging/README.md); dual-arch GHCR publishing happens
+in [`.github/workflows/docker.yml`](.github/workflows/docker.yml) with
+provenance/SBOM options. A systemd unit is provided in
+[`scripts/arremon.service`](scripts/arremon.service).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Runtime model, request pipeline, module/extension architecture and data plane |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Runtime model, request pipeline, extension architecture and data plane |
 | [`docs/CONFIG.md`](docs/CONFIG.md) | Complete configuration directive reference |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Runtime control, reloads, logging, deployment, privilege drop and capacity planning |
-| [`docs/MODULES.md`](docs/MODULES.md) | Module catalog, configuration, lifecycle, security model and limitations |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Runtime control, reloads, logging, deployment, privilege drop and capacity |
+| [`docs/MODULES.md`](docs/MODULES.md) | Module catalog, configuration, lifecycle, security model and limits |
 | [`docs/ABI.md`](docs/ABI.md) | Public module ABI and compatibility contract |
 | [`docs/WASM.md`](docs/WASM.md) | WebAssembly filter host, component ABI, limits and SDK |
-| [`docs/ACME.md`](docs/ACME.md) | ACME serving, certificate rotation, built-in client and local PKI testing |
+| [`docs/ACME.md`](docs/ACME.md) | ACME serving, rotation, built-in client and local PKI |
+| [`docs/DOCKER.md`](docs/DOCKER.md) | Dockerfile variants, Compose, GHCR publishing and security notes |
 | [`docs/TESTING.md`](docs/TESTING.md) | Test suites, probes, fuzzing, hardening and release verification |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Benchmark methodology, results and limitations |
+| [`docs/COVERAGE.md`](docs/COVERAGE.md) | Local gcov coverage helper and reporting notes |
+| [`docs/POSITIONING.md`](docs/POSITIONING.md) | Positioning, audience, boilerplate and taglines |
+| [`docs/BRAND.md`](docs/BRAND.md) | Naming, voice, colors and brand asset usage |
+| [`docs/COMMUNITY.md`](docs/COMMUNITY.md) | Contribution paths, triage and release cadence |
+| [`docs/GOOD_FIRST_ISSUES.md`](docs/GOOD_FIRST_ISSUES.md) | Concrete starter tasks for new contributors |
+| [`docs/LAUNCH-ANALYTICS.md`](docs/LAUNCH-ANALYTICS.md) | Privacy-friendly launch measurement and UTM plan |
 | [`examples/README.md`](examples/README.md) | Example catalog and port map |
+| [`press/README.md`](press/README.md) | Press kit, boilerplate, fact sheet, brand guide and assets |
 | [`man/arremon.8`](man/arremon.8) | Manual page installed by packages |
 | [`arremon.conf`](arremon.conf) | Annotated default configuration |
+
+## Community, security and roadmap
+
+- [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) ·
+  [Support](SUPPORT.md) · [Governance](GOVERNANCE.md) ·
+  [Maintainers](MAINTAINERS.md)
+- **Security:** do **not** open a public issue for suspected vulnerabilities;
+  follow [`SECURITY.md`](SECURITY.md) and use GitHub private vulnerability
+  reporting.
+- [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
+  [Trademarks](TRADEMARKS.md) · [License](LICENSE) · [Notice](NOTICE) ·
+  [Citation](CITATION.cff)
+- Launch playbooks and owner-only handoff checklist are in
+  [`docs/launch/`](docs/launch/owner-handoff.md). External posting/submissions
+  require the owner's accounts; nothing is auto-posted.
+
+## Scope and constraints
+
+- Linux is the primary platform. Request headers/bodies are bounded by
+  `max_header`/`max_body` and protocol limits.
+- Proxy/FastCGI connections are pooled per worker. Streaming responses above
+  the threshold are not buffered or compressed; upstream response headers are
+  capped at 64 KiB.
+- HTTP/3 serves static, proxy/FastCGI and RFC 9220 WebSocket extended CONNECT
+  routes; plain WebSocket upgrade over HTTP/3 returns `501`. HTTP/3 requires a
+  QUIC-capable OpenSSL build.
+- Backend addresses accept IPv4/IPv6 literals, `unix:` paths or DNS hostnames
+  through the async resolver; SRV discovery is not built in.
+- mbedTLS builds omit ML-DSA, OCSP stapling, QUIC/HTTP3, ECH and server
+  certificate compression; ECH/certificate compression require OpenSSL 4.x,
+  ML-DSA requires OpenSSL 3.5+.
+- Native modules run with worker privileges and are trusted code; use signed
+  manifests, restricted module directories, WebAssembly or sidecars for
+  untrusted logic. Streaming responses are not fully buffered for inspection.
+- External-key QUIC handshakes are synchronous; kTLS is not used for
+  memory-BIO offloaded handshakes. `chroot` applies to workers only.
+- Arremon is pre-1.0 software; heuristic guardrails and benchmark results have
+  documented limitations. See [`ROADMAP.md`](ROADMAP.md) for non-goals.
 
 ## License
 
 Apache License 2.0 — see [`LICENSE`](LICENSE). Vendored Mbed TLS in
-`third-party/mbedTLS/` is also Apache-2.0 (see
-`third-party/mbedTLS/LICENSE`).
+`third-party/mbedTLS/` is Apache-2.0 (see `third-party/mbedTLS/LICENSE`).
+Third-party components and historical Minnow references are noted in
+[`NOTICE`](NOTICE) and [`third-party/README.md`](third-party/README.md).

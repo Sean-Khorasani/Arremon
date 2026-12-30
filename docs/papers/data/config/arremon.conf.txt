@@ -1,0 +1,22 @@
+workers 1
+max_connections 4096
+admin_listen /tmp/arremon-bench-arremon-w9_q0fcr/admin.sock
+log_level silent
+server {
+    listen 127.0.0.1:45315
+    root /tmp/arremon-bench-root-4tvrnr6l/www
+    index small.txt
+    gzip 1
+    gzip_min_size 256
+    proxy /proxy 127.0.0.1:45395
+}
+server {
+    tls_listen 127.0.0.1:39365
+    server_name localhost
+    root /tmp/arremon-bench-root-4tvrnr6l/www
+    gzip 1
+    gzip_min_size 256
+    tls_cert /tmp/arremon-bench-arremon-w9_q0fcr/cert.pem
+    tls_key /tmp/arremon-bench-arremon-w9_q0fcr/key.pem
+    proxy /proxy 127.0.0.1:45395
+}

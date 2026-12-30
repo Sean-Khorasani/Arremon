@@ -1,0 +1,19 @@
+# Minimal core-only Arremon demo.
+#   docker compose up --build
+#   open http://localhost:8080/
+services:
+  arremon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: arremon:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped

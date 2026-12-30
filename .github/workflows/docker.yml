@@ -1,0 +1,102 @@
+name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/arremon
+
+jobs:
+  build-and-push:
+    name: ${{ matrix.name }} image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: minimal
+            dockerfile: Dockerfile
+            suffix: ""
+          - name: full
+            dockerfile: Dockerfile.full
+            suffix: "-full"
+          - name: llm-guard
+            dockerfile: Dockerfile.llm-guard
+            suffix: "-llm-guard"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}${{ matrix.suffix }}
+            type=semver,pattern={{major}}.{{minor}}${{ matrix.suffix }}
+            type=raw,value=latest${{ matrix.suffix }},enable={{is_default_branch}}
+            type=ref,event=branch,suffix=${{ matrix.suffix }}
+            type=sha,prefix=sha-,suffix=${{ matrix.suffix }}
+          labels: |
+            org.opencontainers.image.title=Arremon (${{ matrix.name }})
+            org.opencontainers.image.description=Compact C11 web server and reverse proxy for modern protocols
+          flavor: |
+            latest=auto
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Smoke test minimal/full images (amd64)
+        if: matrix.name != 'llm-guard' && github.event_name != 'push'
+        run: |
+          IMG="arremon-ci-${{ matrix.name }}:test"
+          docker build -f "${{ matrix.dockerfile }}" -t "$IMG" .
+          docker run --rm --entrypoint /usr/local/bin/arremon "$IMG" --version | grep 'arremon 0.8'
+          if [ "${{ matrix.name }}" = "full" ]; then
+            docker run --rm --entrypoint sh "$IMG" -c 'test -f /usr/local/lib/arremon/modules/libarremon_mod_waf.so && test -f /usr/local/include/arremon/module.h'
+          fi
+
+  smoke:
+    name: Docker smoke tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test all images
+        run: sh scripts/docker_smoke.sh all
