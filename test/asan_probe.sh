@@ -20,7 +20,7 @@ if [ -n "${OPENSSL_PREFIX:-}" ]; then
     INC="$INC -I$OPENSSL_PREFIX/include"
     LIBS="-L$OPENSSL_PREFIX/lib -Wl,-rpath,$OPENSSL_PREFIX/lib $LIBS"
 fi
-SRCS=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c src/tls/quic_tls_openssl.c 2>/dev/null)
+SRCS=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c src/tls/quic_tls_openssl.c src/tls/tls_hsm_mldsa.c 2>/dev/null)
 # shellcheck disable=SC2086
 if $CC -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
     -Wall -Wextra $INC -o "$BIN" $SRCS src/header_end_x86_64.S $LIBS \

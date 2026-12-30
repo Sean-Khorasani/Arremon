@@ -12,7 +12,7 @@ PASS=0
 FAIL=0
 ok() { PASS=$((PASS+1)); echo "TSAN-PASS $1"; }
 bad() { FAIL=$((FAIL+1)); echo "TSAN-FAIL $1"; }
-SRCS=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c src/tls/quic_tls_openssl.c 2>/dev/null)
+SRCS=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c src/tls/quic_tls_openssl.c src/tls/tls_hsm_mldsa.c 2>/dev/null)
 if ! $CC -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iinclude -Isrc -Isrc/tls -Isrc/crypto \
     -o "$TMP/arremon-tsan-bin" $SRCS src/header_end_x86_64.S -lssl -lcrypto -lpthread \
     >"$TMP/build.log" 2>&1; then

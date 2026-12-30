@@ -25,8 +25,8 @@ if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists openssl 2>/dev/n
     INC="$INC $(pkg-config --cflags openssl)"
 fi
 FILES=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c \
-            src/tls/quic_tls_openssl.c src/tls/tls_mbedtls.c \
-            src/tls/quic_tls_mbedtls.c 2>/dev/null)
+            src/tls/quic_tls_openssl.c src/tls/tls_hsm_mldsa.c \
+            src/tls/tls_mbedtls.c src/tls/quic_tls_mbedtls.c 2>/dev/null)
 MODFILES=$(ls modules/*/module.c modules/wasm/wasmtime_c.c 2>/dev/null)
 MODINC="-Iinclude -Imodules/common -Imodules/wasm"
 if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpcre2-8 2>/dev/null; then

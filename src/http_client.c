@@ -1201,7 +1201,8 @@ static int hc_send_request_on_conn(HcConn *c, const char *method,
             if (hc_conn_flush(c, deadline, opts, err, errlen) != 0) {
                 c->failed = 1;
                 if (!c->fail_msg[0] && err[0])
-                    snprintf(c->fail_msg, sizeof(c->fail_msg), "%s", err);
+                    snprintf(c->fail_msg, sizeof(c->fail_msg), "%.*s",
+                             (int)(sizeof(c->fail_msg) - 1), err);
                 break;
             }
         }
