@@ -1166,7 +1166,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
         const char *t = cmd;
         while (*t == ' ' || *t == '\t') t++;
         if (strncmp(t, "token ", 6) == 0) {
-            char secret[128];
+            char secret[128] = {0};
             const char *p2 = t + 6;
             size_t sn = 0;
             while (*p2 && *p2 != ' ' && *p2 != '\t' && sn + 1 < sizeof(secret)) secret[sn++] = *p2++;

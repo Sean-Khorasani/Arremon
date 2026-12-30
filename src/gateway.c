@@ -123,8 +123,8 @@ int mf_gateway_header_get(const char *raw, size_t raw_len, const char *name,
 
 int mf_gateway_authenticate(const Site *site, const char *raw, size_t raw_len,
                             MfGatewayResult *res) {
-    char val[MF_GW_SECRET_LEN + 64];
-    char auth[MF_GW_SECRET_LEN + 64];
+    char val[MF_GW_SECRET_LEN + 64] = {0};
+    char auth[MF_GW_SECRET_LEN + 64] = {0};
     const char *key = NULL;
     size_t key_len = 0;
     unsigned i, matched = 0;
@@ -395,7 +395,7 @@ int mf_gateway_check_signature(MfGateway *gw, const Site *site,
     int have_keyid = 0, have_ts = 0, have_sig = 0;
     int bad_keyid = 0, bad_ts = 0, bad_sig = 0;
     GwHdrIter it;
-    unsigned char provided[32], mac[32];
+    unsigned char provided[32] = {0}, mac[32] = {0};
     size_t sig_bytes = 0;
     uint64_t tsval;
     const MfSigningKey *key = NULL;

@@ -90,16 +90,18 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfg, mf_request *req) {
         if (!st) {
             snprintf(body, sizeof(body), "shm_error=1\n");
         } else {
+            char last[64];
             host->shm_lock(&st->lock);
             st->requests++;
             n = st->requests;
             st->bytes += 17;
             snprintf(st->last, sizeof(st->last), "pid=%d", (int)getpid());
+            memcpy(last, st->last, sizeof(last));
             host->shm_unlock(&st->lock);
             snprintf(body, sizeof(body),
                      "shm_size=%zu\nshm_used=%zu\nrequests=%llu\nlast=%s\n",
                      host->shm_size(), host->shm_used(),
-                     (unsigned long long)n, st->last);
+                     (unsigned long long)n, last);
         }
         respond_text(host, req, body);
         return MF_FLOW_DENY;
