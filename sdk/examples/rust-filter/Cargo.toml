@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 variant-b = []
 
 [dependencies]
-wit-bindgen = "0.57.1"
+wit-bindgen = "0.64.1"
 
 [profile.release]
 opt-level = "s"
