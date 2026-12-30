@@ -1,0 +1,39 @@
+# Maintainer: Arremon maintainers <https://github.com/Sean-Khorasani/Arremon>
+pkgname=arremon
+pkgver=0.8.1
+pkgrel=1
+pkgdesc="Compact C11 web server and reverse proxy for modern protocols"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Sean-Khorasani/Arremon"
+license=('Apache-2.0')
+depends=('glibc')
+makedepends=('make' 'gcc' 'openssl' 'pcre2')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('c18b37e98c99c0e4c840b054b3788cb0c4454230aaa7fa3d36e61118ca075a17')
+
+build() {
+  cd "$srcdir/Arremon-$pkgver"
+  make -j"$(nproc)"
+  make -j"$(nproc)" modules
+}
+
+check() {
+  cd "$srcdir/Arremon-$pkgver"
+  ./arremon --version
+}
+
+package() {
+  cd "$srcdir/Arremon-$pkgver"
+  install -Dm755 arremon "$pkgdir/usr/bin/arremon"
+  install -Dm644 arremon.conf "$pkgdir/etc/arremon/arremon.conf"
+  install -Dm644 man/arremon.8 "$pkgdir/usr/share/man/man8/arremon.8"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+  install -Dm644 scripts/arremon.service "$pkgdir/usr/lib/systemd/system/arremon.service"
+  install -Dm755 build/modules/*.so "$pkgdir/usr/lib/arremon/modules/"
+  install -Dm644 build/modules/*.manifest "$pkgdir/usr/lib/arremon/modules/"
+  install -d "$pkgdir/usr/include/arremon"
+  install -m644 include/arremon/*.h "$pkgdir/usr/include/arremon/"
+}

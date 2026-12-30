@@ -303,3 +303,40 @@ reload under continuous traffic:
 
 The module path is compiled per site and skipped when no modules are
 configured; see [`ARCHITECTURE.md`](ARCHITECTURE.md) for the fast-path design.
+
+## Reproducible 0.8.1 comparison run (2026-12-30)
+
+A second, script-driven comparison was measured on the same class of WSL2
+x86_64 host for the Arremon 0.8.1 release using the committed harness
+[`scripts/bench_compare.py`](../scripts/bench_compare.py). This run used the
+**default vendored mbedTLS 3.6.5 Arremon build** against **nginx 1.24.0
+(OpenSSL 3.0.13)** with one worker each, 3 rounds × 2 s (1 s warm-up) and
+`wrk` 4.2.0 over loopback. Caddy was not installed and is recorded as
+unavailable — no Caddy values were generated or imported for this run.
+
+Full methodology, round ranges, limitations and interpretation are in
+[`papers/benchmark-report.md`](papers/benchmark-report.md). Raw machine-readable
+results and every `wrk` output are committed under
+[`papers/data/`](papers/data/) (`bench.json`, `bench.csv`, `bench.md`,
+`raw/`, `config/`), and the generated chart is
+[`press/assets/benchmark-throughput.png`](../press/assets/benchmark-throughput.png).
+Do not compare these absolute numbers directly with the historical
+OpenSSL 4.1.1 zlib snapshot above: the TLS backend, build, harness and round
+parameters differ.
+
+| Scenario | Arremon 0.8.1 (req/s, median) | nginx 1.24.0 (req/s, median) | Ratio |
+|---|---:|---:|---:|
+| Static 1 KiB keep-alive, c=1 | 32,850.9 | 28,112.2 | 1.17× |
+| Static 1 KiB keep-alive, c=20 | 171,194.0 | 102,781.2 | 1.67× |
+| Static 1 KiB keep-alive, c=100 | 230,445.6 | 101,530.9 | 2.27× |
+| Connection churn, c=20 | 94,918.9 | 67,169.2 | 1.41× |
+| Static 64 KiB keep-alive, c=20 | 90,538.6 | 78,361.6 | 1.16× |
+| Static 1 MiB keep-alive, c=8 | 27,349.5 | 25,745.1 | 1.06× |
+| Dynamic gzip 1 KiB, c=20 | 132,764.9 | 69,690.0 | 1.91× |
+| TLS 1.3 keep-alive, c=20 | 92,746.2 | 77,155.4 | 1.20× |
+| Reverse proxy (Node backend), c=20 | 60,298.7 | 64,857.7 | 0.93× |
+
+All measured rounds reported zero `wrk` errors. Outlier rounds occurred under
+WSL2 host scheduling (documented in the report with raw files preserved);
+medians are shown. These are short single-host loopback measurements, not
+universal performance claims.

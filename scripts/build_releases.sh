@@ -2247,7 +2247,15 @@ fi
     for z in "$OUT"/*.zip; do [ -f "$z" ] && echo "- \`$(basename "$z")\`"; done
     echo
     echo "Verify archive integrity with \`unzip -t <archive>.zip\`; checksums for every archive and package are in \`SHA256SUMS\`."
+    echo
+    echo "A combined CycloneDX SBOM is written to \`arremon-${VERSION}-SBOM.json\` with sidecar \`arremon-${VERSION}-SBOM.json.sha256\`; per-variant SBOMs live in the variant folders."
 } > "$OUT/README.md"
+
+if [ -f "$ROOT/scripts/build_sbom_release.sh" ]; then
+    say "Generating combined release SBOM"
+    sh "$ROOT/scripts/build_sbom_release.sh" "$OUT" >/dev/null || die "combined SBOM generation failed"
+    note "SBOM: $OUT/arremon-${VERSION}-SBOM.json"
+fi
 
 say "Release artifacts written to ${OUT}"
 ls -1 "$OUT"/*.zip

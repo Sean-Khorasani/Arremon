@@ -211,3 +211,88 @@ Both default to the version in `src/common.h` when no version argument is
 given. The minimal packages install only the core binary, default
 configuration and man page; the full packages also install modules, manifests
 and public headers.
+
+### Verifying a downloaded release
+
+The v0.8.1 GitHub release publishes four binary variants, 13 example bundles,
+four `.deb`/`.rpm` packages, `SHA256SUMS` and a combined CycloneDX SBOM
+(`arremon-0.8.1-SBOM.json` + `.sha256`). Download all assets into one
+directory and verify:
+
+```sh
+sha256sum -c SHA256SUMS
+sha256sum -c arremon-0.8.1-SBOM.json.sha256
+```
+
+Inside a local `release/` tree produced by `scripts/build_releases.sh`:
+
+```sh
+sh scripts/verify_release.sh release
+sh scripts/build_sbom_release.sh release   # combined SBOM + sidecar checksum
+```
+
+`verify_release.sh` checks every `SHA256SUMS` entry (including packages under
+`release/linux-x86_64/packages`), validates zip integrity, verifies the four
+binary variants report `arremon 0.8.1`, confirms both Debian and both RPM
+packages carry version 0.8.1, checks release README/version text and confirms
+the llm-guard bundle contains `app/lab_cases.py` and
+`libarremon_mod_llm_guard.so`.
+
+The docs exports can be rebuilt/revalidated with:
+
+```sh
+sh scripts/build_papers.sh                 # docs/papers/pdf/*.html|pdf (6 papers)
+sh scripts/build_handbook.sh               # build/docs-package/arremon-0.8.1-handbook.*
+sh scripts/build_docs_package.sh           # handbook + papers + zip bundle
+```
+
+PDF validation checks the `%PDF` header, minimum size and (via `pdftotext` or
+`pypdf` when available) extractable text; the generated docs package is written
+under the git-ignored `build/` directory.
+
+### Package repository helpers
+
+`scripts/build_apt_repo.sh [packages-dir] [out-dir]` builds a flat apt
+repository (`dists/stable/main/binary-amd64/Packages[.gz]` and `Release`) from
+release `.deb` files using `dpkg-scanpackages` and `gzip`. Set `APT_SIGN_KEY`
+to a GPG key id to also create `Release.gpg`/`InRelease`. Example client
+entry (for a local directory):
+
+```text
+deb [trusted=yes] file:///path/to/out stable main
+```
+
+`scripts/build_rpm_repo.sh [rpm-dir] [out-dir]` copies `.rpm` files and runs
+`createrepo_c` (set `RPM_SIGN_KEY` to sign packages with `rpmsign` first).
+Generated repository output is not committed.
+
+Packaging recipes under [`packaging/`](../packaging/README.md) cover Homebrew
+(Linux), AUR, Alpine (experimental), Nix (root `flake.nix` +
+`packaging/nix/default.nix`), Snap and Flatpak manifests. Validate recipe
+syntax with `ruby -c packaging/homebrew/arremon.rb`,
+`bash -n packaging/aur/PKGBUILD`, `bash -n packaging/alpine/APKBUILD` and a
+YAML parser for the Snap/Flatpak manifests before submitting to any registry;
+only GitHub release assets and in-repo build scripts are published by the
+project today.
+
+### Upgrade, uninstall and reproducible builds
+
+- **Debian/RPM:** upgrade with `dpkg -i arremon_<version>_amd64.deb` or
+  `rpm -Uvh arremon-<version>-1.x86_64.rpm` (use the `arremon-minimal` package
+  for core-only). Remove with `dpkg -r arremon` / `rpm -e arremon` (or the
+  minimal package name). Review `/etc/arremon/arremon.conf` before restarting
+  the service; package upgrades replace installed binaries/modules/man pages
+  and leave operator configuration review to the administrator.
+- **From source:** `make && make modules && sudo make install PREFIX=/usr/local`.
+  There is no `make uninstall` target; remove the installed files listed by
+  `make install` (`bin/arremon`, `etc/arremon/`, `lib/arremon/`,
+  `include/arremon/`, docs and man page) or use a staging `DESTDIR` with
+  `make install DESTDIR=/tmp/stage PREFIX=/usr` when packaging.
+- **Reproducible builds:** pass `SOURCE_DATE_EPOCH` (the Makefile forwards it
+  as `__SOURCE_DATE_EPOCH__`), pin compiler/toolchain and run
+  `scripts/build_releases.sh` with fixed `JOBS` and inputs; release archives are
+  built deterministically from the checked-out tree, while bundled third-party
+  runtimes (Pebble/SoftHSM/ModSecurity/Coraza) depend on their cached sources
+  and build tooling. Record tool versions and compare artifact hashes when
+  reproducing; no bit-for-bit reproducibility guarantee is claimed across
+  arbitrary toolchains or base images.

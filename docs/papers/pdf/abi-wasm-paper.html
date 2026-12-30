@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Extending Arremon: A Stable C Module ABI and Sandboxed WebAssembly Filter Host</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ background-color: #f8f8f8; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ef2929; } 
+code span.an { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.at { color: #204a87; } 
+code span.bn { color: #0000cf; } 
+code span.cf { color: #204a87; font-weight: bold; } 
+code span.ch { color: #4e9a06; } 
+code span.cn { color: #8f5902; } 
+code span.co { color: #8f5902; font-style: italic; } 
+code span.cv { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.do { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.dt { color: #204a87; } 
+code span.dv { color: #0000cf; } 
+code span.er { color: #a40000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #0000cf; } 
+code span.fu { color: #204a87; font-weight: bold; } 
+code span.im { } 
+code span.in { color: #8f5902; font-weight: bold; font-style: italic; } 
+code span.kw { color: #204a87; font-weight: bold; } 
+code span.op { color: #ce5c00; font-weight: bold; } 
+code span.ot { color: #8f5902; } 
+code span.pp { color: #8f5902; font-style: italic; } 
+code span.sc { color: #ce5c00; font-weight: bold; } 
+code span.ss { color: #4e9a06; } 
+code span.st { color: #4e9a06; } 
+code span.va { color: #000000; } 
+code span.vs { color: #4e9a06; } 
+code span.wa { color: #8f5902; font-weight: bold; font-style: italic; } 
+</style>
+  <style type="text/css">:root {
+--ink: #16213a;
+--muted: #52627f;
+--accent: #1d4ed8;
+--accent-2: #0369a1;
+--rule: #d4deee;
+--code-bg: #f3f6fb;
+--panel: #f7f9fd;
+}
+* { box-sizing: border-box; }
+html { font-size: 11pt; }
+body {
+max-width: 820px;
+margin: 0 auto;
+padding: 28px 26px 60px;
+color: var(--ink);
+background: #fff;
+font-family: "DejaVu Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+line-height: 1.58;
+-webkit-print-color-adjust: exact;
+print-color-adjust: exact;
+overflow-wrap: break-word;
+}
+header#title-block-header {
+border-bottom: 2px solid var(--accent);
+margin-bottom: 26px;
+padding-bottom: 16px;
+}
+h1.title {
+font-size: 26pt;
+line-height: 1.18;
+margin: 0 0 8px;
+color: #0b1730;
+letter-spacing: -0.02em;
+border: 0;
+padding: 0;
+}
+p.subtitle {
+font-size: 13pt;
+color: var(--accent-2);
+margin: 4px 0;
+font-weight: 600;
+}
+p.date { color: var(--muted); margin: 4px 0 0; }
+h1, h2, h3, h4 {
+color: #0b1730;
+line-height: 1.25;
+letter-spacing: -0.01em;
+page-break-after: avoid;
+}
+h1 { font-size: 20pt; margin-top: 30px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+h2 { font-size: 15.5pt; margin-top: 26px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+h3 { font-size: 12.5pt; margin-top: 20px; }
+h4 { font-size: 11pt; margin-top: 16px; }
+p { margin: 0.65em 0; }
+a { color: var(--accent); text-decoration: none; }
+blockquote {
+margin: 1em 0;
+padding: 8px 14px;
+border-left: 3px solid var(--accent);
+background: var(--panel);
+color: #33415c;
+}
+code {
+font-family: "DejaVu Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+font-size: 0.87em;
+background: var(--code-bg);
+border: 1px solid #e1e8f4;
+border-radius: 4px;
+padding: 1px 4px;
+}
+pre {
+background: var(--code-bg);
+border: 1px solid var(--rule);
+border-radius: 8px;
+padding: 11px 13px;
+overflow-x: auto;
+font-size: 8.6pt;
+line-height: 1.45;
+page-break-inside: avoid;
+white-space: pre-wrap;
+word-break: break-word;
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+table {
+border-collapse: collapse;
+width: 100%;
+margin: 14px 0;
+font-size: 8.8pt;
+page-break-inside: avoid;
+}
+th, td { border: 1px solid var(--rule); padding: 6px 8px; vertical-align: top; text-align: left; }
+th { background: var(--panel); font-weight: 700; }
+tr:nth-child(even) td { background: #fbfcff; }
+ul, ol { padding-left: 1.45em; }
+li { margin: 0.25em 0; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 22px 0; }
+nav#TOC {
+background: var(--panel);
+border: 1px solid var(--rule);
+border-radius: 10px;
+padding: 12px 18px;
+margin: 18px 0 24px;
+font-size: 9.6pt;
+page-break-inside: avoid;
+}
+nav#TOC ul { padding-left: 1.2em; margin: 0.25em 0; }
+nav#TOC > ul { padding-left: 0; list-style: none; }
+nav#TOC a { color: var(--ink); }
+nav#TOC::before { content: "Contents"; display: block; font-weight: 700; font-size: 10pt; margin-bottom: 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+figure { margin: 16px 0; }
+figcaption { color: var(--muted); font-size: 9pt; }
+.footnotes { font-size: 9pt; color: #33415c; border-top: 1px solid var(--rule); margin-top: 28px; padding-top: 10px; }
+@media print {
+@page { size: A4; margin: 17mm 15mm 18mm; }
+body { max-width: none; padding: 0; margin: 0; }
+a { color: var(--accent); }
+h1 { page-break-before: auto; }
+pre, table, blockquote, figure { page-break-inside: avoid; }
+}
+@media screen {
+body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Extending Arremon: A Stable C Module ABI and Sandboxed
+WebAssembly Filter Host</h1>
+<p class="subtitle">Technical Paper — Arremon 0.8.1</p>
+<p class="date">December 2026</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#abstract" id="toc-abstract">Abstract</a></li>
+<li><a href="#introduction-and-design-goals" id="toc-introduction-and-design-goals">1. Introduction and Design
+Goals</a></li>
+<li><a href="#the-stable-c-abi-v1" id="toc-the-stable-c-abi-v1">2. The
+Stable C ABI (v1)</a></li>
+<li><a href="#filter-pipeline-and-phases" id="toc-filter-pipeline-and-phases">3. Filter Pipeline and
+Phases</a></li>
+<li><a href="#provider-interfaces" id="toc-provider-interfaces">4.
+Provider Interfaces</a></li>
+<li><a href="#lifecycle-and-reload-transactions" id="toc-lifecycle-and-reload-transactions">5. Lifecycle and Reload
+Transactions</a></li>
+<li><a href="#host-services-and-observability" id="toc-host-services-and-observability">6. Host Services and
+Observability</a></li>
+<li><a href="#webassembly-host-model" id="toc-webassembly-host-model">7.
+WebAssembly Host Model</a></li>
+<li><a href="#security-and-capability-controls" id="toc-security-and-capability-controls">8. Security and Capability
+Controls</a></li>
+<li><a href="#trade-offs-and-limitations" id="toc-trade-offs-and-limitations">9. Trade-offs and
+Limitations</a></li>
+<li><a href="#conclusion" id="toc-conclusion">10. Conclusion</a></li>
+<li><a href="#references" id="toc-references">References</a></li>
+</ul>
+</nav>
+<p><strong>Technical Paper — Arremon 0.8.1</strong><br />
+Project: Arremon · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · License:
+Apache-2.0</p>
+<h2 id="abstract">Abstract</h2>
+<p>Arremon exposes two complementary extension mechanisms: a stable,
+append-only C ABI for trusted native libraries, and an optional native
+module hosting sandboxed WebAssembly filters through a dependency-free
+MVP interpreter, a WASI 0.3 Component Model backend and a Proxy-Wasm ABI
+v0.2.x adapter. This paper describes both interfaces, their
+request-pipeline integration, staged all-worker generations, host and
+observability services, WebAssembly capability controls, and trade-offs
+among native performance, ABI stability, isolation and portability.</p>
+<h2 id="introduction-and-design-goals">1. Introduction and Design
+Goals</h2>
+<p>Arremon moves optional capabilities into modules: WAF inspection,
+LLM/MCP guardrails, ACME issuance, OIDC/LDAP authentication, PKCS#11
+providers, Vault secrets, Redis sessions, upstream protocols, codecs,
+caching, load-balancing policies and WebAssembly filters. Two
+requirements shape the design: trusted native modules must implement
+low-latency filters and providers without linking internals or
+rebuilding core, and untrusted logic must run without worker privileges.
+The native ABI addresses the first; the optional <code>wasm</code> host
+addresses the second.</p>
+<h2 id="the-stable-c-abi-v1">2. The Stable C ABI (v1)</h2>
+<h3 id="versioned-entry-and-layout-rules">2.1 Versioned Entry and Layout
+Rules</h3>
+<p>Modules include only public headers in <code>include/arremon/</code>
+and export one entry symbol:</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>MF_EXPORT <span class="dt">const</span> mf_module_desc <span class="op">*</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>mf_module_entry_v1<span class="op">(</span><span class="dt">uint32_t</span> host_abi_major<span class="op">,</span> <span class="dt">uint32_t</span> host_abi_minor<span class="op">);</span></span></code></pre></div>
+<p>The host passes its revision and the module returns <code>NULL</code>
+if it cannot serve it. Current revision: <code>MF_ABI_MAJOR 1</code>,
+<code>MF_ABI_MINOR 14</code>; the host accepts
+<code>desc-&gt;abi_major == MF_ABI_MAJOR</code> and
+<code>desc-&gt;abi_minor &lt;= MF_ABI_MINOR</code>. Within major 1
+revisions are append-only: new fields are appended, and existing fields,
+signatures and enum values are never reordered or changed. Structures
+and tables start with <code>size</code>/<code>version</code> fields so
+either side can inspect a known prefix. Breaking changes require a new
+entry symbol (<code>mf_module_entry_v2</code>).</p>
+<p>The descriptor carries metadata (<code>id</code>, <code>name</code>,
+<code>version</code>, <code>description</code>, <code>license</code>,
+<code>flags</code>) and <code>init</code>, <code>shutdown</code> and
+optional <code>configure</code> callbacks. <code>init</code> receives
+the <code>mf_host_api</code> table and returns a module instance;
+<code>configure</code> receives a raw
+<code>module &lt;name&gt; { ... }</code> block and scope
+(<code>UINT32_MAX</code> for global), and filter <code>compile</code>
+builds per-site config from global and site blocks.</p>
+<h3 id="ownership-handles-and-error-model">2.2 Ownership, Handles and
+Error Model</h3>
+<p>Opaque handles represent modules, sites, requests and responses.
+Memory crossing the boundary uses host allocators (<code>alloc</code>,
+<code>realloc</code>, <code>free</code>, <code>strdup</code>,
+<code>wipe</code>); host-allocated memory is freed by the host and
+module-returned memory uses matching host release functions. Accessor
+strings last until the next mutation on that request; request/response
+handles last for the request or connection lifetime, except while a
+paused request awaits <code>req_resume</code>. Modules must not retain
+request pointers after callbacks, call <code>exit()</code>, leak C++
+exceptions across the boundary, or export symbols beyond the entry point
+and optional dependencies. The build uses
+<code>-fPIC -fvisibility=hidden</code>, <code>-Wl,-z,now</code> and
+<code>-Wl,-z,relro</code>.</p>
+<p>Results use <code>mf_status</code> (<code>OK</code>,
+<code>ERR</code>, reserved <code>AGAIN</code>) and <code>mf_flow</code>
+(<code>CONTINUE</code>, <code>MODIFIED</code>, <code>DENY</code>,
+<code>ERROR</code>, <code>PAUSE</code>), with
+<code>mf_error { code; char message[256]; }</code> for errors.
+<code>DENY</code> means the request was answered via
+<code>req_respond</code> or the response replaced; <code>ERROR</code>
+produces a host 500. Request/authn/authz hooks can return
+<code>MF_FLOW_PAUSE</code> while work runs on the offload pool;
+completion calls <code>req_resume</code>. <code>module_timeout</code>
+bounds the wait (504 on expiry), and disconnect/stream reset cancels it.
+Paused requests work over HTTP/1.1, HTTP/2 and HTTP/3.</p>
+<h2 id="filter-pipeline-and-phases">3. Filter Pipeline and Phases</h2>
+<p>A module registers filters via <code>register_filter</code>; within a
+phase they run in ascending <code>priority</code>. A filter declares a
+phase bitmask and optional flags such as requiring a buffered request
+body or permitting response modification.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Timing</th>
+<th>Representative uses</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TLS_HELLO</code></td>
+<td>During handshake after ClientHello parsing</td>
+<td>SNI certificate/site selection, ALPN selection, HSM key lookup</td>
+</tr>
+<tr>
+<td><code>REQUEST</code></td>
+<td>After request parsing and gateway processing, before routing</td>
+<td>Access policy, rewriting, WAF request inspection</td>
+</tr>
+<tr>
+<td><code>AUTHN</code></td>
+<td>Authentication stage</td>
+<td>Basic, OIDC/JWT, LDAP, forward-auth</td>
+</tr>
+<tr>
+<td><code>AUTHZ</code></td>
+<td>After authentication</td>
+<td>Claim/group policy, external authorization</td>
+</tr>
+<tr>
+<td><code>REQUEST_BODY</code></td>
+<td>Per DATA chunk on HTTP/2 and HTTP/3</td>
+<td>Streaming request inspection or equal-length rewrite</td>
+</tr>
+<tr>
+<td><code>UPSTREAM</code></td>
+<td>After route selection, before backend dispatch</td>
+<td>Header mutation, path rewrite, upstream deny</td>
+</tr>
+<tr>
+<td><code>STREAM</code></td>
+<td>Streaming response bodies and decoded WebSocket frames</td>
+<td>SSE/WebSocket policy and in-place transforms</td>
+</tr>
+<tr>
+<td><code>RESPONSE</code></td>
+<td>Buffered response headers/body</td>
+<td>Response inspection, rewriting, DLP</td>
+</tr>
+<tr>
+<td><code>LOG</code></td>
+<td>Request completion</td>
+<td>Access/audit sinks, metrics and telemetry</td>
+</tr>
+</tbody>
+</table>
+<p>Streaming semantics are constrained: <code>STREAM</code> HTTP chunks
+are rewritten in place with unchanged length; WebSocket payloads may
+change length and are re-encoded preserving FIN, opcode and masking.
+<code>REQUEST_BODY</code> operates on bounded chunks without forcing a
+buffered body. <code>TLS_HELLO</code> receives lowercased SNI and
+offered ALPN, can choose another loaded listener site on both TLS
+backends and select ALPN on OpenSSL. <code>LOG</code> receives status,
+bytes and latency.</p>
+<h2 id="provider-interfaces">4. Provider Interfaces</h2>
+<p>Beyond filters, modules register infrastructure providers during
+<code>init()</code>. Each interface is a versioned table with callbacks
+and follows the same append-only compatibility rules.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Interface</th>
+<th>Selection / registration</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Filter (<code>mf_filter_ops</code>)</td>
+<td><code>register_filter</code></td>
+<td>Request/response pipeline hooks</td>
+</tr>
+<tr>
+<td>Load-balancer policy</td>
+<td><code>register_lb_policy</code>, <code>lb_policy</code></td>
+<td>Select a proxy upstream (<code>least_conn</code>,
+<code>hash</code>)</td>
+</tr>
+<tr>
+<td>Cache store</td>
+<td><code>register_cache_store</code>, <code>cache_store</code></td>
+<td>Proxy response get/put/delete/purge (<code>memory</code>,
+<code>disk</code>)</td>
+</tr>
+<tr>
+<td>Cache policy</td>
+<td><code>register_cache_policy</code>, <code>cache_policy</code></td>
+<td>Veto or override caching/TTL before storage</td>
+</tr>
+<tr>
+<td>Secret provider</td>
+<td><code>register_secret_provider</code></td>
+<td>Resolve <code>scheme:rest</code> secrets (<code>vault:</code>,
+built-in <code>file:</code>, <code>env:</code>)</td>
+</tr>
+<tr>
+<td>Session store</td>
+<td><code>register_session_store</code>, <code>session_store</code></td>
+<td>Asynchronous get/set/delete for browser sessions</td>
+</tr>
+<tr>
+<td>Upstream protocol</td>
+<td><code>register_upstream_protocol</code>,
+<code>upstream &lt;protocol&gt;</code></td>
+<td>Encode/decode SCGI, uWSGI, AJP backend traffic</td>
+</tr>
+<tr>
+<td>Codec</td>
+<td><code>register_codec</code></td>
+<td>Dynamic compression codecs (<code>br</code>, <code>zstd</code>)</td>
+</tr>
+<tr>
+<td>Crypto provider</td>
+<td><code>register_crypto</code></td>
+<td>Generic key-URI sign/verify/random/public-key/keygen (PKCS#11)</td>
+</tr>
+<tr>
+<td>WebTransport handler</td>
+<td><code>register_wt</code></td>
+<td>WebTransport stream and datagram callbacks</td>
+</tr>
+</tbody>
+</table>
+<p>Provider callbacks run on the event-loop thread unless their
+interface permits async/offload execution. Filters, cache and
+load-balancer policies must not block; session stores return immediately
+and complete on the event loop with the provider pinned. Crypto-provider
+callbacks and <code>TLS_HELLO</code> filters may run on the offload pool
+and must synchronise shared state. Module-owned threads start in
+<code>init</code>/<code>configure</code> and join in
+<code>shutdown</code>; the blocking HTTP helper is never valid in an
+event-loop hook.</p>
+<h2 id="lifecycle-and-reload-transactions">5. Lifecycle and Reload
+Transactions</h2>
+<p>Loading is a per-generation all-worker transaction coordinated by the
+master, which never executes module code. A worker verifies each
+manifest (hash, optional Ed25519 signature), copies the library to a
+content-addressed path, opens it with
+<code>RTLD_NOW | RTLD_LOCAL</code>, checks ABI/descriptor, calls
+<code>init</code>, compiles global/per-site config, builds hook
+plans/TLS contexts and reports readiness in shared memory. If any worker
+fails, the transaction aborts and the previous generation stays
+active.</p>
+<p>The transaction has three phases: <strong>stage</strong> (prepare and
+validate the generation in every worker), <strong>commit</strong>
+(publish at a safe event-loop point only if all acknowledge), and
+<strong>drain/retire</strong> (requests and connections pin their
+creating generation; retired generations run <code>shutdown</code> and
+unload after in-flight work completes). Admin verbs expose inventory,
+validation and lifecycle control
+(<code>module list/info/validate/load/unload/reload</code>,
+<code>reload</code>). Admin-loaded modules form an overlay committed by
+the same transaction and stay unconfigured until referenced.
+<code>arremon -t</code> validates before deployment (startup also forks
+a validation child), and <code>--dump-config</code> omits raw module
+blocks.</p>
+<h2 id="host-services-and-observability">6. Host Services and
+Observability</h2>
+<p>Modules reach the host only through the versioned
+<code>mf_host_api</code> table, which provides request/response access
+and mutation plus:</p>
+<ul>
+<li><strong>Memory/buffers:</strong> host allocators, reference-counted
+buffers, per-request state and <code>wipe</code>.</li>
+<li><strong>Async:</strong> event-loop file/timer watchers,
+<code>async_submit</code>, <code>req_resume</code>,
+<code>req_is_alive</code> and a bounded offload pool.</li>
+<li><strong>HTTP clients:</strong> blocking HTTP/1.1 and pooled HTTP/2
+(<code>http_request_ex</code> supports <code>http://</code>,
+<code>https://</code>, <code>h2c://</code>, <code>h2://</code>,
+streaming callbacks, timeouts, cancellation) for background/offload
+contexts.</li>
+<li><strong>Crypto/secrets:</strong> SHA-256, HMAC-SHA256, random bytes,
+base64url and <code>secret_resolve</code>.</li>
+<li><strong>Shared state:</strong> a per-instance SHM arena
+(<code>module_shm_size</code>, default 8 MiB) with aligned allocation,
+offsets and spinlocks; a cross-worker KV store (256-byte values,
+optional TTL, atomic int64 increment) preserved across reloads.</li>
+<li><strong>Metrics:</strong> counter, gauge and histogram series with
+static labels, aggregated across workers and exported as
+<code>arremon_module_&lt;name&gt;</code>.</li>
+<li><strong>Tracing/audit:</strong> W3C
+<code>traceparent</code>/<code>tracestate</code> extraction or
+generation, upstream injection, request-queryable child spans, and JSONL
+<code>audit_event</code> records in <code>audit_log</code>.</li>
+<li><strong>Admin/logging:</strong> structured log calls and admin
+command registration.</li>
+</ul>
+<p>Modules such as <code>waf</code>, <code>llm_guard</code>,
+<code>ratelimit_shared</code>, <code>otel</code> and
+<code>log_http</code> use these for audit and metrics without private
+headers. Since SHM/KV span workers, authors must use the provided
+locks/atomics.</p>
+<h2 id="webassembly-host-model">7. WebAssembly Host Model</h2>
+<p>The optional <code>wasm</code> module (itself native) hosts filters
+without adding a WebAssembly dependency to the core, selecting a backend
+via <code>backend auto|interpreter|component|proxy_wasm</code>:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Backend</th>
+<th>Runtime</th>
+<th>Model and limits</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>interpreter</code></td>
+<td>Built-in WebAssembly 1.0 MVP-subset interpreter</td>
+<td>i32/i64, structured control flow, direct calls, locals/globals,
+integer arithmetic, bounded linear memory; rejects floats,
+tables/<code>call_indirect</code>, bulk memory, SIMD, threads, start
+functions and non-function imports at compile time. Exports
+<code>on_request_headers()</code>/<code>on_response_headers()</code>
+returning flow values.</td>
+</tr>
+<tr>
+<td><code>component</code></td>
+<td>Optional <code>libarremon_wasmtime.so</code> helper using wasmtime
+49, WASI 0.3 / Component Model</td>
+<td>Implements the <code>arremon:filter@1.0.0</code> WIT world with
+async exports <code>on-request-headers</code>,
+<code>on-request-body-chunk</code>, <code>on-response-headers</code>,
+<code>on-response-body-chunk</code> and <code>on-response-end</code>.
+<code>on-request-headers</code> runs on the offload pool while the
+request is paused; mutations replay on the event loop before
+resume.</td>
+</tr>
+<tr>
+<td><code>proxy_wasm</code></td>
+<td>Proxy-Wasm ABI v0.2.x adapter in the helper</td>
+<td>Common HTTP filter lifecycle (configure/vm_start/context_create,
+request/response headers/body, log, delete) for core Wasm modules;
+Envoy-only calls are fail-closed stubs.</td>
+</tr>
+</tbody>
+</table>
+<p><code>auto</code> detects Component Model binaries,
+<code>.cwasm</code> artifacts and Proxy-Wasm modules, otherwise using
+the interpreter. Component instances are pooled per site and worker
+(<code>max_instances</code>, default 4). The helper may cache AOT output
+under <code>cache_dir</code> as <code>&lt;sha256&gt;.cwasm</code> via
+atomic rename; corrupt artifacts fail compile and a changed source
+yields a new entry. Without the helper, interpreter configs load while
+component/Proxy-Wasm configs fail compile.</p>
+<p>Component hooks map to the native pipeline: body-chunk hooks use
+<code>REQUEST_BODY</code>/<code>STREAM</code> for bounded in-place
+transforms, <code>on-response-headers</code> handles buffered responses
+and <code>on-response-end</code> runs from the log hook. Streaming
+replacements preserve chunk length; a guest can deny with 403 or abort
+with an error.</p>
+<h2 id="security-and-capability-controls">8. Security and Capability
+Controls</h2>
+<p>Native modules are trusted in-process code with worker privileges.
+Manifest hashes, optional Ed25519 signatures, content-addressed copies
+and the master/worker split provide integrity and supervision, not
+sandboxing; use signed manifests and restricted directories, and put
+untrusted logic in WebAssembly or a sidecar.</p>
+<p>WebAssembly capabilities are deny-by-default in <code>allow</code>:
+<code>request_headers</code>, <code>request_body</code>,
+<code>respond</code>, <code>response_headers</code>,
+<code>response_body</code>, <code>kv</code>, <code>log</code>,
+<code>time</code>, <code>metrics</code> and <code>async</code>. Denied
+calls return failure values rather than trapping. Guests operate within
+<code>fuel</code>, <code>memory_pages</code> (1–64 pages of 64 KiB;
+default 32), <code>max_wasm_bytes</code>, <code>timeout_ms</code> and
+per-site instance limits. Memory accesses and host-call pointers are
+bounds-checked; traps, timeouts and fuel exhaustion become HTTP 500 or
+stream denial, and poisoned slots are discarded. WASI grants no
+filesystem preopens, environment, arguments or network by default.
+Pausing component hooks snapshot and replay request state. AOT
+<code>.cwasm</code> artifacts require trusted paths because serialized
+native code is not independently sandbox-verifiable.</p>
+<h2 id="trade-offs-and-limitations">9. Trade-offs and Limitations</h2>
+<p>The native C ABI prioritises low overhead and direct provider access
+at the cost of binary-compatibility discipline, manual ownership and the
+risk that a module bug corrupts worker memory. Append-only compatibility
+limits redesigns within major 1. Most callbacks are event-loop-threaded,
+so blocking work needs offload jobs or synchronised module threads. SHM
+and KV are bounded, and <code>module_shm_size</code> requires a
+restart.</p>
+<p>The WebAssembly path trades peak performance and feature breadth for
+isolation and portability. The interpreter covers a strict MVP subset
+for small header/body filters; richer guests need the wasmtime helper
+and Rust/Cargo/target prerequisites. Component async hooks incur
+snapshot/replay overhead and face <code>timeout_ms</code> and
+<code>module_timeout</code>. Proxy-Wasm targets synchronous header/body
+filters and fails closed on Envoy-specific async/outbound features.
+Streaming hooks inspect bounded chunks, so cross-chunk state and
+JSON-aware rewriting are unavailable there. The <code>wasm</code> host
+is itself a native module needing the same trust as other signed
+modules.</p>
+<h2 id="conclusion">10. Conclusion</h2>
+<p>Arremon’s extension architecture separates trust and mechanism: a
+stable versioned C ABI gives trusted modules efficient access to
+filters, providers and host services, while deny-by-default WebAssembly
+capabilities contain untrusted request logic. The staged all-worker
+transaction ties configuration, verification and activation into one
+atomic, drain-aware lifecycle, keeping the core small while supporting a
+broad optional ecosystem.</p>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a></li>
+<li><a href="../../../include/arremon/abi.h"><code>include/arremon/abi.h</code></a>,
+<a href="../../../include/arremon/host.h"><code>include/arremon/host.h</code></a>,
+<a href="../../../include/arremon/observability.h"><code>include/arremon/observability.h</code></a></li>
+<li><a href="../../../sdk/wit/arremon-filter.wit"><code>sdk/wit/arremon-filter.wit</code></a>,
+<a href="../../../sdk/examples/rust-filter/Cargo.toml"><code>sdk/examples/rust-filter/</code></a></li>
+<li><a href="../../TESTING.md"><code>docs/TESTING.md</code></a>, <a href="../../../test/module_probe.py"><code>test/module_probe.py</code></a></li>
+<li>WebAssembly 1.0; WASI 0.3 and the Component Model; Proxy-Wasm ABI
+v0.2.x; WIT</li>
+</ul>
+</body>
+</html>

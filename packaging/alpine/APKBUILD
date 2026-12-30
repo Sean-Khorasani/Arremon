@@ -1,0 +1,36 @@
+# Contributor: Arremon maintainers <https://github.com/Sean-Khorasani/Arremon>
+# Experimental Alpine recipe: validate with abuild in a clean Alpine chroot.
+pkgname=arremon
+pkgver=0.8.1
+pkgrel=0
+pkgdesc="Compact C11 web server and reverse proxy for modern protocols"
+url="https://github.com/Sean-Khorasani/Arremon"
+arch="all"
+license="Apache-2.0"
+makedepends="build-base openssl-dev pcre2-dev"
+source="$pkgname-$pkgver.tar.gz::https://github.com/Sean-Khorasani/Arremon/archive/refs/tags/v$pkgver.tar.gz"
+builddir="$srcdir/Arremon-$pkgver"
+sha512sums="69e76b90007eca51ac55cb003ad72227f5d8181d24939639fcddc1b34bd68877e06cafe768cc5bfc2743964436751589495b1cb395e7be1b9b48ae9fc8f1d3cb"
+
+build() {
+  cd "$builddir"
+  make -j"$JOBS"
+  make -j"$JOBS" modules
+}
+
+check() {
+  cd "$builddir"
+  ./arremon --version
+}
+
+package() {
+  cd "$builddir"
+  install -Dm755 arremon "$pkgdir/usr/bin/arremon"
+  install -Dm644 arremon.conf "$pkgdir/etc/arremon/arremon.conf"
+  install -Dm644 man/arremon.8 "$pkgdir/usr/share/man/man8/arremon.8"
+  install -Dm644 LICENSE NOTICE README.md CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm755 build/modules/*.so "$pkgdir/usr/lib/arremon/modules/"
+  install -Dm644 build/modules/*.manifest "$pkgdir/usr/lib/arremon/modules/"
+  install -d "$pkgdir/usr/include/arremon"
+  install -m644 include/arremon/*.h "$pkgdir/usr/include/arremon/"
+}

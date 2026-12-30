@@ -1,0 +1,141 @@
+# Release Notes
+
+## 0.8.1
+
+### Project renamed to Arremon
+
+- The project formerly named **Minnow** is now **Arremon**. The rename covers
+  the binary (`arremon`), default configuration (`arremon.conf`), public module
+  headers (`include/arremon/`), module libraries (`libarremon_mod_*.so`),
+  systemd unit, packages, documentation, examples, tests and release bundles.
+- GitHub links move to
+  <https://github.com/Sean-Khorasani/Arremon>; GitHub redirects old repository
+  URLs. The v0.8.1 release is the first release published under the Arremon
+  name.
+- See [`docs/MIGRATION-MINNOW.md`](docs/MIGRATION-MINNOW.md) for migration
+  notes.
+
+### New LLM/MCP guardrail module and example
+
+- Added the native **`llm_guard`** module (`org.arremon.llm_guard`, library
+  `libarremon_mod_llm_guard.so`):
+  - OWASP **LLM01** prompt-injection rules, hidden/bidi Unicode checks,
+    base64-obfuscated payload detection and system-prompt extraction rules;
+  - OWASP **LLM02** sensitive-information rules for private keys, cloud/API
+    tokens, JWTs, credential assignments, URL credentials and common PII;
+  - JSON-aware response redaction that re-encodes valid JSON and preserves
+    non-sensitive context;
+  - MCP method/tool deny and allow policy plus `Mcp-Method`/`Mcp-Name`
+    header/body validation with JSON-RPC `-32001`/`-32020` errors;
+  - enforce/observe modes, custom regex rules, `X-LLM-Guard-*` headers,
+    JSONL audit events, Prometheus counters and best-effort stream handling.
+- Added `examples/llm-guard/`: deterministic mock OpenAI-compatible and MCP
+  backend, direct/enforce/observe listeners, dashboard and manual playground,
+  18-case matrix and 43-check end-to-end probe.
+- Added the `arremon-0.8.1-llm-guard-linux-x86_64.zip` release bundle, bringing
+  the release set to **13 example bundles** and **22 baseline release assets**
+  (24 GitHub release assets including the combined CycloneDX SBOM and its
+  `.sha256` sidecar).
+
+### Development and examples
+
+- Updated all examples, docs, tests, packaging and release scripts for the
+  Arremon name and version 0.8.1.
+- Added promotion/publication assets including a static documentation site,
+  Docker/Compose recipes, packaging recipes, technical papers and launch kits.
+
+## 0.8
+
+### Platform and module API
+
+- Version updated to **0.8** (historical Minnow release; superseded by 0.8.1).
+- Native module ABI updated to **v1.14**, adding crypto-provider key
+  generation, public-key export, key-creation host APIs and administrative
+  `crypto keygen`, `public-key`, `sign-hex` and `verify-hex` commands.
+- Module configuration, signed manifest verification, hot reload and optional
+  ecosystem modules remain decoupled from the core binary.
+
+### PKCS#11, HSM and ACME
+
+- `pkcs11` module: multi-token/multi-slot key URIs (`token=`, `slot=`,
+  `slot_id=`, `id=`, `label=`), ECDSA P-256/384/521, RSA-2048/3072/4096 and
+  ML-DSA-44/65/87 key generation, DER SubjectPublicKeyInfo export and ML-DSA
+  signing.
+- OpenSSL TLS backend supports HSM-held EC, RSA and ML-DSA keys, PEM
+  certificate chains, external-key handshake offload and kTLS fallback.
+- ACME module supports multiple independent HTTP-01 jobs, HSM/provider CSR
+  signing for ECDSA and ML-DSA, valid-authorization reuse on renewal and chain
+  output.
+
+### Web application firewall
+
+- Embedded `waf` module: structured rule IDs, severities and actions, active
+  blocking and passive/detect modes, configurable deny status/headers/body,
+  JSONL audit events, Prometheus counters, URL-decoded request-body scanning
+  and response data-loss-prevention rules.
+- Added `coraza` module using the OWASP Coraza C ABI and enhanced
+  `modsecurity` with matched-rule audit callbacks, intervention rule IDs,
+  match metrics and block/detect modes. Both use runtime `dlopen` bridges with
+  no core dependency.
+
+### Examples and release bundles
+
+- Added `embedded-waf`, `third-party-waf` (ModSecurity + OWASP Coraza + OWASP
+  CRS 4.32.0 + SoftHSM TLS), `pkcs11-hsm` (SoftHSM 2.7.0 PKCS#11 simulator
+  runtime, ECDSA/ML-DSA TLS, manual CA and local Pebble ACME) and `tls-pq-demo`,
+  `dict-delta-demo` and `zero-downtime-reload` release bundles.
+- Bundles include the required binaries, modules, OpenSSL runtime and CLI,
+  SoftHSM runtime/tokens/tools, `pkcs11-tool` wrapper and dependencies,
+  ModSecurity/Coraza libraries, rules, pre-generated certificates and keys,
+  documentation and `HOWTO.md` quickstarts.
+
+## 0.6
+
+- **Configuration:** `include <path|glob>`, `try_files`, `alias`, `rewrite`,
+  `return`, `expires`, `add_header`, CIDR prefixes in `deny_ip` and
+  `MF_ADMIN_TOKEN`.
+- **Proxy:** load-balanced upstream pools with health checks, HTTPS upstream
+  verification and CA controls, proxy response caching with `cache flush`,
+  streaming HTTP/1 request bodies and HTTP/2 (`h2c`) upstreams.
+- **TLS/PKI:** automatic OCSP fetching (`tls_ocsp_staple auto`), built-in
+  ACME HTTP-01 client (`arremon --acme-issue`, OpenSSL builds) and mbedTLS
+  client TLS.
+- **Performance and observability:** optional dynamic Brotli/Zstandard codecs,
+  per-client route rate limiting with `Retry-After`, request-duration
+  histogram and per-route Prometheus counters.
+- **Fixes:** HTTP/2 push flow control and HEAD handling, `shutdown_grace`
+  worker deadlines, shared keep-alive connection accounting, Priority header
+  bounds, proxy health synchronization, CSPRNG trace IDs, `--dump-config`
+  round-trip, certificate watcher coverage for all sites, atomic ACME state,
+  bounded mirror worker pool, non-x86_64 assembly fallback and
+  `log_rotate_count` validation.
+
+## 0.5
+
+- **ACME and PKI:** HTTP-01 challenge serving, certificate-change reload,
+  `acme_renew_hook`, admin `acme [list|clear]`, `scripts/acme_provision.sh`
+  and local ACME/PKI simulation with Pebble and ML-DSA CA support.
+- **Directives and features:** `shutdown_grace`, `admin_token`,
+  `max_requests_per_conn`, `error_page`, `deny_ip`, `deny_path`,
+  `route_rate_limit`, `route_mirror`, log rotation, HTTP/2 server push,
+  automatic worker-count detection (`workers 0`) and shared global connection
+  limits.
+- **Hardening:** global-only directive validation, fail-closed secret
+  expansion, negative-size rejection, malformed upstream framing handling,
+  WebSocket subprotocol/backlog controls, generated trace context, streamed
+  gRPC/gRPC-Web responses, cache allocation fallbacks, HTTP/3 bounds and admin
+  multi-word command handling.
+- **Packaging:** Debian/RPM package scripts, systemd unit, Docker image,
+  manual page and local ACME test dependencies.
+
+## 0.4
+
+- HTTP/1.1, HTTP/2, HTTP/3 over QUIC, TLS 1.2/1.3, reverse proxy, FastCGI,
+  WebSocket/SSE, compression, API gateway, runtime control and zero-downtime
+  reload.
+- Post-quantum TLS support: ML-KEM key exchange and ML-DSA certificates on
+  supporting backends.
+- Reliability and configuration improvements: header-count limits, TCP Fast
+  Open, global connection caps, worker auto-detection, `shutdown_grace`,
+  environment expansion in gateway secrets and removal of unused io_uring
+  support.

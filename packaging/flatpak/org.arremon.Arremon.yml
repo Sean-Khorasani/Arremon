@@ -1,0 +1,21 @@
+app-id: org.arremon.Arremon
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: arremon
+finish-args:
+  - --share=network
+modules:
+  - name: arremon
+    buildsystem: simple
+    build-commands:
+      - make -j"${FLATPAK_BUILDER_N_JOBS:-2}"
+      - install -Dm755 arremon /app/bin/arremon
+      - install -Dm644 arremon.conf /app/etc/arremon/arremon.conf
+      - install -Dm644 man/arremon.8 /app/share/man/man8/arremon.8
+      - install -Dm644 LICENSE /app/share/doc/arremon/LICENSE
+      - install -Dm644 NOTICE /app/share/doc/arremon/NOTICE
+    sources:
+      - type: git
+        url: https://github.com/Sean-Khorasani/Arremon.git
+        tag: v0.8.1

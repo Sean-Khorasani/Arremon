@@ -1,0 +1,66 @@
+# Build outputs
+/webserver
+/arremon
+/release/
+/.tls_backend
+*.o
+third-party/mbedTLS/objs/
+third-party/mbedTLS/libmbed.a
+
+# Test / runtime artifacts
+static/alpha/
+static/wild/
+static/gamma/
+static/big.bin
+static/reval.txt
+static/tls/alpha/big.bin
+examples/*/runtime/
+examples/*/data/
+examples/*/*.log
+examples/fastapi-inventory/data/
+examples/sinatra-linkloom/data/
+examples/php-guestbook/data/
+examples/cgi-retro/cgi-retro
+examples/tls_demo/certs/
+examples/tls_pq_demo/certs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Generated website, PDFs and local reports
+/website/dist/
+/docs/papers/pdf/*.tmp
+/.coverage/
+/coverage/
+/htmlcov/
+
+# Local notes and scratch files (not part of the repository)
+/old/
+/bench/
+/tls_test.conf
+/PROJECT_GUIDE.md
+
+# Logs and editor junk
+*.log
+.DS_Store
+*.swp
+*.swo
+test/pq/test_pq
+test/pq/test_dsa
+/GIT_RULES.md
+/fix_all.sh
+/fix_warnings
+/fix_warnings.c
+/logging_his.json
+
+# Local (untracked) build and tool cache
+/local/
+/tools
+/docs/LIBC_REPLACEMENT_RESEARCH.md
+/build

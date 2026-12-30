@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: "If you use Arremon in research, teaching or benchmarks, please cite this software."
+title: "Arremon: a compact C11 web server and reverse proxy for modern protocols"
+type: software
+authors:
+  - name: "Arremon contributors"
+  - name: "Sean-Khorasani"
+version: 0.8.1
+date-released: 2026-12-30
+license: Apache-2.0
+repository-code: "https://github.com/Sean-Khorasani/Arremon"
+url: "https://sean-khorasani.github.io/Arremon/"
+abstract: >-
+  Arremon is an event-driven C11 web server and reverse proxy for Linux with
+  HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS (mbedTLS or OpenSSL), FastCGI, WebSocket,
+  SSE, an API gateway, a native module ABI, WebAssembly filters and
+  zero-downtime configuration/module reloads. Version 0.8.1 is the first
+  release under the Arremon name and adds the llm_guard module for OWASP
+  LLM01/LLM02 and MCP policy enforcement.
+keywords:
+  - web server
+  - reverse proxy
+  - HTTP/2
+  - HTTP/3
+  - QUIC
+  - TLS
+  - C11
+  - WebAssembly
+  - PKCS11
+  - LLM guardrail
+  - MCP
+  - security
+preferred-citation:
+  type: article
+  title: "Arremon: a compact C11 web server and reverse proxy for modern protocols"
+  authors:
+    - name: "Arremon contributors"
+  year: 2026
+  url: "https://github.com/Sean-Khorasani/Arremon"

@@ -1,0 +1,144 @@
+name: release-check
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-metadata-and-packaging:
+    name: Version, packaging, docs and scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck ruby jq
+          python3 -m pip install --quiet pillow pyyaml
+
+      - name: Check version consistency and tag alignment
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          common = Path("src/common.h").read_text()
+          ver = re.search(r'#define\s+MF_VERSION\s+"([^"]+)"', common).group(1)
+          print("MF_VERSION:", ver)
+          errors = []
+          def expect(path, needle):
+              if not Path(path).is_file():
+                  errors.append(f"missing file: {path}")
+                  return
+              text = Path(path).read_text(errors="replace")
+              if needle not in text:
+                  errors.append(f"{path}: expected {needle!r}")
+          expect("CHANGELOG.md", f"## {ver}")
+          expect("CITATION.cff", f"version: {ver}")
+          expect("packaging/README.md", ver)
+          expect("packaging/homebrew/arremon.rb", f"v{ver}.tar.gz")
+          expect("packaging/aur/PKGBUILD", f"pkgver={ver}")
+          expect("packaging/alpine/APKBUILD", f"pkgver={ver}")
+          expect("packaging/nix/default.nix", f'version = "{ver}"')
+          expect("packaging/snap/snapcraft.yaml", f"version: '{ver}'")
+          expect("Dockerfile", f'org.opencontainers.image.version="{ver}"')
+          expect("Dockerfile.full", f'org.opencontainers.image.version="{ver}"')
+          expect("Dockerfile.llm-guard", f'org.opencontainers.image.version="{ver}"')
+          expect("docs/papers/arxiv-submission.md", ver)
+          tag = os.environ.get("GITHUB_REF", "")
+          if tag.startswith("refs/tags/"):
+              name = tag[len("refs/tags/"):]
+              if name != f"v{ver}":
+                  errors.append(f"tag {name} does not match v{ver}")
+          if errors:
+              for e in errors:
+                  print("VERSION-CHECK-FAIL:", e, file=sys.stderr)
+              sys.exit(1)
+          print("VERSION-CHECK-PASS:", ver)
+          PY
+
+      - name: Validate packaging recipes
+        run: |
+          ruby -c packaging/homebrew/arremon.rb
+          bash -n packaging/aur/PKGBUILD
+          bash -n packaging/alpine/APKBUILD
+          python3 - <<'PY'
+          import re, yaml
+          from pathlib import Path
+          for f in ["packaging/snap/snapcraft.yaml", "packaging/flatpak/org.arremon.Arremon.yml"]:
+              yaml.safe_load(Path(f).read_text())
+              print("YAML OK:", f)
+          rb = Path("packaging/homebrew/arremon.rb").read_text()
+          aur = Path("packaging/aur/PKGBUILD").read_text()
+          srcinfo = Path("packaging/aur/.SRCINFO").read_text()
+          alpine = Path("packaging/alpine/APKBUILD").read_text()
+          shas = set(re.findall(r"\b[0-9a-f]{64}\b", rb + aur + srcinfo))
+          if not shas:
+              raise SystemExit("no sha256 found in packaging files")
+          for val in shas:
+              if val not in aur or val not in srcinfo or val not in rb:
+                  raise SystemExit(f"tarball sha256 mismatch between packaging files: {val}")
+          m = re.search(r"sha512sums=\"([0-9a-f]{128})\"", alpine)
+          if not m:
+              raise SystemExit("missing sha512 in APKBUILD")
+          print("PACKAGING-CHECKSUM-PASS:", len(shas[0]), "hex sha256 chars; sha512 present")
+          PY
+
+      - name: Shell syntax and ShellCheck errors
+        run: |
+          for f in scripts/*.sh docker/*.sh; do
+            bash -n "$f"
+          done
+          shellcheck -S error -x scripts/*.sh docker/*.sh
+          echo "SHELL-CHECK-PASS"
+
+      - name: Python compile checks
+        run: python3 -m py_compile scripts/*.py
+
+      - name: Docs links and website
+        run: |
+          python3 scripts/check_docs_links.py
+          python3 scripts/build_press_assets.py --check
+          python3 scripts/build_website.py --strict
+          python3 scripts/check_site_links.py website/dist
+
+  build-smoke:
+    name: Core + modules build smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libssl-dev libpcre2-dev jq
+      - name: Build core and modules
+        run: |
+          make -j"$(nproc)"
+          ./arremon --version
+          ./arremon -t arremon.conf
+          make -j"$(nproc)" modules
+          ls build/modules/libarremon_mod_*.so | wc -l
+      - name: Generate and validate an SBOM
+        run: |
+          sh scripts/generate_sbom.sh /tmp/arremon-sbom.json ./arremon build/modules
+          jq -e '.components | length > 0' /tmp/arremon-sbom.json >/dev/null
+          echo "SBOM-JSON-PASS"
+      - name: Verify release scripts are executable
+        run: |
+          test -x scripts/docker_smoke.sh
+          test -x scripts/verify_release.sh
+          test -x scripts/build_sbom_release.sh
+          test -x scripts/build_docs_package.sh
+          echo "SCRIPTS-EXEC-PASS"

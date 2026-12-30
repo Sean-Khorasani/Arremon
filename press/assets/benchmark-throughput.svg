@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-label="Benchmark throughput chart">
+  <rect width="1200" height="675" fill="#0b1020"/>
+  <text x="48" y="66" font-family="system-ui, sans-serif" font-size="36" font-weight="700" fill="#e7eef9">Static 1 KiB keep-alive, concurrency 20</text>
+  <text x="48" y="106" font-family="system-ui, sans-serif" font-size="20" fill="#94a7c8">Requests per second · measured on 12th Gen Intel(R) Core(TM) i9-12900K</text>
+  <text x="48" y="232" font-family="system-ui, sans-serif" font-size="26" font-weight="700" fill="#e7eef9">arremon</text><rect x="220" y="190" width="900" height="80" rx="10" fill="#6ea8fe"/><text x="1136" y="240" font-family="monospace" font-size="24" fill="#e7eef9">171,194</text><text x="48" y="362" font-family="system-ui, sans-serif" font-size="26" font-weight="700" fill="#e7eef9">nginx</text><rect x="220" y="320" width="540" height="80" rx="10" fill="#38b26a"/><text x="776" y="370" font-family="monospace" font-size="24" fill="#e7eef9">102,781</text>
+  <text x="48" y="640" font-family="system-ui, sans-serif" font-size="15" fill="#94a7c8">Closed-loop measurement; see docs/papers/benchmark-report.md for raw data and limitations.</text>
+</svg>

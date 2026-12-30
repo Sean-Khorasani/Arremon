@@ -1,0 +1,77 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "docs/**"
+      - "press/**"
+      - "examples/*/README.md"
+      - "examples/README.md"
+      - "scripts/build_website.py"
+      - "scripts/check_site_links.py"
+      - "scripts/build_press_assets.py"
+      - "README.md"
+      - "SECURITY.md"
+      - "ROADMAP.md"
+      - "CONTRIBUTING.md"
+      - "CODE_OF_CONDUCT.md"
+      - "SUPPORT.md"
+      - "GOVERNANCE.md"
+      - "MAINTAINERS.md"
+      - "TRADEMARKS.md"
+      - "NOTICE"
+      - "LICENSE"
+      - "CITATION.cff"
+      - "CHANGELOG.md"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install site build tools
+        run: python3 -m pip install --quiet pillow
+
+      - name: Generate brand assets from measured data
+        run: python3 scripts/build_press_assets.py --check
+
+      - name: Build static site (strict)
+        run: python3 scripts/build_website.py --strict
+
+      - name: Check generated site links/assets/XML/JSON
+        run: python3 scripts/check_site_links.py website/dist
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

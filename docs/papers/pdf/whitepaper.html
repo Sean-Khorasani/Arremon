@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Arremon: A Compact Event-Driven Web Server and Reverse Proxy for Modern Protocols</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+</style>
+  <style type="text/css">:root {
+--ink: #16213a;
+--muted: #52627f;
+--accent: #1d4ed8;
+--accent-2: #0369a1;
+--rule: #d4deee;
+--code-bg: #f3f6fb;
+--panel: #f7f9fd;
+}
+* { box-sizing: border-box; }
+html { font-size: 11pt; }
+body {
+max-width: 820px;
+margin: 0 auto;
+padding: 28px 26px 60px;
+color: var(--ink);
+background: #fff;
+font-family: "DejaVu Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+line-height: 1.58;
+-webkit-print-color-adjust: exact;
+print-color-adjust: exact;
+overflow-wrap: break-word;
+}
+header#title-block-header {
+border-bottom: 2px solid var(--accent);
+margin-bottom: 26px;
+padding-bottom: 16px;
+}
+h1.title {
+font-size: 26pt;
+line-height: 1.18;
+margin: 0 0 8px;
+color: #0b1730;
+letter-spacing: -0.02em;
+border: 0;
+padding: 0;
+}
+p.subtitle {
+font-size: 13pt;
+color: var(--accent-2);
+margin: 4px 0;
+font-weight: 600;
+}
+p.date { color: var(--muted); margin: 4px 0 0; }
+h1, h2, h3, h4 {
+color: #0b1730;
+line-height: 1.25;
+letter-spacing: -0.01em;
+page-break-after: avoid;
+}
+h1 { font-size: 20pt; margin-top: 30px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+h2 { font-size: 15.5pt; margin-top: 26px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+h3 { font-size: 12.5pt; margin-top: 20px; }
+h4 { font-size: 11pt; margin-top: 16px; }
+p { margin: 0.65em 0; }
+a { color: var(--accent); text-decoration: none; }
+blockquote {
+margin: 1em 0;
+padding: 8px 14px;
+border-left: 3px solid var(--accent);
+background: var(--panel);
+color: #33415c;
+}
+code {
+font-family: "DejaVu Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+font-size: 0.87em;
+background: var(--code-bg);
+border: 1px solid #e1e8f4;
+border-radius: 4px;
+padding: 1px 4px;
+}
+pre {
+background: var(--code-bg);
+border: 1px solid var(--rule);
+border-radius: 8px;
+padding: 11px 13px;
+overflow-x: auto;
+font-size: 8.6pt;
+line-height: 1.45;
+page-break-inside: avoid;
+white-space: pre-wrap;
+word-break: break-word;
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+table {
+border-collapse: collapse;
+width: 100%;
+margin: 14px 0;
+font-size: 8.8pt;
+page-break-inside: avoid;
+}
+th, td { border: 1px solid var(--rule); padding: 6px 8px; vertical-align: top; text-align: left; }
+th { background: var(--panel); font-weight: 700; }
+tr:nth-child(even) td { background: #fbfcff; }
+ul, ol { padding-left: 1.45em; }
+li { margin: 0.25em 0; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 22px 0; }
+nav#TOC {
+background: var(--panel);
+border: 1px solid var(--rule);
+border-radius: 10px;
+padding: 12px 18px;
+margin: 18px 0 24px;
+font-size: 9.6pt;
+page-break-inside: avoid;
+}
+nav#TOC ul { padding-left: 1.2em; margin: 0.25em 0; }
+nav#TOC > ul { padding-left: 0; list-style: none; }
+nav#TOC a { color: var(--ink); }
+nav#TOC::before { content: "Contents"; display: block; font-weight: 700; font-size: 10pt; margin-bottom: 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+figure { margin: 16px 0; }
+figcaption { color: var(--muted); font-size: 9pt; }
+.footnotes { font-size: 9pt; color: #33415c; border-top: 1px solid var(--rule); margin-top: 28px; padding-top: 10px; }
+@media print {
+@page { size: A4; margin: 17mm 15mm 18mm; }
+body { max-width: none; padding: 0; margin: 0; }
+a { color: var(--accent); }
+h1 { page-break-before: auto; }
+pre, table, blockquote, figure { page-break-inside: avoid; }
+}
+@media screen {
+body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Arremon: A Compact Event-Driven Web Server and Reverse
+Proxy for Modern Protocols</h1>
+<p class="subtitle">Technical Whitepaper — Arremon 0.8.1</p>
+<p class="date">December 2026</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#abstract" id="toc-abstract">Abstract</a></li>
+<li><a href="#introduction-and-scope" id="toc-introduction-and-scope">1.
+Introduction and Scope</a></li>
+<li><a href="#system-overview" id="toc-system-overview">2. System
+Overview</a></li>
+<li><a href="#process-and-worker-model" id="toc-process-and-worker-model">3. Process and Worker Model</a></li>
+<li><a href="#protocol-and-data-plane" id="toc-protocol-and-data-plane">4. Protocol and Data Plane</a></li>
+<li><a href="#extension-architecture" id="toc-extension-architecture">5.
+Extension Architecture</a></li>
+<li><a href="#tls-pki-and-external-key-custody" id="toc-tls-pki-and-external-key-custody">6. TLS, PKI and External Key
+Custody</a></li>
+<li><a href="#operations-and-zero-downtime-reloads" id="toc-operations-and-zero-downtime-reloads">7. Operations and
+Zero-Downtime Reloads</a></li>
+<li><a href="#engineering-methodology-and-testing" id="toc-engineering-methodology-and-testing">8. Engineering Methodology
+and Testing</a></li>
+<li><a href="#evaluation-summary" id="toc-evaluation-summary">9.
+Evaluation Summary</a></li>
+<li><a href="#limitations-and-future-work" id="toc-limitations-and-future-work">10. Limitations and Future
+Work</a></li>
+<li><a href="#conclusion" id="toc-conclusion">11. Conclusion</a></li>
+<li><a href="#references-and-further-reading" id="toc-references-and-further-reading">References and Further
+Reading</a></li>
+</ul>
+</nav>
+<p><strong>Technical Whitepaper — Arremon 0.8.1</strong><br />
+Project: Arremon (formerly Minnow) · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · License:
+Apache-2.0</p>
+<h2 id="abstract">Abstract</h2>
+<p>Arremon is a compact, event-driven web server and reverse proxy
+written in C11 for Linux. It combines bounded HTTP/1.1, HTTP/2 and
+HTTP/3/QUIC processing, TLS 1.2/1.3, static delivery, reverse proxy and
+FastCGI offload, WebSocket and SSE streaming, an API gateway, runtime
+control, zero-downtime reloads and an optional module system in one
+native binary with no application runtime dependency. The core stays
+small: WAF inspection, ACME issuance, OpenID Connect, LDAP, external
+secrets, third-party WAF bridges and WebAssembly filters are separately
+loaded modules. Native modules compile against a versioned, append-only
+C ABI under <code>include/arremon/</code>, while untrusted request logic
+can run in a capability-restricted WebAssembly host or an external
+authorization sidecar. An all-worker staged transaction coordinates
+configuration and module reloads without interrupting active
+connections, and a shared-memory control block supports cross-worker
+limits, metrics, rate limits and module state. This whitepaper describes
+the architecture, trust boundaries, operational model and verification
+methodology at version 0.8.1, and summarises <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a> without
+introducing new measurements.</p>
+<h2 id="introduction-and-scope">1. Introduction and Scope</h2>
+<p>Web-facing infrastructure commonly combines a reverse proxy, TLS
+termination point, static file server, API gateway and policy
+enforcement layer. Deployments that need several of these functions
+often assemble multiple processes or link large plugin ecosystems into
+one server. Arremon explores a different point in the design space: one
+small C11 process family with a bounded core, explicit optional
+extension points and fail-closed configuration, targeting Linux systems
+that need low-overhead protocol handling with a practical operational
+surface.</p>
+<p>This report covers the Arremon 0.8.1 tree and its documented
+behaviour, with details in <a href="../../../README.md"><code>README.md</code></a>, <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../TESTING.md"><code>docs/TESTING.md</code></a> and <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a>. Companion
+papers examine security and the extension architecture. Arremon is not a
+general-purpose application server, a Kubernetes control plane, or a
+complete replacement for specialised security products; the limitations
+section makes these boundaries explicit.</p>
+<h2 id="system-overview">2. System Overview</h2>
+<h3 id="design-goals">2.1 Design Goals</h3>
+<p>Design goals are a small, predictable core; optional extensibility;
+isolation between supervision and request handling; stable module
+interfaces; and fail-closed operation for configuration, TLS material,
+manifests and privileged settings. A core-only build executes no module
+code and does no per-request work for unconfigured modules. Protocol
+code does not depend on TLS-library types: vendored mbedTLS and OpenSSL
+sit behind <a href="../../../src/tls_api.h"><code>src/tls_api.h</code></a>.</p>
+<h3 id="source-layout">2.2 Source Layout</h3>
+<p>The repository separates <code>src/</code> (core server, protocols,
+TLS adapters, crypto, gateway, module kernel),
+<code>include/arremon/</code> (public ABI headers),
+<code>modules/</code> (first-party optional modules and fixtures),
+<code>sdk/</code> (WASM WIT world, Rust/JavaScript templates and SDK
+docs), <code>docs/</code>, <code>examples/</code> (22 runnable examples
+and release-bundle sources), <code>scripts/</code> (build, packaging,
+signing, SBOM and certificate helpers), <code>test/</code> (suites,
+probes, fuzzers and fixtures) and <code>third-party/</code> (vendored
+mbedTLS and ACME test tooling).</p>
+<p>Builds produce a stripped core binary by default (<code>make</code>),
+an optional OpenSSL backend (<code>make TLS_BACKEND=openssl</code>),
+first-party modules and manifests (<code>make modules</code>), and
+release bundles and packages (<code>make release</code>).</p>
+<h2 id="process-and-worker-model">3. Process and Worker Model</h2>
+<p>Arremon uses a supervising master process and one or more forked
+worker processes. The master parses core configuration, binds HTTP,
+HTTPS, QUIC and admin sockets, preloads the startup document root into
+the static cache before forking when multiple workers are configured,
+supervises workers and coordinates reload transactions without loading
+or executing module code. Workers share the bound listening sockets
+(using <code>EPOLLEXCLUSIVE</code> for accept distribution where
+available) and each run a non-blocking event loop for network I/O,
+protocol state machines, timers, backend connections and filter
+callbacks. Workers also run a control thread for the Unix admin socket
+and an optional loader/offload worker pool for module work and
+external-key TLS handshakes.</p>
+<p>A shared-memory control block created before <code>fork()</code>
+coordinates configuration and module generations, site and connection
+accounting, metrics aggregation, API gateway rate-limit buckets and
+signing replay state, and the module shared-memory arena, metrics,
+key-value store and transaction acknowledgements. Its fixed-layout,
+versioned structures use offsets rather than raw pointers. Optional
+<code>user</code>/<code>group</code> privilege drop and
+<code>chroot</code> confinement apply to workers after listeners are
+bound and startup material loaded; the master remains outside the jail
+for supervision.</p>
+<h2 id="protocol-and-data-plane">4. Protocol and Data Plane</h2>
+<p>Request parsing is incremental and bounded. The core validates HTTP
+framing, header limits, chunked bodies, trailers and request-smuggling
+conditions before dispatch. Key capabilities include:</p>
+<ul>
+<li><strong>HTTP/1.1:</strong> keep-alive, pipelining, chunked uploads,
+<code>Expect: 100-continue</code>, byte ranges, conditional requests and
+streaming proxy/FastCGI bodies.</li>
+<li><strong>HTTP/2:</strong> HPACK, multiplexed streams, flow control,
+RFC 8441 WebSocket extended CONNECT, RFC 9218 priorities and
+<code>PRIORITY_UPDATE</code>, h2c prior knowledge and TLS ALPN
+<code>h2</code>.</li>
+<li><strong>HTTP/3 / QUIC:</strong> QUIC v1 transport, QPACK dynamic
+table support, TLS 1.3 integration, 0-RTT admission control, response
+trailers, RFC 9220 WebSocket extended CONNECT and WebTransport draft-17
+sessions.</li>
+<li><strong>Static delivery:</strong> a bounded in-memory cache,
+<code>sendfile()</code>, HTTP/2/3 file streaming, precompressed
+<code>.br</code>/<code>.zst</code>/<code>.gz</code> sidecars and RFC
+9842 dictionary transport.</li>
+<li><strong>Compression:</strong> built-in gzip/DEFLATE, optional
+dynamic Brotli/Zstandard through native codec modules, and precompressed
+sidecars.</li>
+<li><strong>Application offload:</strong> HTTP/HTTPS reverse proxy, h2c
+upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels,
+SSE passthrough and route mirroring. Upstream connections are pooled per
+worker; response headers are capped at 64 KiB, and responses above the
+streaming threshold are streamed rather than buffered or
+compressed.</li>
+<li><strong>Scanning:</strong> runtime-dispatched SIMD paths (AVX-512,
+AVX2, SSE2 and scalar) for header and URL scanning.</li>
+</ul>
+<p>The <strong>API gateway</strong> implements API-key authentication,
+per-IP/API-key/client token-bucket rate limits with bounded tables,
+HMAC-SHA256 request signing with a bounded replay cache keyed by a
+configurable clock-skew window, and request/response header and body
+transforms. Secrets are read from configuration or secret providers and
+are not written to logs; <code>--dump-config</code> omits raw module
+blocks. The optional <code>llm_guard</code> module is an example of
+in-process application-layer policy: heuristic OWASP LLM01
+prompt-injection and LLM02 sensitive-data rules, JSON-aware response
+redaction, MCP method/tool/header policy, enforce and observe modes,
+audit events and Prometheus counters. Its own documentation describes it
+as a heuristic layer rather than an ML classifier or complete LLM
+security suite.</p>
+<h2 id="extension-architecture">5. Extension Architecture</h2>
+<p>Arremon offers three extension models, which can be combined:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Model</th>
+<th>Isolation</th>
+<th>Intended use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native module</td>
+<td>In-process, worker privileges; trusted code</td>
+<td>Low-latency filters, codecs, crypto providers and protocol
+integrations</td>
+</tr>
+<tr>
+<td>WebAssembly filter</td>
+<td>Guest sandbox with capability allowlists and resource limits</td>
+<td>Untrusted or tenant-supplied request/response logic</td>
+</tr>
+<tr>
+<td>Sidecar (<code>extproc</code>)</td>
+<td>Separate process/runtime over HTTP</td>
+<td>Existing authorization or policy services, or a separate failure
+domain</td>
+</tr>
+</tbody>
+</table>
+<p>Native modules compile only against public headers in
+<code>include/arremon/</code> and export
+<code>mf_module_entry_v1</code>; the current ABI revision is major 1,
+minor 14. Minor revisions are append-only, and structures/interface
+tables begin with <code>size</code> and <code>version</code> fields.
+Modules register filter phases (<code>REQUEST</code>,
+<code>AUTHN</code>, <code>AUTHZ</code>, <code>REQUEST_BODY</code>,
+<code>UPSTREAM</code>, <code>STREAM</code>, <code>TLS_HELLO</code>,
+<code>RESPONSE</code>, <code>LOG</code>) and provider interfaces
+(codecs, load-balancer policies, cache stores/policies, secret
+providers, session stores, upstream protocols, crypto providers and
+WebTransport handlers). Host services cover bounded memory,
+request/response access, async/offload helpers, HTTP/1.1 and HTTP/2
+clients, crypto and secrets, shared memory, cross-worker KV and metrics,
+W3C tracing, audit events and admin commands.</p>
+<p>Libraries are located via <code>module_dir</code> and defaults,
+verified against a manifest (<code>name</code>, <code>sha256</code>,
+optional Ed25519 signature), copied to a content-addressed path and
+opened with <code>RTLD_NOW | RTLD_LOCAL</code>. The master never loads
+module code. Reloads use an all-worker transaction: every worker stages
+and validates a complete new configuration and module generation, commit
+occurs only if all acknowledge, and retired generations drain before
+<code>shutdown</code>.</p>
+<p>The optional <code>wasm</code> module hosts filters via a
+dependency-free WebAssembly 1.0 MVP-subset interpreter, a WASI 0.3
+Component Model backend using the optional
+<code>libarremon_wasmtime.so</code> helper and
+<code>arremon:filter@1.0.0</code> WIT world, and a Proxy-Wasm ABI v0.2.x
+layer. Capabilities are deny-by-default; limits include fuel, memory
+pages, input size, wall-clock timeout and per-site instance pools, and
+WASI contexts grant no filesystem, environment, argument or network
+access by default. The companion ABI/WASM paper covers this in more
+detail.</p>
+<h2 id="tls-pki-and-external-key-custody">6. TLS, PKI and External Key
+Custody</h2>
+<p>Arremon supports two TLS backends behind a common internal
+interface:</p>
+<table>
+<colgroup>
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+<col style="width: 12%" />
+</colgroup>
+<thead>
+<tr>
+<th>Backend</th>
+<th>ML-KEM</th>
+<th>ML-DSA</th>
+<th>OCSP stapling</th>
+<th>mTLS/CRL</th>
+<th>QUIC/HTTP3</th>
+<th>ECH</th>
+<th>kTLS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Vendored mbedTLS 3.6.5</td>
+<td>Yes</td>
+<td>No</td>
+<td>No</td>
+<td>Yes</td>
+<td>No</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td>System OpenSSL 3.x</td>
+<td>No</td>
+<td>No</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+<td>No</td>
+<td>Kernel-dependent</td>
+</tr>
+<tr>
+<td>OpenSSL 3.5+ / 4.x</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>OpenSSL 4+</td>
+<td>Kernel-dependent</td>
+</tr>
+</tbody>
+</table>
+<p>The TLS layer provides SNI, ALPN, session resumption, mTLS, CRL
+enforcement, OCSP stapling and post-quantum algorithms according to
+backend capability. Certificate, key, CRL and OCSP failures fail closed.
+ACME HTTP-01 challenge serving, certificate mtime watching, automatic
+certificate-change reloads and an optional <code>acme_renew_hook</code>
+support rotation without restarts; OpenSSL builds include an ACME
+client, and the optional <code>acme</code> module supports HTTP-01
+issuance with provider-held keys.</p>
+<p>External private keys use a consumer-neutral crypto-provider
+interface. A provider supplies sign, verify, random, optional public-key
+export and key generation over generic key URIs; the <code>pkcs11</code>
+module is only a provider, while TLS listeners
+(<code>tls_key pkcs11:...</code> or
+<code>provider:&lt;name&gt;:&lt;uri&gt;</code>), ACME and administrative
+<code>crypto</code> commands are consumers. On OpenSSL builds,
+external-key TLS handshakes can run on the per-worker offload pool using
+memory BIOs, keeping slow HSM signatures off the event loop; generation
+pinning prevents module unload during a provider call, and provider
+callbacks may therefore run off-thread and must synchronise shared
+state. External-key QUIC handshakes remain synchronous, and kTLS is not
+used for memory-BIO offloaded handshakes. The <a href="../../../examples/pkcs11-hsm/README.md"><code>examples/pkcs11-hsm/</code></a>
+lab uses SoftHSM, a PKCS#11 crypto simulator rather than hardware, to
+exercise ECDSA and ML-DSA keys, manual CA issuance and local ACME;
+production deployments can use market HSMs exposing PKCS#11 shared
+libraries, such as SafeNet/Gemalto Luna, Bull/Eviden and Utimaco
+devices.</p>
+<h2 id="operations-and-zero-downtime-reloads">7. Operations and
+Zero-Downtime Reloads</h2>
+<p>Arremon exposes a mode-0600 Unix control socket, optionally protected
+by <code>admin_token</code> with constant-time comparison. The binary
+doubles as its control client (<code>status</code>, <code>list</code>,
+<code>stats</code>, <code>conns</code>, <code>pause</code>,
+<code>resume</code>, <code>drain</code>, <code>undrain</code>,
+<code>log_level</code>, <code>log_format</code>,
+<code>cache flush</code>, <code>acme</code>, <code>reload</code>,
+<code>quit</code>, <code>crypto</code>, <code>module</code>).
+<code>pause</code> returns 503 for new requests while established
+keep-alive connections, cached responses and WebSocket tunnels remain
+active; <code>quit</code> triggers graceful shutdown within
+<code>shutdown_grace</code>. The provided systemd unit uses
+<code>READY=1</code>, <code>RELOADING=1</code>/<code>READY=1</code> and
+<code>STOPPING=1</code> notifications without linking
+<code>libsystemd</code>.</p>
+<p>Reloads validate and apply a new generation at a safe event-loop
+point without dropping active connections. Process-wide settings
+(listener layout, worker count, cache/timing limits, TLS policy and
+similar) are preserved; routes, roots, server names, host policy, HTTP/2
+settings, logging, certificate/key/CRL/client-CA paths and verification
+policy can change live. With modules, reload is the staged all-worker
+transaction: any compile or load error keeps the previous configuration
+active everywhere. New certificate material applies to new connections
+while existing connections finish with the previous TLS context. Logging
+supports <code>common</code> and JSON formats, bounded asynchronous file
+writes, rotation, <code>SIGHUP</code> reopen, JSONL module audit events
+and optional Prometheus health/metrics endpoints
+(<code>health_path</code>, <code>metrics_path</code>). W3C trace context
+is accepted, generated and propagated to proxy/FastCGI upstreams.</p>
+<h2 id="engineering-methodology-and-testing">8. Engineering Methodology
+and Testing</h2>
+<p>Verification is treated as part of the artifact.
+<code>make test</code> starts temporary loopback servers and covers
+static delivery, caching, ranges, conditional requests,
+<code>Expect: 100-continue</code>, chunked uploads, request-smuggling
+rejection, proxying, FastCGI, SSE, WebSocket, TLS 1.2/1.3 and
+post-quantum paths, API gateway behaviour, logging, runtime control,
+privilege drop, chroot, configuration validation and modules. Protocol
+probes cover HTTP/2 framing, HTTP semantics, QUIC/HTTP/3, TLS/SNI/ALPN,
+mTLS/CRL, OCSP, ECH, certificate compression, gateway, SSE/WebSocket,
+compression, cache, privilege handling, operations, ACME and stability.
+The stack also includes standalone codec/data-structure tests
+(<code>make test-codecs</code>), ML-KEM and ML-DSA known-answer tests
+against NIST ACVP vectors (<code>make test-pq</code>,
+<code>make test-dsa</code>), deterministic and libFuzzer/AFL++ harnesses
+over HTTP/1, HPACK, HTTP/2, QPACK, HTTP/3, QUIC, recovery, config
+parsing, WebSocket handshakes, DEFLATE, address parsing and gateway
+logic, Hypothesis property tests, Clang Static Analyzer, ASan/UBSan live
+probes, Valgrind module lifecycle checks, ThreadSanitizer smoke tests
+and optional <code>h2spec</code>/OSV scans through the QA runner. GitHub
+Actions exercises mbedTLS and OpenSSL builds, static analysis,
+sanitizers, fuzzing and a wasmtime job; unavailable optional tools
+report explicit skips.</p>
+<p>Release engineering is scripted: <a href="../../../scripts/build_releases.sh"><code>scripts/build_releases.sh</code></a>
+builds four stripped binary variants and thirteen self-contained example
+bundles, creates zip archives, builds full and minimal
+<code>.deb</code>/<code>.rpm</code> packages when tools exist, and
+writes <code>SHA256SUMS</code>. A CycloneDX-style SBOM is generated by
+<a href="../../../scripts/generate_sbom.sh"><code>scripts/generate_sbom.sh</code></a>,
+and module manifests can be signed with <a href="../../../scripts/sign_module_manifest.sh"><code>scripts/sign_module_manifest.sh</code></a>.
+The full matrix is in <a href="../../TESTING.md"><code>docs/TESTING.md</code></a>.</p>
+<h2 id="evaluation-summary">9. Evaluation Summary</h2>
+<p>This whitepaper does not report new measurements. The project’s
+benchmark methodology, workload matrix, results, environment (a
+virtualised WSL2 x86_64 host over loopback with an OpenSSL 4.1.1 zlib
+release build) and limitations are documented in <a href="../../BENCHMARKS.md"><code>docs/BENCHMARKS.md</code></a>.
+Representative documented figures are reproduced below for orientation
+only; readers should consult the source document for full tables and
+caveats.</p>
+<table>
+<colgroup>
+<col style="width: 42%" />
+<col style="width: 57%" />
+</colgroup>
+<thead>
+<tr>
+<th>Documented scenario</th>
+<th style="text-align: right;">Reported result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Static 1 KiB, HTTP/1.1 keep-alive, c=20</td>
+<td style="text-align: right;">351,865 req/s</td>
+</tr>
+<tr>
+<td>TLS 1.3 keep-alive, c=20</td>
+<td style="text-align: right;">107,181 req/s</td>
+</tr>
+<tr>
+<td>HTTP/2 over TLS (ALPN h2), 1 KiB, c=20</td>
+<td style="text-align: right;">237,658 req/s</td>
+</tr>
+<tr>
+<td>HTTP/3 over QUIC, four workers, eight connections</td>
+<td style="text-align: right;">147,718 req/s (1 KiB)</td>
+</tr>
+<tr>
+<td>Header-only test filter overhead at 1 KiB, c=20</td>
+<td style="text-align: right;">approximately 0.94x baseline</td>
+</tr>
+<tr>
+<td>1,000 live config/module reload cycles under load</td>
+<td style="text-align: right;">1,441,975 requests, 0 failed
+responses</td>
+</tr>
+</tbody>
+</table>
+<p>The benchmark document explicitly limits these results to a single
+virtualised loopback environment, notes that <code>ab</code> and
+<code>wrk</code> are closed-loop tools, distinguishes client-bound from
+non-client-bound large-file comparisons, and explains
+backend/TLS-backend dependencies. They are not predictions of WAN,
+multi-tenant or hardware-accelerated performance.</p>
+<h2 id="limitations-and-future-work">10. Limitations and Future
+Work</h2>
+<p>Arremon is Linux-focused. Request headers and bodies are bounded by
+configuration and protocol limits; streaming or long-lived responses are
+not buffered for full-body inspection, and modules must use streaming
+phases where applicable. HTTP/3 requires an OpenSSL build with QUIC
+support; mbedTLS builds omit ML-DSA, OCSP stapling, QUIC/HTTP/3, ECH and
+server certificate compression, while ECH/certificate compression
+require OpenSSL 4.x and ML-DSA requires OpenSSL 3.5+. Backend addresses
+accept IPv4/IPv6 literals, <code>unix:</code> paths or DNS hostnames;
+SRV discovery is not in the core resolver. Native modules are trusted
+code with worker privileges; signed manifests and restricted directories
+are deployment controls, not a sandbox. External-key QUIC handshakes are
+synchronous, kTLS is not used for memory-BIO offloaded handshakes, and
+<code>chroot</code> applies to workers only with required paths inside
+the jail.</p>
+<p>Future work includes broader backend parity for newer TLS features,
+further hardening of optional module ecosystems, additional conformance
+coverage, and independent performance and security evaluation outside
+the current single-host virtualised setting. These are directions, not
+commitments.</p>
+<h2 id="conclusion">11. Conclusion</h2>
+<p>Arremon 0.8.1 packages a modern protocol and proxy data plane into a
+small C11 core while keeping policy-heavy and third-party capabilities
+behind explicit optional boundaries. Master/worker supervision, staged
+all-worker reloads, a stable append-only ABI, a deny-by-default
+WebAssembly host, an external-key provider model and scripted
+verification/release tooling form a coherent design aimed at predictable
+operation, with scope, assumptions and measured limits documented for
+inspection.</p>
+<h2 id="references-and-further-reading">References and Further
+Reading</h2>
+<ul>
+<li>Arremon repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a>; <a href="../../../README.md">README</a>, <a href="../../../LICENSE">Licence</a>,
+<a href="../../../CHANGELOG.md">Changelog</a></li>
+<li><a href="../../ARCHITECTURE.md">Architecture</a>, <a href="../../CONFIG.md">Configuration</a>, <a href="../../OPERATIONS.md">Operations</a>, <a href="../../ACME.md">ACME and
+PKI</a></li>
+<li><a href="../../ABI.md">Module ABI</a>, <a href="../../MODULES.md">Modules</a>, <a href="../../WASM.md">WebAssembly
+host</a>, <a href="../../TESTING.md">Testing</a>, <a href="../../BENCHMARKS.md">Benchmarks</a></li>
+<li><a href="../../../examples/llm-guard/README.md">LLM/MCP guardrail
+example</a>, <a href="../../../examples/pkcs11-hsm/README.md">PKCS#11/HSM
+example</a></li>
+<li>IETF RFC 9112, 9113, 9114, 9000, 8446, 8555 and 9842; NIST FIPS
+203/204 and ACVP vectors; OASIS PKCS#11; OWASP Top 10 for LLM
+Applications</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a reproducible defect in Arremon, a module, example, or package
+title: "bug: "
+labels: ["bug", "needs-repro"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Do **not** include secrets, private keys or
+        security vulnerability details in this public form. Security issues go
+        through [SECURITY.md](https://github.com/Sean-Khorasani/Arremon/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Arremon version / commit
+      description: Output of `./arremon --version` or the release tag
+      placeholder: "arremon 0.8.1 (TLS: mbedTLS 3.6.5)"
+    validations:
+      required: true
+  - type: dropdown
+    id: tls
+    attributes:
+      label: TLS backend
+      options:
+        - mbedTLS (vendored)
+        - OpenSSL (system)
+        - OpenSSL (custom prefix)
+        - Not applicable / build only
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: "Ubuntu 24.04 x86_64, Linux 6.8"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Expected vs actual behavior, error messages and logs (redact secrets)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Commands, config snippets and request/response details
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Modules used, worker count, build flags, proxy/client tools, anything else relevant
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and documentation first
+          required: true
+        - label: I removed secrets/private keys from configs and logs
+          required: true

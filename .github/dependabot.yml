@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels: ["dependencies", "ci"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    labels: ["dependencies", "docker"]
+  - package-ecosystem: cargo
+    directory: /modules/wasm/wasmtime
+    schedule:
+      interval: monthly
+    labels: ["dependencies", "wasm"]
+  - package-ecosystem: cargo
+    directory: /sdk/examples/rust-filter
+    schedule:
+      interval: monthly
+    labels: ["dependencies", "wasm"]
+  - package-ecosystem: cargo
+    directory: /test/fixtures/proxy-wasm-filter
+    schedule:
+      interval: monthly
+    labels: ["dependencies", "wasm"]
