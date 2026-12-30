@@ -1,10 +1,10 @@
 #!/bin/sh
-# Stop the core-only Minnow example gracefully.
+# Stop the core-only Arremon example gracefully.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-ADMIN=/tmp/minnow-core-only-admin.sock
-BIN="${MINNOW_BIN:-$ROOT/minnow}"
+ADMIN=/tmp/arremon-core-only-admin.sock
+BIN="${ARREMON_BIN:-$ROOT/arremon}"
 if [ -S "$ADMIN" ] && [ -x "$BIN" ]; then
     "$BIN" --admin "$ADMIN" quit >/dev/null 2>&1 || true
 fi

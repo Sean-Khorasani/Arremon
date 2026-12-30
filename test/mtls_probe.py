@@ -2,11 +2,11 @@
 """Mutual-TLS (client certificate) and CRL enforcement probe.
 
 Self-contained: generates a temporary client CA, valid/revoked/rogue client
-certificates and a CRL with the system openssl CLI, starts isolated Minnow
+certificates and a CRL with the system openssl CLI, starts isolated Arremon
 instances on ephemeral ports, and verifies config fail-closed validation,
 required/optional/off modes, CRL revocation, TLS 1.2/1.3 and per-SNI policies.
 
-Usage: python3 test/mtls_probe.py <minnow_binary>
+Usage: python3 test/mtls_probe.py <arremon_binary>
 """
 import os
 import re
@@ -22,7 +22,7 @@ WS = sys.argv[1]
 PASS = []
 FAIL = []
 PROCS = []
-TMP = tempfile.mkdtemp(prefix='minnow-mtls-')
+TMP = tempfile.mkdtemp(prefix='arremon-mtls-')
 OSSL = ('/usr/bin/openssl' if os.path.exists('/usr/bin/openssl')
         else (shutil.which('openssl') or 'openssl'))
 SEQ = [0]
@@ -166,7 +166,7 @@ def gen_fixtures():
     assert rc == 0, out
     rc, out = run_cmd([OSSL, 'req', '-new', '-x509', '-key', ca_key,
                        '-out', ca_crt, '-days', '3650',
-                       '-subj', '/CN=Minnow Probe Client CA', '-sha256'])
+                       '-subj', '/CN=Arremon Probe Client CA', '-sha256'])
     assert rc == 0, out
     cnf = os.path.join(pki, 'openssl.cnf')
     with open(cnf, 'w') as f:

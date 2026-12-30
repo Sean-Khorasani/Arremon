@@ -9,7 +9,7 @@
  * Requests pause asynchronously until the session store callback resumes them.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -235,7 +235,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.session",
+    .id = "org.arremon.test.session",
     .name = "test_session",
     .version = "1.0.0",
     .description = "session store host API fixture module",

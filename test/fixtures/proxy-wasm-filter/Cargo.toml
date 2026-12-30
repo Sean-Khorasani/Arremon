@@ -1,5 +1,5 @@
 [package]
-name = "minnow-proxy-wasm-filter"
+name = "arremon-proxy-wasm-filter"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"

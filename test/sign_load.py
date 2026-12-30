@@ -57,7 +57,7 @@ def make_signed_lua(directory, base_path='/index.html', count=2048,
 def run_signed_wrk(wrk, port, base_path='/index.html', duration=1.0,
                    conns=20, count=2048, keyid='matrix-sign',
                    secret='matrix-secret-key'):
-    tmp = tempfile.mkdtemp(prefix='minnow-sign-wrk-')
+    tmp = tempfile.mkdtemp(prefix='arremon-sign-wrk-')
     try:
         lua = make_signed_lua(tmp, base_path, count, keyid, secret)
         cmd = [wrk, '-t1', '-c', str(conns), '-d', '%ds' % max(1, int(duration)),

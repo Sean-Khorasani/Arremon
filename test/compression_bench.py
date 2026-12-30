@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Benchmark dynamic gzip versus precompressed .gz/.br/.zst sidecars.
 
-Minnow serves Brotli/Zstandard content from precomputed sidecars instead of
+Arremon serves Brotli/Zstandard content from precomputed sidecars instead of
 linking dynamic compression libraries. This probe measures the serving
 throughput difference and reports one-time offline compression cost/sizes for
 the same text payload using the system zlib, libbrotli and libzstd (ctypes).
 
-Usage: python3 test/compression_bench.py ./minnow [--json FILE]
+Usage: python3 test/compression_bench.py ./arremon [--json FILE]
 """
 import argparse
 import ctypes
@@ -139,12 +139,12 @@ def run_ab(port, path, enc=None, n=5000, c=20):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--rounds', type=int, default=3)
     ap.add_argument('--json', default='')
     args = ap.parse_args()
     ws = os.path.abspath(args.binary)
-    tmp = tempfile.mkdtemp(prefix='minnow-sidecar-bench-')
+    tmp = tempfile.mkdtemp(prefix='arremon-sidecar-bench-')
     proc = None
     lf = None
     try:
@@ -152,7 +152,7 @@ def main():
         root = os.path.join(tmp, 'root')
         os.makedirs(root)
         # 64 KiB compressible text used for sidecar/offline compression tests.
-        payload = (b'<p>compressible minnow sidecar benchmark payload line</p>\n'
+        payload = (b'<p>compressible arremon sidecar benchmark payload line</p>\n'
                    * 1200)[:64 * 1024]
         dyn = b'<p>dynamic gzip response payload line</p>\n' * 300
         with open(os.path.join(root, 'dynamic.html'), 'wb') as f:

@@ -1,10 +1,10 @@
-/* C-side wrapper for the optional libminnow_wasmtime.so helper. Handles
+/* C-side wrapper for the optional libarremon_wasmtime.so helper. Handles
  * dlopen symbol resolution, live host callback tables, and request snapshots
  * for offloaded async component hooks. */
-#ifndef MINNOW_MOD_WASM_BACKEND_H
-#define MINNOW_MOD_WASM_BACKEND_H
+#ifndef ARREMON_MOD_WASM_BACKEND_H
+#define ARREMON_MOD_WASM_BACKEND_H
 
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include "wasmtime_api.h"
 
 typedef struct {
@@ -39,7 +39,7 @@ typedef struct {
                              char *err, size_t errlen);
 } WasmtimeApi;
 
-/* Loads libminnow_wasmtime.so (MINNOW_WASMTIME_LIB, alongside this module, or
+/* Loads libarremon_wasmtime.so (ARREMON_WASMTIME_LIB, alongside this module, or
  * on the dynamic linker path). Returns NULL with err filled if unavailable. */
 WasmtimeApi *wasmtime_api_open(char *err, size_t errlen);
 void wasmtime_api_close(WasmtimeApi *api);
@@ -67,4 +67,4 @@ void wasm_snapshot_host(WasmSnapshot *snap, MwHost *out);
 int wasm_snapshot_replay(WasmSnapshot *snap, mf_request *req);
 int wasm_snapshot_responded(const WasmSnapshot *snap);
 
-#endif /* MINNOW_MOD_WASM_BACKEND_H */
+#endif /* ARREMON_MOD_WASM_BACKEND_H */

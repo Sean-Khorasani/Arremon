@@ -33,8 +33,8 @@ for src, dst in (("active.conf.in", "active.conf"), ("passive.conf.in", "passive
     (runtime / "conf" / dst).write_text(tpl)
 endpoints = {
     "direct": {"label": "Direct (no WAF)", "port": int(vals["APP_DIRECT_PORT"]), "scheme": "http", "kind": "direct"},
-    "waf_active": {"label": "Minnow embedded WAF · active (block)", "port": int(vals["WAF_ACTIVE_PORT"]), "scheme": "http", "kind": "active"},
-    "waf_passive": {"label": "Minnow embedded WAF · passive (detect)", "port": int(vals["WAF_PASSIVE_PORT"]), "scheme": "http", "kind": "detect"},
+    "waf_active": {"label": "Arremon embedded WAF · active (block)", "port": int(vals["WAF_ACTIVE_PORT"]), "scheme": "http", "kind": "active"},
+    "waf_passive": {"label": "Arremon embedded WAF · passive (detect)", "port": int(vals["WAF_PASSIVE_PORT"]), "scheme": "http", "kind": "detect"},
 }
 (runtime / "conf" / "endpoints.json").write_text(json.dumps(endpoints, indent=2) + "\n")
 PY

@@ -21,8 +21,8 @@ distinguished_name = dn
 prompt = no
 x509_extensions = v3_ca
 [dn]
-CN = Minnow HSM Demo Root CA
-O = Minnow PKCS11 HSM Example
+CN = Arremon HSM Demo Root CA
+O = Arremon PKCS11 HSM Example
 [v3_ca]
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign

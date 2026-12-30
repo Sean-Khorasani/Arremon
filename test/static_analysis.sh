@@ -10,7 +10,7 @@ if ! command -v "$CLANG" >/dev/null 2>&1; then
     echo "ANALYZE-SKIP clang not installed"
     exit 2
 fi
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-analyze-XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-analyze-XXXXXX")
 LOG="$TMP/analyze.log"
 PASS=0
 FAIL=0

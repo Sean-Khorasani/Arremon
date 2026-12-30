@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Deliberately vulnerable web app for the Minnow PKCS#11 + WAF lab.
+"""Deliberately vulnerable web app for the Arremon PKCS#11 + WAF lab.
 
 WARNING: this application intentionally contains SQL injection, reflected XSS,
 path traversal, command injection, SSRF, auth bypass and unsafe template
 evaluation sinks so the WAF reverse proxy has realistic traffic to inspect.
 Bind it to localhost only and never expose it. The WAF lab blocks/alert on the
-attempts; run it with the Minnow WAF proxy in front.
+attempts; run it with the Arremon WAF proxy in front.
 """
 import base64
 import html
@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIND = os.environ.get("WEBAPP_BIND", "127.0.0.1")
 PORT = int(os.environ.get("WEBAPP_BACKEND_PORT", sys.argv[1] if len(sys.argv) > 1 else "9100"))
-DB_PATH = os.environ.get("WEBAPP_DB", "/tmp/minnow-hsm-webapp.sqlite3")
+DB_PATH = os.environ.get("WEBAPP_DB", "/tmp/arremon-hsm-webapp.sqlite3")
 
 
 def init_db():
@@ -89,8 +89,8 @@ class Handler(BaseHTTPRequestHandler):
 <style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;line-height:1.5;background:#0d1117;color:#e6edf3}code{color:#79c0ff}a{color:#58a6ff}li{margin:.3rem 0}</style>
 </head><body>
 <h1>Vulnerable Lab Web App</h1>
-<p>This backend is intentionally vulnerable and runs behind Minnow TLS + PKCS#11
-and the Minnow WAF reverse proxy. <strong>Never expose it directly.</strong></p>
+<p>This backend is intentionally vulnerable and runs behind Arremon TLS + PKCS#11
+and the Arremon WAF reverse proxy. <strong>Never expose it directly.</strong></p>
 <ul>
 <li><a href="/search?q=alice">/search?q=alice</a> — SQL injection in SQLite query</li>
 <li><a href="/profile?name=guest">/profile?name=guest</a> — reflected XSS</li>

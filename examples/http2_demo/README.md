@@ -1,6 +1,6 @@
 # http2_demo — HTTP/2 multiplexing over cleartext (`h2c`) and TLS ALPN (`h2`)
 
-Shows Minnow's HTTP/2 implementation (`http2 1`, RFC 9113 + RFC 7541 HPACK)
+Shows Arremon's HTTP/2 implementation (`http2 1`, RFC 9113 + RFC 7541 HPACK)
 on a single small server:
 
 - `http://127.0.0.1:8096/` — serves HTTP/2 via prior-knowledge preface
@@ -11,7 +11,7 @@ on a single small server:
   HTTP/1.1 continue over HTTP/1.1 on the same port.
 
 All generated certificates, runtime config and the copied site root live
-under `/tmp/minnow/http2_demo/` — nothing generated is written into the repo.
+under `/tmp/arremon/http2_demo/` — nothing generated is written into the repo.
 
 ## Run
 
@@ -52,7 +52,7 @@ curl -s --http2-prior-knowledge --compressed -D - -o /dev/null http://127.0.0.1:
 
 # Precompressed .gz sidecar (app.js.gz served when client accepts gzip)
 curl -s --http2-prior-knowledge -H 'Accept-Encoding: gzip' -D - -o /tmp/app.js.gz http://127.0.0.1:8096/app.js | grep -iE 'HTTP/|content-type|content-encoding|etag'
-cmp <(gzip -dc /tmp/app.js.gz) /tmp/minnow/http2_demo/site/app.js   # bash; or gunzip -c
+cmp <(gzip -dc /tmp/app.js.gz) /tmp/arremon/http2_demo/site/app.js   # bash; or gunzip -c
 
 # Over TLS ALPN HTTP/2
 curl -sk --http2 --compressed -D - -o /dev/null https://localhost:8446/style.css | grep -iE 'HTTP/|content-encoding'
@@ -66,14 +66,14 @@ body bytes and headers (`Referer`, `User-Agent`).
 
 ## Logging: config and runtime
 
-Edit `log_level` / `log_format` in `/tmp/minnow/http2_demo/minnow.conf`
+Edit `log_level` / `log_format` in `/tmp/arremon/http2_demo/arremon.conf`
 (or inside a `server { }` block) and restart, or change at runtime via the
 admin socket:
 
 ```sh
-./minnow --admin /tmp/minnow-h2-demo-admin.sock log_level debug
-./minnow --admin /tmp/minnow-h2-demo-admin.sock log_format json
-./minnow --admin /tmp/minnow-h2-demo-admin.sock log_level
+./arremon --admin /tmp/arremon-h2-demo-admin.sock log_level debug
+./arremon --admin /tmp/arremon-h2-demo-admin.sock log_format json
+./arremon --admin /tmp/arremon-h2-demo-admin.sock log_level
 ```
 
 ## Config knobs shown

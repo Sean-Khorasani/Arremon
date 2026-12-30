@@ -1,19 +1,19 @@
-//! Example Minnow WASI 0.3 / Component Model filter guest.
+//! Example Arremon WASI 0.3 / Component Model filter guest.
 //!
 //! Build with:
 //!   rustup target add wasm32-wasip2
 //!   cargo build --release --target wasm32-wasip2
 //!
-//! The resulting component implements `sdk/wit/minnow-filter.wit` and runs in
+//! The resulting component implements `sdk/wit/arremon-filter.wit` and runs in
 //! the optional `wasm` module's wasmtime backend. All host APIs are
 //! capability-gated by the `allow` list in `module wasm { ... }`.
 
-use crate::exports::minnow::filter::api::{ChunkDecision, Flow, Guest};
-use crate::minnow::filter::host;
+use crate::exports::arremon::filter::api::{ChunkDecision, Flow, Guest};
+use crate::arremon::filter::host;
 
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "minnow-filter",
+    world: "arremon-filter",
     generate_all,
 });
 
@@ -43,7 +43,7 @@ struct ComponentFilter;
 impl Guest for ComponentFilter {
     async fn on_request_headers() -> Result<Flow, String> {
         let mut modified = false;
-        host::log(host::LogLevel::Info, "minnow rust component request filter");
+        host::log(host::LogLevel::Info, "arremon rust component request filter");
         let _ = host::metric_add("component_requests_total", 1.0);
 
         if get_request_header("x-wasm-trap").as_deref() == Some("1") {

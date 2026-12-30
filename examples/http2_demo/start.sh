@@ -3,21 +3,21 @@
 #
 #   sh examples/http2_demo/start.sh
 #
-# Runtime root/certs/config live under /tmp/minnow/http2_demo so nothing
+# Runtime root/certs/config live under /tmp/arremon/http2_demo so nothing
 # generated is written into the git worktree.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-RUN_DIR=/tmp/minnow/http2_demo
+RUN_DIR=/tmp/arremon/http2_demo
 CERTS="$RUN_DIR/certs"
 SITE="$RUN_DIR/site"
 LOG="$RUN_DIR/server.log"
-SOCK=/tmp/minnow-h2-demo-admin.sock
+SOCK=/tmp/arremon-h2-demo-admin.sock
 HTTP_PORT=${H2_HTTP_PORT:-8096}
 HTTPS_PORT=${H2_HTTPS_PORT:-8446}
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 
@@ -42,10 +42,10 @@ fi
 
 cp "$HERE/site/index.html" "$SITE/index.html"
 # Sample assets:
-#   style.css  -> dynamically gzip-compressed by Minnow
+#   style.css  -> dynamically gzip-compressed by Arremon
 #   app.js     -> precompressed app.js.gz sidecar (generated with Python gzip)
 cat > "$SITE/style.css" <<'CSSEOF'
-/* Minnow HTTP/2 + gzip demo stylesheet */
+/* Arremon HTTP/2 + gzip demo stylesheet */
 body { font-family: system-ui, sans-serif; margin: 2rem; color: #1c2733; background: #f8fafc; }
 h1 { color: #0f766e; font-size: 1.6rem; }
 .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 1rem 1.25rem; margin: 1rem 0; background: #ffffff; }
@@ -53,7 +53,7 @@ CSSEOF
 python3 - "$SITE" <<'PYEOF'
 import gzip, sys
 site = sys.argv[1]
-js = ('// Minnow HTTP/2 compression demo module\n'
+js = ('// Arremon HTTP/2 compression demo module\n'
       'export function greet(name) { return `Hello, ${name}, from compressed HTTP/2!`; }\n') * 80
 open(site + '/app.js', 'w', encoding='utf-8').write(js)
 open(site + '/app.js.gz', 'wb').write(gzip.compress(js.encode('utf-8'), compresslevel=9, mtime=0))
@@ -62,7 +62,7 @@ PYEOF
 python3 -c "import sys; p=sys.argv[1]; data=bytes((i % 251) for i in range(262144)); open(p,'wb').write(data)" \
     "$SITE/big.bin" 2>/dev/null || python3 -c "open('$SITE/big.bin','wb').write(b'Z'*262144)"
 
-cat > "$RUN_DIR/minnow.conf" <<EOF
+cat > "$RUN_DIR/arremon.conf" <<EOF
 workers 2
 max_connections 512
 admin_listen $SOCK
@@ -107,7 +107,7 @@ EOF
 fuser -k "$HTTP_PORT"/tcp "$HTTPS_PORT"/tcp >/dev/null 2>&1 || true
 sleep 0.3
 rm -f "$SOCK"
-setsid nohup "$ROOT/minnow" "$RUN_DIR/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$RUN_DIR/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do
@@ -123,7 +123,7 @@ while [ "$i" -lt 40 ]; do
         echo "  gzip: curl --http2-prior-knowledge --compressed -D- -o /dev/null http://127.0.0.1:$HTTP_PORT/style.css"
         echo "  sidecar .gz: curl --http2-prior-knowledge -H 'Accept-Encoding: gzip' -D- -o /dev/null http://127.0.0.1:$HTTP_PORT/app.js"
         echo "  logs: tail -f $LOG"
-        echo "  log_level: $ROOT/minnow --admin $SOCK log_level debug"
+        echo "  log_level: $ROOT/arremon --admin $SOCK log_level debug"
         echo "  stop: fuser -k $HTTP_PORT/tcp $HTTPS_PORT/tcp"
         exit 0
     fi

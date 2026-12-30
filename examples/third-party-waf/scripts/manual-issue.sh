@@ -1,11 +1,11 @@
 #!/bin/sh
 # Manual certificate workflow for all HSM TLS identities:
-#   Minnow PKCS#11 key -> HSM-signed CSR (make-csr.py) -> demo CA signs ->
+#   Arremon PKCS#11 key -> HSM-signed CSR (make-csr.py) -> demo CA signs ->
 #   leaf cert imported into the same SoftHSM token as X.509 with same CKA_ID.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
-[ -x "$MINNOW_BIN" ] || sh "$HERE/build-minnow.sh"
+[ -x "$ARREMON_BIN" ] || sh "$HERE/build-arremon.sh"
 sh "$HERE/render-conf.sh" >/dev/null
 . "$RUNTIME/conf/pkcs11.env"
 sh "$HERE/init-ca.sh" >/dev/null

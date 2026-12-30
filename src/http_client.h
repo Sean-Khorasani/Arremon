@@ -2,7 +2,7 @@
 #define MF_HTTP_CLIENT_H
 
 #include "common.h"
-#include <minnow/abi.h>
+#include <arremon/abi.h>
 
 /* Blocking module HTTP client. Supports HTTP/1.1, cleartext HTTP/2 (h2c)
  * and TLS ALPN h2, with a per-worker pooled HTTP/2 connection cache,

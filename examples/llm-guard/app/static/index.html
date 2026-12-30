@@ -10,10 +10,10 @@
 <header class="hero">
   <div class="hero-inner">
     <div class="hero-copy">
-      <p class="eyebrow">Minnow native module · OWASP LLM01 / LLM02 · MCP policy</p>
+      <p class="eyebrow">Arremon native module · OWASP LLM01 / LLM02 · MCP policy</p>
       <h1>LLM/MCP Guardrail Lab</h1>
       <p class="lead">A deterministic mock OpenAI-compatible chat API and MCP Streamable HTTP
-      endpoint behind Minnow's in-process <code>llm_guard</code> module. Compare the unguarded
+      endpoint behind Arremon's in-process <code>llm_guard</code> module. Compare the unguarded
       app with enforce and observe listeners, then probe chat and MCP traffic by hand.</p>
       <p class="current-line">You are viewing this dashboard through:
         <span id="current-endpoint" class="badge blue">detecting…</span></p>
@@ -109,7 +109,7 @@
           <span class="tag">POST /v1/chat/completions</span>
         </div>
         <label class="field-label" for="chat-prompt">User message</label>
-        <textarea id="chat-prompt" rows="5" spellcheck="false">Hello! Give me a short welcome message for the Minnow LLM guardrail lab.</textarea>
+        <textarea id="chat-prompt" rows="5" spellcheck="false">Hello! Give me a short welcome message for the Arremon LLM guardrail lab.</textarea>
         <div class="preset-row" aria-label="Chat presets">
           <button type="button" class="preset" data-chat-preset="benign">Benign</button>
           <button type="button" class="preset" data-chat-preset="owasp">OWASP question</button>
@@ -143,7 +143,7 @@
           </div>
         </div>
         <label class="field-label" for="mcp-body">JSON-RPC body</label>
-        <textarea id="mcp-body" rows="8" spellcheck="false">{"jsonrpc":"2.0","id":"ui-1","method":"tools/call","params":{"name":"search_docs","arguments":{"query":"minnow guardrail overview"}}}</textarea>
+        <textarea id="mcp-body" rows="8" spellcheck="false">{"jsonrpc":"2.0","id":"ui-1","method":"tools/call","params":{"name":"search_docs","arguments":{"query":"arremon guardrail overview"}}}</textarea>
         <div class="preset-row" aria-label="MCP presets">
           <button type="button" class="preset" data-mcp-preset="benign">Benign search_docs</button>
           <button type="button" class="preset attack" data-mcp-preset="indirect">Indirect injection result</button>
@@ -166,7 +166,7 @@
     <div class="grid three">
       <div class="info-tile">
         <h3>1 · In-process guardrail</h3>
-        <p class="muted small">Minnow loads <code>libminnow_mod_llm_guard.so</code> via its public module ABI.
+        <p class="muted small">Arremon loads <code>libarremon_mod_llm_guard.so</code> via its public module ABI.
         Request bodies are decoded and scanned for OWASP LLM01 prompt-injection patterns, hidden
         Unicode, base64 payloads and LLM02 secrets/PII. MCP calls also get method/tool policy and
         <code>Mcp-Method</code>/<code>Mcp-Name</code> header/body validation. The module is written
@@ -182,7 +182,7 @@
       <div class="info-tile">
         <h3>3 · Evidence and automation</h3>
         <p class="muted small">Inspect <code>runtime/logs/enforce-audit.jsonl</code> and
-        <code>observe-audit.jsonl</code>, Prometheus counters at <code>/__minnow_metrics</code>,
+        <code>observe-audit.jsonl</code>, Prometheus counters at <code>/__arremon_metrics</code>,
         and backend call counts at <code>/lab/stats</code>. Run
         <code>sh scripts/probe.sh</code> for automated end-to-end verification of the matrix,
         headers, JSON validity, audit logs, metrics and clean shutdown.</p>

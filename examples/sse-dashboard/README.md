@@ -5,7 +5,7 @@ Node's chunked transfer framing and streams event bytes straight to the
 browser, with backpressure and an idle-updated deadline.
 
 ```
-browser ──► Minnow :8084
+browser ──► Arremon :8084
               ├── /*        static public/ (dashboard UI)
               ├── /events   proxy ──► Node SSE stream
               └── /api/*    proxy ──► Node JSON API  (127.0.0.1:4001)
@@ -43,12 +43,12 @@ and `curl`.
 ```sh
 # from the repository root
 sh examples/sse-dashboard/start-backend.sh   # Node SSE + JSON backend :4001
-sh examples/sse-dashboard/start-frontend.sh  # Minnow on :8084
+sh examples/sse-dashboard/start-frontend.sh  # Arremon on :8084
 # open http://127.0.0.1:8084/
 ```
 
 Both scripts are idempotent and only replace their own port. Logs:
-`/tmp/minnow/sse-dashboard-*.log`.
+`/tmp/arremon/sse-dashboard-*.log`.
 
 Quick check of live streaming through the proxy:
 
@@ -62,7 +62,7 @@ curl -sN --max-time 1 http://127.0.0.1:8084/events
 sse-dashboard/
 ├── public/             # index.html, style.css, app.js (canvas charts, logs)
 ├── server.js           # zero-dep Node SSE + JSON backend
-├── minnow.conf      # C front door (:8084, proxy /events + /api -> :4001)
+├── arremon.conf      # C front door (:8084, proxy /events + /api -> :4001)
 ├── start-backend.sh    # start Node backend on :4001
 ├── start-frontend.sh   # start C front door on :8084
 └── README.md

@@ -1,12 +1,12 @@
-# Minnow core-only quickstart
+# Arremon core-only quickstart
 
-The smallest useful standalone Minnow setup: **one binary, one static
+The smallest useful standalone Arremon setup: **one binary, one static
 directory, no modules and no backend**. The default `make` build produces a
 stripped core binary (about 1.24 MB on x86_64 with the vendored mbedTLS
 backend; OpenSSL release builds are roughly 0.5 MB).
 
 ```
-browser/curl ──► Minnow :8099 ──► public/index.html (cached)
+browser/curl ──► Arremon :8099 ──► public/index.html (cached)
                     ├── /healthz  (built-in health response)
                     ├── /metrics  (Prometheus text metrics)
                     └── workers: 2 + optional admin socket
@@ -16,7 +16,7 @@ browser/curl ──► Minnow :8099 ──► public/index.html (cached)
 
 ```sh
 # From the repository root:
-make                   # builds ./minnow (core only; no module build required)
+make                   # builds ./arremon (core only; no module build required)
 sh examples/core-only/start.sh
 # open http://127.0.0.1:8099/ or:
 curl -i http://127.0.0.1:8099/
@@ -26,17 +26,17 @@ sh examples/core-only/stop.sh
 ```
 
 The script is idempotent, owns only port `8099`, logs to
-`/tmp/minnow/core-only.log`, and uses `/tmp/minnow-core-only-admin.sock` for
-graceful shutdown and `minnow --admin ... status 0`.
+`/tmp/arremon/core-only.log`, and uses `/tmp/arremon-core-only-admin.sock` for
+graceful shutdown and `arremon --admin ... status 0`.
 
 ## Configuration walkthrough
 
-`minnow.conf` is deliberately flat and minimal:
+`arremon.conf` is deliberately flat and minimal:
 
 | Directive | What it does |
 |---|---|
 | `workers 2` | Two worker processes share the preloaded static cache copy-on-write |
-| `admin_listen /tmp/minnow-core-only-admin.sock` | Local control socket for status/reload/quit |
+| `admin_listen /tmp/arremon-core-only-admin.sock` | Local control socket for status/reload/quit |
 | `listen 127.0.0.1:8099` | Single HTTP/1.1 listener (HTTP/2 prior-knowledge works with `http2 1` / `http2_prior_knowledge 1`) |
 | `root public`, `index index.html` | Serve files relative to `examples/core-only/public` |
 | `cache_size` / `cache_file_max` / `cache_entries` | Bounded static cache sizing |
@@ -51,8 +51,8 @@ the core runs by itself. `make modules` is not required.
 
 ## Verify the binary and add features later
 
-- `./minnow --version` prints the version and TLS backend.
-- `./minnow --tls-features` prints compiled capabilities (QUIC/kTLS/offload).
+- `./arremon --version` prints the version and TLS backend.
+- `./arremon --tls-features` prints compiled capabilities (QUIC/kTLS/offload).
 - `ls build/modules` may be empty; this example never loads it.
 - To add optional behavior without rebuilding core, continue with
   [`../with-modules/`](../with-modules/README.md) (auth + WAF + shared rate
@@ -63,7 +63,7 @@ the core runs by itself. `make modules` is not required.
 
 | File | Purpose |
 |---|---|
-| `minnow.conf` | Annotated core-only configuration |
+| `arremon.conf` | Annotated core-only configuration |
 | `public/index.html` | Self-contained static landing page |
 | `start.sh` / `stop.sh` | Start and graceful-stop the demo |
 | `README.md` | This walkthrough |

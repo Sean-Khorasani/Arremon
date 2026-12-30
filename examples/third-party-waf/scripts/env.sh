@@ -14,9 +14,9 @@ if [ -z "$EX_ROOT" ]; then
 fi
 BUNDLE=0
 if [ -d "$EX_ROOT/hsm/runtime/lib/softhsm" ] && [ -d "$EX_ROOT/modules" ] && \
-   [ -d "$EX_ROOT/lib" ] && [ -f "$EX_ROOT/runtime/bin/minnow" ]; then
+   [ -d "$EX_ROOT/lib" ] && [ -f "$EX_ROOT/runtime/bin/arremon" ]; then
     BUNDLE=1
-    MINNOW_ROOT="$EX_ROOT"
+    ARREMON_ROOT="$EX_ROOT"
     RUNTIME="${TPWAF_RUNTIME:-$EX_ROOT/runtime}"
     export HSM_SHARED_DIR="$EX_ROOT/hsm"
     export WAF_PREFIX="$EX_ROOT"
@@ -24,15 +24,15 @@ if [ -d "$EX_ROOT/hsm/runtime/lib/softhsm" ] && [ -d "$EX_ROOT/modules" ] && \
     export WAF_CORAZA_LIB="$EX_ROOT/lib/libcoraza.so"
     export WAF_BUILD_CACHE="$EX_ROOT"
     export BUILD_WAF_LIBS=never
-    export MINNOW_MODULE_DIR="$EX_ROOT/modules"
-    export MINNOW_BIN="$RUNTIME/bin/minnow"
+    export ARREMON_MODULE_DIR="$EX_ROOT/modules"
+    export ARREMON_BIN="$RUNTIME/bin/arremon"
     export PKCS11_TOOL="$EX_ROOT/tools/pkcs11-tool"
     export DEMO_OPENSSL="${DEMO_OPENSSL:-$EX_ROOT/tools/openssl/openssl}"
 else
-    MINNOW_ROOT=$(CDPATH= cd -- "$EX_ROOT/../.." && pwd)
+    ARREMON_ROOT=$(CDPATH= cd -- "$EX_ROOT/../.." && pwd)
     RUNTIME="${TPWAF_RUNTIME:-$EX_ROOT/runtime}"
 fi
-export EX_ROOT MINNOW_ROOT RUNTIME BUNDLE
+export EX_ROOT ARREMON_ROOT RUNTIME BUNDLE
 set -a
 . "$EX_ROOT/config.env"
 set +a
@@ -62,7 +62,7 @@ WAF_RULES_DIR="${WAF_RULES_DIR:-$RUNTIME/waf/rules}"
 CRS_DIR="${CRS_DIR:-$EX_ROOT/waf/rules/coreruleset}"
 APP_DATA_DIR="${APP_DATA_DIR:-$RUNTIME/lab-data}"
 APP_STATIC_DIR="${APP_STATIC_DIR:-$EX_ROOT/app/static}"
-SOCKET_DIR="${SOCKET_DIR:-/tmp/minnow-tpwaf}"
+SOCKET_DIR="${SOCKET_DIR:-/tmp/arremon-tpwaf}"
 WAF_ENDPOINT_BASE="${WAF_ENDPOINT_BASE:-https://localhost}"
 
 export HSM_SHARED_DIR HSM_DIR HSM_RUNTIME_DIR HSM_LIB HSM_UTIL HSM_OPENSSL_LIB \

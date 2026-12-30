@@ -1,4 +1,4 @@
-module minnow-acme-client
+module arremon-acme-client
 
 go 1.27
 

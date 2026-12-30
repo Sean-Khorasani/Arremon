@@ -179,15 +179,15 @@ def build_request_filter(tag='v1', allow_selftest=True):
       kv_get(ns, nslen, key, keylen, out, cap) -> len|-1
     """
     m = Module()
-    req_header = m.import_func('minnow', 'req_header', [I32]*4, [I32])
-    req_header_set = m.import_func('minnow', 'req_header_set', [I32]*4, [I32])
-    req_path = m.import_func('minnow', 'req_path', [I32, I32], [I32])
-    req_body = m.import_func('minnow', 'req_body', [I32, I32], [I32])
-    req_respond = m.import_func('minnow', 'req_respond', [I32]*5, [I32])
-    logf = m.import_func('minnow', 'log', [I32]*3, [I32])
-    mono_ms = m.import_func('minnow', 'mono_ms', [], [I64])
-    kv_set = m.import_func('minnow', 'kv_set', [I32]*7, [I32])
-    kv_get = m.import_func('minnow', 'kv_get', [I32]*6, [I32])
+    req_header = m.import_func('arremon', 'req_header', [I32]*4, [I32])
+    req_header_set = m.import_func('arremon', 'req_header_set', [I32]*4, [I32])
+    req_path = m.import_func('arremon', 'req_path', [I32, I32], [I32])
+    req_body = m.import_func('arremon', 'req_body', [I32, I32], [I32])
+    req_respond = m.import_func('arremon', 'req_respond', [I32]*5, [I32])
+    logf = m.import_func('arremon', 'log', [I32]*3, [I32])
+    mono_ms = m.import_func('arremon', 'mono_ms', [], [I64])
+    kv_set = m.import_func('arremon', 'kv_set', [I32]*7, [I32])
+    kv_get = m.import_func('arremon', 'kv_get', [I32]*6, [I32])
     m.set_memory(1, 1)
     strings = {}
     off = 1024
@@ -291,10 +291,10 @@ def build_request_filter(tag='v1', allow_selftest=True):
 def build_response_filter(tag='r1'):
     """Response filter setting X-Wasm-Resp and replacing the response body."""
     m = Module()
-    resp_status = m.import_func('minnow', 'resp_status', [], [I32])
-    resp_header_set = m.import_func('minnow', 'resp_header_set', [I32]*4, [I32])
-    resp_body = m.import_func('minnow', 'resp_body', [I32, I32], [I32])
-    resp_body_set = m.import_func('minnow', 'resp_body_set', [I32, I32], [I32])
+    resp_status = m.import_func('arremon', 'resp_status', [], [I32])
+    resp_header_set = m.import_func('arremon', 'resp_header_set', [I32]*4, [I32])
+    resp_body = m.import_func('arremon', 'resp_body', [I32, I32], [I32])
+    resp_body_set = m.import_func('arremon', 'resp_body_set', [I32, I32], [I32])
     m.set_memory(1, 1)
     strings = {}
     off = 1024
@@ -334,7 +334,7 @@ def build_fuel_trap():
 
 def build_unknown_import():
     m = Module()
-    bad = m.import_func('env', 'not_a_minnow_call', [I32], [I32])
+    bad = m.import_func('env', 'not_a_arremon_call', [I32], [I32])
     m.func('on_request_headers', [], [I32], [], i32(0) + b'\x0b')
     return m.build()
 

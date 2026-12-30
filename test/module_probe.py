@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Integration probe for Minnow's hot-pluggable module system.
+"""Integration probe for Arremon's hot-pluggable module system.
 
-Usage: python3 test/module_probe.py ./minnow
+Usage: python3 test/module_probe.py ./arremon
 
 Covers: loader/ABI/manifest rejection, request/response hooks on HTTP and
 TLS reverse-proxy (WAF MITM), config hot reload, auth_basic, OIDC/JWT,
@@ -26,9 +26,9 @@ import time
 import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'minnow')
+WS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'arremon')
 MOD_DIR = os.path.join(ROOT, 'build', 'modules')
-TMP = tempfile.mkdtemp(prefix='minnow-modprobe-')
+TMP = tempfile.mkdtemp(prefix='arremon-modprobe-')
 PASS = FAIL = SKIP = 0
 PROCS = []
 SERVERS = []
@@ -514,7 +514,7 @@ class MockIdP:
         self.pkce_ok = True
         self.bad_nonce = False
         self.issuer = ''
-        self.client_id = 'minnow-web'
+        self.client_id = 'arremon-web'
         self.redirect_uri = ''
         self.client_secret = 's3cret-client'
         self.lock = threading.Lock()
@@ -873,7 +873,7 @@ def test_headers_and_reload():
     mod = '''module test_headers {
     request_header X-Mod-Injected yes
     response_header X-Mod-Resp active
-    replace world minnow
+    replace world arremon
     deny_path /denied
     upstream_deny_path /api/upstream-denied
 }
@@ -886,7 +886,7 @@ def test_headers_and_reload():
         return
     st, h, b = request(p, '/api/plain')
     check('headers: module proxy header/body response',
-          st == 200 and h.get('x-mod-resp') == 'active' and b == b'hello minnow from backend',
+          st == 200 and h.get('x-mod-resp') == 'active' and b == b'hello arremon from backend',
           (st, h, b))
     st, h, b = request(p, '/api/echo')
     check('headers: request header injected upstream', st == 200 and b'injected=yes' in b, (st, b))
@@ -904,7 +904,7 @@ def test_headers_and_reload():
     time.sleep(0.4)
     st, h, b = request(p, '/api/plain')
     check('headers: hot reload applied new module config',
-          st == 200 and h.get('x-mod-resp') == 'reloaded' and b == b'hello minnow from backend',
+          st == 200 and h.get('x-mod-resp') == 'reloaded' and b == b'hello arremon from backend',
           (r, st, h, b))
     st, h, b = request(p, '/denied')
     check('headers: hot reload removed old deny rule', st != 403, (st, b))
@@ -915,8 +915,8 @@ def test_headers_and_reload():
 
 
 def test_geoip_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_geoip.so')):
-        skip('geoip module', 'libminnow_mod_geoip.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_geoip.so')):
+        skip('geoip module', 'libarremon_mod_geoip.so not built')
         return
     bp = free_port()
 
@@ -1008,8 +1008,8 @@ def test_geoip_module():
 
 
 def test_lb_policy_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_lb_policy.so')):
-        skip('lb_policy module', 'libminnow_mod_lb_policy.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_lb_policy.so')):
+        skip('lb_policy module', 'libarremon_mod_lb_policy.so not built')
         return
     bp0, bp1 = free_port(), free_port()
 
@@ -1080,8 +1080,8 @@ def test_lb_policy_module():
           (srv3.p.returncode, out[-250:]))
 
 def test_cache_store_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_cache_disk.so')):
-        skip('cache_disk module', 'libminnow_mod_cache_disk.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_cache_disk.so')):
+        skip('cache_disk module', 'libarremon_mod_cache_disk.so not built')
         return
     cache_dir = os.path.join(TMP, 'cache-disk-store')
     bp = free_port()
@@ -1165,8 +1165,8 @@ def test_cache_store_module():
 
 
 def test_cache_policy_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_cache_policy.so')):
-        skip('cache_policy module', 'libminnow_mod_cache_policy.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_cache_policy.so')):
+        skip('cache_policy module', 'libarremon_mod_cache_policy.so not built')
         return
     bp = free_port()
     counter = {'n': 0}
@@ -1270,8 +1270,8 @@ def test_cache_policy_module():
 
 
 def test_log_http_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_log_http.so')):
-        skip('log_http module', 'libminnow_mod_log_http.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_log_http.so')):
+        skip('log_http module', 'libarremon_mod_log_http.so not built')
         return
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -1361,18 +1361,18 @@ def test_admin_module_verbs():
     mods = {m.get('name'): m for m in arr if isinstance(m, dict)}
     th = mods.get('test_headers', {})
     check('admin verbs: module list --json returns structured metadata',
-          out.lstrip().startswith('[') and th.get('id') == 'org.minnow.test.headers' and
+          out.lstrip().startswith('[') and th.get('id') == 'org.arremon.test.headers' and
           th.get('filters') and th['filters'][0].get('name') == 'headers',
           out[:300])
     info = admin_cmd(srv.sock, 'module info test_headers')
     check('admin verbs: module info reports id/version/path/phases/sites',
-          'module test_headers' in info and 'id=org.minnow.test.headers' in info and
+          'module test_headers' in info and 'id=org.arremon.test.headers' in info and
           'phases=request' in info and 'active_sites=0' in info and
           'path=' in info, info[:400])
     bad = admin_cmd(srv.sock, 'module info no_such_module')
     check('admin verbs: module info unknown name returns ERR',
           bad.startswith('ERR'), bad[:200])
-    so = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
+    so = os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')
     v = admin_cmd(srv.sock, 'module validate ' + so)
     check('admin verbs: module validate verifies manifest/signature/ABI and loads metadata',
           v.startswith('OK module test_headers') and 'filters=1' in v and
@@ -1389,8 +1389,8 @@ def test_admin_module_verbs():
     # Actual admin load of an unreferenced module from a copy outside module_dir.
     odir = os.path.join(TMP, 'overlay-kv')
     os.makedirs(odir, exist_ok=True)
-    ksrc = os.path.join(MOD_DIR, 'libminnow_mod_test_kv.so')
-    kdst = os.path.join(odir, 'libminnow_mod_test_kv.so')
+    ksrc = os.path.join(MOD_DIR, 'libarremon_mod_test_kv.so')
+    kdst = os.path.join(odir, 'libarremon_mod_test_kv.so')
     shutil.copyfile(ksrc, kdst)
     shutil.copyfile(ksrc + '.manifest', kdst + '.manifest')
     ld = admin_cmd(srv.sock, 'module load ' + kdst)
@@ -1402,7 +1402,7 @@ def test_admin_module_verbs():
     kv = lm.get('test_kv', {})
     check('admin verbs: module load activates unreferenced module in all workers',
           ld.startswith('OK module test_kv loaded') and
-          kv.get('configured') is False and kv.get('id') == 'org.minnow.test.kv',
+          kv.get('configured') is False and kv.get('id') == 'org.arremon.test.kv',
           (ld, kv))
     kinfo = admin_cmd(srv.sock, 'module info test_kv')
     check('admin verbs: loaded module info shows unconfigured status and overlay path',
@@ -1515,8 +1515,8 @@ def test_admin_module_verbs():
     srv.stop()
 
 def test_session_store_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_session_redis.so')) or \
-            not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_session.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_session_redis.so')) or \
+            not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_session.so')):
         skip('session store modules', 'session_redis/test_session modules not built')
         return
     store = RespStore(password=b's3cret', slow_key_delay=0.4)
@@ -1677,8 +1677,8 @@ def test_session_store_module():
         store.stop()
 
 def test_upstream_protocols():
-    needed = ['libminnow_mod_scgi.so', 'libminnow_mod_uwsgi.so',
-              'libminnow_mod_ajp.so']
+    needed = ['libarremon_mod_scgi.so', 'libarremon_mod_uwsgi.so',
+              'libarremon_mod_ajp.so']
     if any(not os.path.exists(os.path.join(MOD_DIR, n)) for n in needed):
         skip('upstream protocol modules', 'scgi/uwsgi/ajp modules not built')
         return
@@ -1787,7 +1787,7 @@ def test_upstream_protocols():
             m.stop()
 
 def test_secret_provider_module():
-    need = ['libminnow_mod_secret_vault.so', 'libminnow_mod_test_secret.so']
+    need = ['libarremon_mod_secret_vault.so', 'libarremon_mod_test_secret.so']
     if any(not os.path.exists(os.path.join(MOD_DIR, n)) for n in need):
         skip('secret provider modules', 'secret_vault/test_secret modules not built')
         return
@@ -1878,8 +1878,8 @@ def test_secret_provider_module():
 
 
 def test_ratelimit_shared_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_ratelimit_shared.so')):
-        skip('ratelimit_shared module', 'libminnow_mod_ratelimit_shared.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_ratelimit_shared.so')):
+        skip('ratelimit_shared module', 'libarremon_mod_ratelimit_shared.so not built')
         return
     bp = free_port()
     start_http_backend(bp, echo_handler)
@@ -1917,8 +1917,8 @@ def test_ratelimit_shared_module():
         txt = mb.decode('utf-8', 'replace')
         check('ratelimit_shared: metrics exposed',
               stm == 200 and
-              'minnow_module_ratelimit_requests_total' in txt and
-              'minnow_module_ratelimit_blocked_total' in txt,
+              'arremon_module_ratelimit_requests_total' in txt and
+              'arremon_module_ratelimit_blocked_total' in txt,
               txt[-400:])
         time.sleep(float(retry) + 0.25)
         ra2 = request(p, '/api/reset')
@@ -1989,8 +1989,8 @@ def test_ratelimit_shared_module():
 
 
 def test_wt_proxy_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wt_proxy.so')):
-        skip('wt_proxy module', 'libminnow_mod_wt_proxy.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_wt_proxy.so')):
+        skip('wt_proxy module', 'libarremon_mod_wt_proxy.so not built')
         return
     # Basic UDP echo endpoint used for config validation; real stream/datagram
     # forwarding is verified by test/http3_probe.py over HTTP/3 WebTransport.
@@ -2071,7 +2071,7 @@ def test_waf_and_mitm():
     check('waf: injected request header reaches upstream',
           st == 200 and b'injected=waf-ok' in b, (st, b))
     st, h, b = request(p, '/api/secret')
-    check('waf: blocks response by body signature', st == 403 and b == b'Blocked by Minnow WAF\n', (st, b))
+    check('waf: blocks response by body signature', st == 403 and b == b'Blocked by Arremon WAF\n', (st, b))
     st, h, b = request(p, '/api/q?x=1%20union%20select%20pw')
     check('waf: blocks percent-encoded query SQLi', st == 403, (st, b))
     st, h, b = request(p, '/api/echo', method='POST', body=b'id=1 union select pw from users')
@@ -2104,10 +2104,10 @@ module waf {
     srv3 = Server(conf3, name='wafmitm')
     if wait_port(pt):
         st, h, b = request(pt, '/api/plain', tls=True)
-        check('waf: HTTPS client -> Minnow TLS -> HTTPS upstream rewrite',
+        check('waf: HTTPS client -> Arremon TLS -> HTTPS upstream rewrite',
               st == 200 and b == b'TLS-MITM from backend', (st, b))
         st, h, b = request(pt, '/api/secret', tls=True)
-        check('waf: HTTPS MITM blocks upstream body', st == 403 and b == b'Blocked by Minnow WAF\n', (st, b))
+        check('waf: HTTPS MITM blocks upstream body', st == 403 and b == b'Blocked by Arremon WAF\n', (st, b))
         srv3.stop()
     else:
         check('waf: MITM server started', False, srv3.output()[-300:])
@@ -2132,7 +2132,7 @@ def test_waf_rules_soc():
                   '    add_response_header X-WAF-Policy lab\n'
                   '%s}\n') % (audit, rules)
     p, conf = base_conf(extra_global=active_mod,
-                        server_extra='    proxy /api 127.0.0.1:%d\n    metrics_path /__minnow_metrics\n' % bp)
+                        server_extra='    proxy /api 127.0.0.1:%d\n    metrics_path /__arremon_metrics\n' % bp)
     srv = Server(conf, name='wafrules')
     if not wait_port(p):
         check('waf rules: server started', False, srv.output()[-300:])
@@ -2160,13 +2160,13 @@ def test_waf_rules_soc():
           st == 403 and b == b'{"error":"blocked_by_waf"}' and
           h.get('x-waf-rule') == '2003' and h.get('x-waf-severity') == 'high' and
           h.get('x-waf-mode') == 'active', (st, h, b))
-    st, h, b = request(p, '/__minnow_metrics')
+    st, h, b = request(p, '/__arremon_metrics')
     body_text = b.decode(errors='replace')
     check('waf rules: Prometheus metrics expose request/alert/blocked counters',
-          st == 200 and 'minnow_module_waf_requests_total' in body_text and
-          'minnow_module_waf_alerts_total' in body_text and
-          'minnow_module_waf_blocked_total' in body_text and
-          any('minnow_module_waf_blocked_total' in ln and ln.rsplit(None, 1)[-1] not in ('0', '0.0')
+          st == 200 and 'arremon_module_waf_requests_total' in body_text and
+          'arremon_module_waf_alerts_total' in body_text and
+          'arremon_module_waf_blocked_total' in body_text and
+          any('arremon_module_waf_blocked_total' in ln and ln.rsplit(None, 1)[-1] not in ('0', '0.0')
               for ln in body_text.splitlines()),
           body_text[:300])
     try:
@@ -2270,23 +2270,23 @@ def test_oidc():
                             serialization.PrivateFormat.PKCS8,
                             serialization.NoEncryption())
     now = int(time.time())
-    tok = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+    tok = jwt.encode({'iss': 'https://issuer.test', 'aud': 'arremon-api', 'sub': 'alice',
                       'email': 'alice@example.test', 'role': 'admin',
                       'exp': now + 3600}, pem, algorithm='RS256', headers={'kid': 'k1'})
     bad_aud = jwt.encode({'iss': 'https://issuer.test', 'aud': 'other', 'sub': 'alice',
                           'email': 'a@b', 'role': 'admin', 'exp': now + 3600},
                          pem, algorithm='RS256', headers={'kid': 'k1'})
-    expired = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+    expired = jwt.encode({'iss': 'https://issuer.test', 'aud': 'arremon-api', 'sub': 'alice',
                           'email': 'a@b', 'role': 'admin', 'exp': now - 3600},
                          pem, algorithm='RS256', headers={'kid': 'k1'})
-    wrong_claim = jwt.encode({'iss': 'https://issuer.test', 'aud': 'minnow-api', 'sub': 'alice',
+    wrong_claim = jwt.encode({'iss': 'https://issuer.test', 'aud': 'arremon-api', 'sub': 'alice',
                               'email': 'a@b', 'role': 'user', 'exp': now + 3600},
                              pem, algorithm='RS256', headers={'kid': 'k1'})
     bp = free_port()
     start_http_backend(bp, echo_handler)
     mod = '''module oidc {
     issuer https://issuer.test
-    audience minnow-api
+    audience arremon-api
     jwks_file %s
     required_claim role admin
     user_claim sub
@@ -2316,7 +2316,7 @@ def test_oidc_browser_flow():
     except Exception as e:
         skip('oidc browser', 'python cryptography/PyJWT missing: %s' % e)
         return
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_session_redis.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_session_redis.so')):
         skip('oidc browser', 'session_redis module not built')
         return
     idp = MockIdP()
@@ -2338,11 +2338,11 @@ def test_oidc_browser_flow():
 }
 module oidc {
     issuer %s
-    audience minnow-web
+    audience arremon-web
     jwks_file %s
     authorize_url %s/authorize
     token_url %s/token
-    client_id minnow-web
+    client_id arremon-web
     client_secret s3cret-client
     redirect_uri %s
     cookie_secret 0123456789abcdef0123456789abcdef
@@ -2367,12 +2367,12 @@ session_store redis
         cookies = cookie_pairs(header_values(hdrs, 'Set-Cookie'))
         loc = locs[0] if locs else ''
         state_cookie = next(((k, v) for k, v, _raw in cookies
-                             if k == 'minnow_oidc_state'), None)
+                             if k == 'arremon_oidc_state'), None)
         aq = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
         check('oidc browser: unauthenticated request redirects to IdP with PKCE',
               st == 302 and loc.startswith(idp.issuer + '/authorize') and
               aq.get('response_type') == ['code'] and
-              aq.get('client_id') == ['minnow-web'] and
+              aq.get('client_id') == ['arremon-web'] and
               aq.get('redirect_uri') == [idp.redirect_uri] and
               aq.get('code_challenge_method') == ['S256'] and
               bool(aq.get('code_challenge')) and bool(aq.get('state')) and
@@ -2402,7 +2402,7 @@ session_store redis
         clocs = header_values(chdrs, 'Location')
         ccookies = cookie_pairs(header_values(chdrs, 'Set-Cookie'))
         sess = next(((k, v) for k, v, _raw in ccookies
-                     if k == 'minnow_session' and v), None)
+                     if k == 'arremon_session' and v), None)
         with store.lock:
             skey = next((k for k in store.data
                          if k.startswith(b'test:sess:oidc:sess:')), None)
@@ -2425,13 +2425,13 @@ session_store redis
         rst, rhdrs, _rb = raw_http(
             p, cbp, headers={'Cookie': '%s=%s' % state_cookie})
         check('oidc browser: callback state replay rejected',
-              rst == 400 and not any(k == 'minnow_session' and v
+              rst == 400 and not any(k == 'arremon_session' and v
                                      for k, v, _r in cookie_pairs(
                                          header_values(rhdrs, 'Set-Cookie'))),
               (rst, rhdrs))
 
         tst, thdrs, _tb = raw_http(
-            p, '/api/echo', headers={'Cookie': 'minnow_session=AAAA'})
+            p, '/api/echo', headers={'Cookie': 'arremon_session=AAAA'})
         tloc = (header_values(thdrs, 'Location') or [''])[0]
         check('oidc browser: tampered session cookie triggers fresh login',
               tst == 302 and tloc.startswith(idp.issuer + '/authorize'),
@@ -2442,7 +2442,7 @@ session_store redis
         tcb = '/oauth2/callback?' + urllib.parse.urlencode(
             {'code': 'bogus', 'state': tstate})
         xst, xhdrs, _xb = raw_http(
-            p, tcb, headers={'Cookie': 'minnow_oidc_state=AAAA'})
+            p, tcb, headers={'Cookie': 'arremon_oidc_state=AAAA'})
         check('oidc browser: tampered state cookie rejected',
               xst == 400, (xst, xhdrs))
 
@@ -2456,7 +2456,7 @@ session_store redis
                            for k in store.data)
         check('oidc browser: logout removes session and clears cookie',
               lst == 302 and lloc == '/' and any_sess is False and
-              any(k == 'minnow_session' and v == '' for k, v, _r in lcookies),
+              any(k == 'arremon_session' and v == '' for k, v, _r in lcookies),
               (lst, lhdrs, any_sess))
         ast2, ah2, _ab2 = raw_http(
             p, '/api/echo', headers={'Cookie': '%s=%s' % session_cookie})
@@ -2469,7 +2469,7 @@ session_store redis
         st, hdrs, _b = raw_http(p, '/api/echo')
         loc = (header_values(hdrs, 'Location') or [''])[0]
         sc = next(((k, v) for k, v, _r in cookie_pairs(
-            header_values(hdrs, 'Set-Cookie')) if k == 'minnow_oidc_state'), None)
+            header_values(hdrs, 'Set-Cookie')) if k == 'arremon_oidc_state'), None)
         aq = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
         ast, ahdrs, _ab = raw_http(
             idp.port, urllib.parse.urlsplit(loc).path + '?' +
@@ -2497,8 +2497,8 @@ session_store redis
 
 
 def test_modsecurity_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_modsecurity.so')):
-        skip('modsecurity module', 'libminnow_mod_modsecurity.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_modsecurity.so')):
+        skip('modsecurity module', 'libarremon_mod_modsecurity.so not built')
         return
     cc = shutil.which('cc') or shutil.which('gcc')
     fixture = os.path.join(ROOT, 'test', 'fixtures', 'mock_modsecurity.c')
@@ -2567,7 +2567,7 @@ def test_modsecurity_module():
             for metric in ('modsecurity_requests_total',
                            'modsecurity_interventions_total',
                            'modsecurity_blocked_total'):
-                full = 'minnow_module_' + metric
+                full = 'arremon_module_' + metric
                 if line.startswith(full):
                     try:
                         vals[metric] = float(line.rsplit(' ', 1)[1])
@@ -2658,10 +2658,10 @@ def test_modsecurity_module():
 
 
 def test_coraza_module():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_coraza.so')):
-        skip('coraza module', 'libminnow_mod_coraza.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_coraza.so')):
+        skip('coraza module', 'libarremon_mod_coraza.so not built')
         return
-    lib = os.environ.get('MINNOW_TEST_CORAZA_LIB') or os.path.join(
+    lib = os.environ.get('ARREMON_TEST_CORAZA_LIB') or os.path.join(
         ROOT, 'local', 'third-party-waf', 'prefix', 'lib', 'libcoraza.so')
     if not os.path.exists(lib):
         skip('coraza module', 'libcoraza.so not built (run examples/third-party-waf build script)')
@@ -2737,7 +2737,7 @@ def test_coraza_module():
         for line in txt.splitlines():
             for metric in ('coraza_requests_total', 'coraza_matches_total',
                            'coraza_blocked_total'):
-                full = 'minnow_module_' + metric
+                full = 'arremon_module_' + metric
                 if line.startswith(full):
                     try:
                         vals[metric] = float(line.rsplit(' ', 1)[1])
@@ -2917,12 +2917,12 @@ def test_pkcs11():
     open(conf_path, 'w').write('directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n' % tok_dir)
     env = dict(os.environ)
     env['SOFTHSM2_CONF'] = conf_path
-    r = subprocess.run([softhsm, '--init-token', '--slot', '0', '--label', 'minnow',
+    r = subprocess.run([softhsm, '--init-token', '--slot', '0', '--label', 'arremon',
                         '--pin', '1234', '--so-pin', '1234'], env=env, capture_output=True, text=True)
     if r.returncode != 0:
         skip('pkcs11', 'token init failed: ' + r.stderr[:100])
         return
-    r = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login',
+    r = subprocess.run([tool, '--module', lib, '--token-label', 'arremon', '--login',
                         '--pin', '1234', '--keypairgen', '--key-type', 'rsa:2048',
                         '--id', '01', '--label', 'web-key'], env=env, capture_output=True, text=True)
     if r.returncode != 0:
@@ -2930,7 +2930,7 @@ def test_pkcs11():
         return
     mod = '''module pkcs11 {
     library %s
-    token minnow
+    token arremon
     pin 1234
 }
 ''' % lib
@@ -2939,35 +2939,35 @@ def test_pkcs11():
     if not wait_port(p):
         check('pkcs11: server started', False, srv.output()[-300:])
         return
-    out = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:object=web-key RS256 hello-minnow')
+    out = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:object=web-key RS256 hello-arremon')
     sig = out[3:].strip() if out.startswith('OK ') else ''
     check('pkcs11: SoftHSM RSA signature via crypto provider', len(sig) == 512, out[:120])
     if sig:
-        v = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:object=web-key RS256 hello-minnow ' + sig)
+        v = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:object=web-key RS256 hello-arremon ' + sig)
         check('pkcs11: SoftHSM verify accepts signature', v.startswith('OK verified'), v[:120])
         v = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:object=web-key RS256 hello-other ' + sig)
         check('pkcs11: verify rejects tampered data', v.startswith('ERR'), v[:120])
     lst = admin_cmd(srv.sock, 'module list')
     check('pkcs11: module list shows crypto provider', 'pkcs11' in lst and 'crypto pkcs11' in lst, lst)
-    kg = admin_cmd(srv.sock, 'crypto keygen pkcs11 pkcs11:token=minnow;id=05;label=gen-ec EC-P256')
+    kg = admin_cmd(srv.sock, 'crypto keygen pkcs11 pkcs11:token=arremon;id=05;label=gen-ec EC-P256')
     check('pkcs11: keygen creates EC-P256 key pair by token/id URI', kg.startswith('OK '), kg[:120])
-    pk = admin_cmd(srv.sock, 'crypto public-key pkcs11 pkcs11:token=minnow;id=05')
+    pk = admin_cmd(srv.sock, 'crypto public-key pkcs11 pkcs11:token=arremon;id=05')
     pkhex = pk[3:].strip() if pk.startswith('OK ') else ''
     check('pkcs11: public-key exports DER SPKI for generated EC key',
           len(pkhex) == 182 and pkhex.startswith('3059301306072a8648ce3d020106082a8648ce3d030107'), pk[:120])
-    esig = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:token=minnow;id=05 ES256 hello-minnow')
+    esig = admin_cmd(srv.sock, 'crypto sign pkcs11 pkcs11:token=arremon;id=05 ES256 hello-arremon')
     esighex = esig[3:].strip() if esig.startswith('OK ') else ''
     check('pkcs11: ES256 sign with generated HSM key', len(esighex) == 128, esig[:120])
     if esighex:
-        ev = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=minnow;id=05 ES256 hello-minnow ' + esighex)
+        ev = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=arremon;id=05 ES256 hello-arremon ' + esighex)
         check('pkcs11: ES256 verify accepts generated-key signature', ev.startswith('OK verified'), ev[:120])
-        ev2 = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=minnow;id=05 ES256 hello-other ' + esighex)
+        ev2 = admin_cmd(srv.sock, 'crypto verify pkcs11 pkcs11:token=arremon;id=05 ES256 hello-other ' + esighex)
         check('pkcs11: ES256 verify rejects tampered data', ev2.startswith('ERR'), ev2[:120])
     srv.stop()
     # TLS external key (PKCS#11 EC private key) on OpenSSL builds.
     feats = subprocess.run([WS, '--tls-features'], capture_output=True, text=True).stdout
     if 'backend=OpenSSL' not in feats:
-        skip('pkcs11: TLS external EC key handshake', 'requires an OpenSSL build of Minnow')
+        skip('pkcs11: TLS external EC key handshake', 'requires an OpenSSL build of Arremon')
         return
     tlsdir = os.path.join(TMP, 'hsm-tls')
     os.makedirs(tlsdir, exist_ok=True)
@@ -2982,7 +2982,7 @@ def test_pkcs11():
                         capture_output=True, text=True)
     r3 = subprocess.run([ossl, 'pkcs8', '-topk8', '-nocrypt', '-in', ec_key, '-outform', 'DER', '-out', ec_der],
                         capture_output=True, text=True)
-    r4 = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login', '--pin', '1234',
+    r4 = subprocess.run([tool, '--module', lib, '--token-label', 'arremon', '--login', '--pin', '1234',
                          '--write-object', ec_der, '--type', 'privkey', '--id', '02', '--label', 'ec-tls'],
                         env=env, capture_output=True, text=True)
     if r1.returncode or r2.returncode or r3.returncode or r4.returncode:
@@ -2993,7 +2993,7 @@ def test_pkcs11():
     tconf = 'workers 1\n'
     tconf += 'admin_listen @ADMIN@\n'
     tconf += 'module_dir %s\n' % MOD_DIR
-    tconf += 'module pkcs11 {\n    library %s\n    token minnow\n    pin 1234\n}\n' % lib
+    tconf += 'module pkcs11 {\n    library %s\n    token arremon\n    pin 1234\n}\n' % lib
     tconf += 'server {\n'
     tconf += '    tls_listen 127.0.0.1:%d\n' % tp
     tconf += '    server_name localhost\n'
@@ -3006,7 +3006,7 @@ def test_pkcs11():
     for _ in range(40):
         try:
             st, h, b = request(tp, '/', tls=True, timeout=1)
-            ok = (st == 200 and (b'Minnow' in b or b'<!DOCTYPE html>' in b))
+            ok = (st == 200 and (b'Arremon' in b or b'<!DOCTYPE html>' in b))
             if ok:
                 break
         except Exception:
@@ -3026,7 +3026,7 @@ def test_pkcs11():
     r2 = subprocess.run([ossl, 'pkcs8', '-topk8', '-nocrypt', '-in', rsa_key,
                          '-outform', 'DER', '-out', rsa_der],
                         capture_output=True, text=True)
-    r3 = subprocess.run([tool, '--module', lib, '--token-label', 'minnow', '--login',
+    r3 = subprocess.run([tool, '--module', lib, '--token-label', 'arremon', '--login',
                          '--pin', '1234', '--write-object', rsa_der, '--type', 'privkey',
                          '--id', '04', '--label', 'rsa-tls'],
                         env=env, capture_output=True, text=True)
@@ -3036,7 +3036,7 @@ def test_pkcs11():
         return
     trp = free_port()
     trconf = 'workers 1\nadmin_listen @ADMIN@\nmodule_dir %s\n' % MOD_DIR
-    trconf += 'module pkcs11 {\n    library %s\n    token minnow\n    pin 1234\n}\n' % lib
+    trconf += 'module pkcs11 {\n    library %s\n    token arremon\n    pin 1234\n}\n' % lib
     trconf += 'server {\n    tls_listen 127.0.0.1:%d\n' % trp
     trconf += '    server_name localhost\n    tls_cert %s\n' % rsa_crt
     trconf += '    tls_key pkcs11:object=rsa-tls\n    root %s/static\n}\n' % ROOT
@@ -3164,7 +3164,7 @@ server {
     if 'offload=1' not in feats or 'backend=OpenSSL' not in feats:
         skip('tls offload: external-key handshake offload', 'requires an OpenSSL build')
         return
-    if not ossl or not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_crypto.so')):
+    if not ossl or not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_crypto.so')):
         skip('tls offload: external-key handshake offload', 'openssl/test_crypto module unavailable')
         return
     od = os.path.join(TMP, 'tlsoffload')
@@ -3225,7 +3225,7 @@ server {
         sv = slow.get('v', (0, b'', 0))
         check('tls offload: slow HSM sign does not block event loop',
               stf == 200 and fast_elapsed < 0.12 and sv[0] == 200 and
-              (b'Minnow' in sv[1] or b'<!DOCTYPE html>' in sv[1]) and sv[2] >= 0.20,
+              (b'Arremon' in sv[1] or b'<!DOCTYPE html>' in sv[1]) and sv[2] >= 0.20,
               (stf, round(fast_elapsed, 3), sv[0], round(sv[2], 3), sv[1][:40]))
         # TLS 1.2 and 1.3 external-key handshakes both complete through the
         # memory-BIO offload + queue-BIO handoff path.
@@ -3351,7 +3351,7 @@ def test_http2_module_client():
     except ImportError:
         skip('http2 module client', 'python h2 package not installed')
         return
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_http_client.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_http_client.so')):
         check('http2 client: fixture module built', False)
         return
     import re
@@ -3550,7 +3550,7 @@ def test_http2_module_client():
         open(ext, 'w').write('subjectAltName=DNS:localhost,IP:127.0.0.1\n')
         r1 = subprocess.run([ossl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                              '-keyout', ca_key, '-out', ca_crt, '-days', '2',
-                             '-subj', '/CN=MinnowH2TestCA'], capture_output=True)
+                             '-subj', '/CN=ArremonH2TestCA'], capture_output=True)
         r2 = subprocess.run([ossl, 'req', '-newkey', 'rsa:2048', '-nodes',
                              '-keyout', sv_key, '-out', sv_csr, '-subj', '/CN=localhost'],
                             capture_output=True)
@@ -3596,7 +3596,7 @@ def test_http2_module_client():
 
 
 def test_observability_apis():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_obs.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_obs.so')):
         check('observability: fixture module built', False)
         return
     import urllib.parse
@@ -3727,12 +3727,12 @@ server {
     ok_metric_ids = all(st0 == 200 and 'ids' in d for st0, d in mres)
     check('observability: module metrics aggregate across workers on /metrics',
           ok_metric_ids and st == 200 and
-          ('minnow_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in txt and
-          'minnow_module_obs_last_value{module="test_obs"} 7.5' in txt and
-          'minnow_module_obs_latency_seconds_count{module="test_obs",op="hook"} %d' % M in txt and
-          ('minnow_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="0.025"} %d' % M) in txt and
-          'minnow_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="+Inf"} %d' % M in txt,
-          (mres, st, '\n'.join(l for l in txt.splitlines() if 'minnow_module' in l)[:800]))
+          ('arremon_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in txt and
+          'arremon_module_obs_last_value{module="test_obs"} 7.5' in txt and
+          'arremon_module_obs_latency_seconds_count{module="test_obs",op="hook"} %d' % M in txt and
+          ('arremon_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="0.025"} %d' % M) in txt and
+          'arremon_module_obs_latency_seconds_bucket{module="test_obs",op="hook",le="+Inf"} %d' % M in txt,
+          (mres, st, '\n'.join(l for l in txt.splitlines() if 'arremon_module' in l)[:800]))
 
     # --- trace context parsing/generation, spans and upstream injection ---
     trace = 'aa' * 16
@@ -3808,7 +3808,7 @@ server {
     mtxt = mb2.decode('utf-8', 'replace')
     check('observability: SHM arena state and metric counters persist across hot reload',
           rep.startswith('OK') and st == 200 and after == before + 1 and
-          ('minnow_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in mtxt,
+          ('arremon_module_obs_requests_total{module="test_obs",kind="request"} %d' % M) in mtxt,
           (rep, after, before + 1, stm))
     srv.stop()
 
@@ -3826,7 +3826,7 @@ def test_otel():
     start_http_backend(cp, collector)
     mod = '''module otel {
     endpoint http://127.0.0.1:%d/v1/metrics
-    service_name minnow-modprobe
+    service_name arremon-modprobe
     interval_ms 150
     timeout_ms 1000
 }
@@ -3840,7 +3840,7 @@ def test_otel():
         request(p, '/')
     time.sleep(0.7)
     check('otel: collector received OTLP JSON export',
-          len(posts) > 0 and 'resourceMetrics' in posts[-1] and 'minnow-modprobe' in posts[-1] and 'minnow_requests_total' in posts[-1],
+          len(posts) > 0 and 'resourceMetrics' in posts[-1] and 'arremon-modprobe' in posts[-1] and 'arremon_requests_total' in posts[-1],
           (len(posts), posts[-1][:120] if posts else ''))
     srv.stop()
 
@@ -3864,13 +3864,13 @@ module codec_zstd {
 
 
 def test_security_manifest():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')):
         check('security: module built', False)
         return
     d = os.path.join(TMP, 'unsigned')
     os.makedirs(d, exist_ok=True)
-    src = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
-    dst = os.path.join(d, 'libminnow_mod_test_headers.so')
+    src = os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')
+    dst = os.path.join(d, 'libarremon_mod_test_headers.so')
     shutil.copyfile(src, dst)
     conf = '''workers 1
 module_dir %s
@@ -3895,7 +3895,7 @@ server {
 
 def test_signed_manifests():
     ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
-    src = os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')
+    src = os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')
     srcm = src + '.manifest'
     if not (ossl and os.path.exists(src) and os.path.exists(srcm)):
         skip('signature: Ed25519 manifest', 'openssl or test module missing')
@@ -3905,7 +3905,7 @@ def test_signed_manifests():
     trust = os.path.join(d, 'trust')
     os.makedirs(mods, exist_ok=True)
     os.makedirs(trust, exist_ok=True)
-    so = os.path.join(mods, 'libminnow_mod_test_headers.so')
+    so = os.path.join(mods, 'libarremon_mod_test_headers.so')
     shutil.copy(src, so)
     shutil.copy(srcm, so + '.manifest')
     key = os.path.join(d, 'signing.pem')
@@ -4285,7 +4285,7 @@ def h2_get(port, path, timeout=3.0):
 
 
 def test_request_body_phase():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_request_body.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_request_body.so')):
         check('request_body: fixture module built', False)
         return
     try:
@@ -4376,7 +4376,7 @@ def test_request_body_phase():
 
 
 def test_tls_hello_phase():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_tls_hello.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_tls_hello.so')):
         check('tls_hello: fixture module built', False)
         return
     ossl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
@@ -4459,13 +4459,13 @@ server {
             check('tls_hello: ALPN override selects h2 on OpenSSL backend',
                   alpn_a == 'h2' and alpn_alias == 'h2', (alpn_a, alpn_alias))
         else:
-            skip('tls_hello: ALPN override', 'requires an OpenSSL build of Minnow')
+            skip('tls_hello: ALPN override', 'requires an OpenSSL build of Arremon')
     finally:
         srv.stop()
 
 
 def test_stream_phase():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_stream.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_stream.so')):
         check('stream: fixture module built', False)
         return
     sse_port = free_port()
@@ -4684,7 +4684,7 @@ def test_stream_phase():
 
 
 def test_phases_and_kv():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_kv.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_kv.so')):
         check('kv: fixture module built', False)
         return
     bp = free_port()
@@ -4742,7 +4742,7 @@ def test_phases_and_kv():
 
 
 def test_async_modules():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_async.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_async.so')):
         check('async: fixture module built', False)
         return
     bp = free_port()
@@ -4824,8 +4824,8 @@ def test_async_modules():
 
 def test_wasm_module():
     import wasm_asm
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wasm.so')):
-        skip('wasm module', 'libminnow_mod_wasm.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_wasm.so')):
+        skip('wasm module', 'libarremon_mod_wasm.so not built')
         return
     d = os.path.join(TMP, 'wasm')
     os.makedirs(d, exist_ok=True)
@@ -5008,7 +5008,7 @@ def test_wasm_module():
 
 def test_wasmtime_backend():
     """Optional wasmtime/WASI 0.3 component + Proxy-Wasm backend tests."""
-    helper = os.path.join(MOD_DIR, 'libminnow_wasmtime.so')
+    helper = os.path.join(MOD_DIR, 'libarremon_wasmtime.so')
     comp = os.path.join(ROOT, 'build', 'wasm', 'rust-filter.wasm')
     comp_b = os.path.join(ROOT, 'build', 'wasm', 'rust-filter-b.wasm')
     proxy = os.path.join(ROOT, 'build', 'wasm', 'proxy-filter.wasm')
@@ -5016,8 +5016,8 @@ def test_wasmtime_backend():
         skip('wasmtime component backend',
              'optional helper/fixtures not built (run make module-wasmtime)')
         return
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_wasm.so')):
-        skip('wasmtime component backend', 'libminnow_mod_wasm.so not built')
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_wasm.so')):
+        skip('wasmtime component backend', 'libarremon_mod_wasm.so not built')
         return
     try:
         import h2.config as h2config
@@ -5182,7 +5182,7 @@ def test_wasmtime_backend():
 
     log = srv.output()
     check('wasmtime: component log hostcall reaches worker log',
-          'minnow rust component request filter' in log, log[-300:])
+          'arremon rust component request filter' in log, log[-300:])
 
     # Async guest future (host wait-ms) runs off the event loop.
     slow = {}
@@ -5270,7 +5270,7 @@ def test_wasmtime_backend():
               'x-wasm-resp' not in h and 'x-wasm-body' not in hdrs,
               (st, hdrs, h))
         check('wasmtime: component allow log still permits logging',
-              'minnow rust component request filter' in srvc.output(),
+              'arremon rust component request filter' in srvc.output(),
               srvc.output()[-300:])
     else:
         check('wasmtime: capability server started', False, srvc.output()[-400:])
@@ -5722,7 +5722,7 @@ def test_h2_modules():
 
 
 def main():
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')):
         print('MOD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 2
     tests = [test_headers_and_reload, test_admin_module_verbs, test_geoip_module, test_log_http_module, test_lb_policy_module, test_cache_store_module, test_cache_policy_module, test_session_store_module, test_upstream_protocols, test_waf_and_mitm, test_waf_rules_soc, test_auth_basic, test_oidc, test_oidc_browser_flow, test_modsecurity_module, test_coraza_module, test_secret_provider_module,

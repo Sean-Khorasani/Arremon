@@ -1,8 +1,8 @@
-# Minnow
+# Arremon
 
 **A compact, high-performance web server and reverse proxy for modern protocols.**
 
-Minnow is an event-driven web server written in C11 for Linux. It combines
+Arremon is an event-driven web server written in C11 for Linux. It combines
 low-overhead static file delivery with TLS 1.2/1.3, HTTP/2, HTTP/3/QUIC,
 reverse proxy, FastCGI, WebSocket and SSE, response compression, API gateway
 features, runtime control, zero-downtime configuration reloads and an optional
@@ -54,7 +54,7 @@ make TLS_BACKEND=openssl OPENSSL_PREFIX=/path/to/openssl
 The core binary runs without modules. Optional native modules are loaded at
 runtime from `module_dir` when referenced by a configuration block.
 
-`./minnow --tls-features` prints the selected backend and compile-time
+`./arremon --tls-features` prints the selected backend and compile-time
 capabilities:
 
 ```text
@@ -63,11 +63,11 @@ backend=OpenSSL cert_compression_zlib=1 mldsa=1 quic_tls=1 early_data=1 ech=1 mt
 
 ### Run
 
-`./minnow` reads `./minnow.conf` when present or accepts an explicit path:
+`./arremon` reads `./arremon.conf` when present or accepts an explicit path:
 
 ```sh
-./minnow
-./minnow /etc/minnow/minnow.conf
+./arremon
+./arremon /etc/arremon/arremon.conf
 ```
 
 Command-line options:
@@ -96,13 +96,13 @@ index index.html
 
 | Target | Description |
 |---|---|
-| `make` | Build `./minnow` with vendored mbedTLS (stripped by default) |
+| `make` | Build `./arremon` with vendored mbedTLS (stripped by default) |
 | `make TLS_BACKEND=openssl [OPENSSL_PREFIX=...]` | Build with OpenSSL |
 | `make modules` | Build first-party modules and manifests in `build/modules/` |
 | `make module-wasmtime` | Build optional wasmtime component/Proxy-Wasm helper |
 | `make test` | Run the integration and probe suites |
 | `make release` | Build stripped binaries, example bundles, packages and checksums |
-| `make run` | Build and run with `minnow.conf` |
+| `make run` | Build and run with `arremon.conf` |
 | `make install` | Install binary, modules, headers, docs and default config |
 | `make clean` | Remove build artifacts |
 
@@ -115,8 +115,8 @@ blocks is supported, and `include <path|glob>` loads additional files.
 ```nginx
 workers 2
 max_connections 1024
-admin_listen /run/minnow/admin.sock
-log_file /var/log/minnow/access.log
+admin_listen /run/arremon/admin.sock
+log_file /var/log/arremon/access.log
 
 server {
     listen 0.0.0.0:8080
@@ -135,7 +135,7 @@ Key conventions:
   `admin_listen`, `admin_token`, logging, privilege, module search paths and
   TLS offload settings) are global-only.
 - Configuration and module errors fail closed with `path:line` diagnostics.
-- `minnow -t` validates configuration and modules before deployment.
+- `arremon -t` validates configuration and modules before deployment.
 - `--dump-config` prints the effective core configuration and omits raw module
   blocks so module secrets are not exposed.
 
@@ -144,20 +144,20 @@ The complete directive reference with defaults, ranges and examples is in
 
 ## Operations
 
-Minnow exposes a mode-0600 Unix control socket (`/tmp/mfws-admin-<uid>.sock`
+Arremon exposes a mode-0600 Unix control socket (`/tmp/mfws-admin-<uid>.sock`
 by default). The server binary is also the control client:
 
 ```sh
-./minnow status example.com
-./minnow list
-./minnow stats
-./minnow pause example.com       # new requests return 503
-./minnow resume example.com
-./minnow log_level debug
-./minnow cache flush [site]
-./minnow reload [path]
-./minnow module list --json
-./minnow quit
+./arremon status example.com
+./arremon list
+./arremon stats
+./arremon pause example.com       # new requests return 503
+./arremon resume example.com
+./arremon log_level debug
+./arremon cache flush [site]
+./arremon reload [path]
+./arremon module list --json
+./arremon quit
 ```
 
 When `admin_token` is configured, prefix commands with `token <secret>` or set
@@ -176,7 +176,7 @@ capacity planning — are documented in [`docs/OPERATIONS.md`](docs/OPERATIONS.m
 
 ## TLS, PKI and ACME
 
-Minnow supports two TLS backends behind a common internal interface:
+Arremon supports two TLS backends behind a common internal interface:
 
 | Backend | ML-KEM | ML-DSA | OCSP stapling | mTLS/CRL | QUIC/HTTP/3 | ECH | kTLS |
 |---|---|---|---|---|---|---|---|
@@ -196,15 +196,15 @@ a complete SoftHSM, manual CA, local Pebble ACME and active/passive WAF lab.
 
 ## Modules
 
-Minnow supports optional modules loaded from `module_dir` and configured with
+Arremon supports optional modules loaded from `module_dir` and configured with
 `module <name> { ... }` blocks. Supported extension mechanisms:
 
 - **Native modules** — shared libraries compiled against the stable C ABI in
-  `include/minnow/`. Signed/hashed manifests are verified before loading in
+  `include/arremon/`. Signed/hashed manifests are verified before loading in
   workers, and configuration/module reloads use an all-worker staged
   transaction.
 - **WebAssembly filters** — optional `wasm` module with a dependency-free MVP
-  interpreter, WASI 0.3 Component Model backend (`minnow:filter@1.0.0`) and
+  interpreter, WASI 0.3 Component Model backend (`arremon:filter@1.0.0`) and
   Proxy-Wasm compatibility layer, with capability allowlists and resource
   limits.
 - **Sidecars** — `extproc` forwards authorization/policy decisions to an
@@ -236,7 +236,7 @@ starting points:
 
 | Example | Demonstrates |
 |---|---|
-| [`examples/core-only/`](examples/core-only/README.md) | Minnow alone: static site, cache, `/healthz`, `/metrics`, admin socket |
+| [`examples/core-only/`](examples/core-only/README.md) | Arremon alone: static site, cache, `/healthz`, `/metrics`, admin socket |
 | [`examples/with-modules/`](examples/with-modules/README.md) | `auth_basic`, `waf` and `ratelimit_shared` modules |
 | [`examples/proxy-pool-cache/`](examples/proxy-pool-cache/README.md) | `lb_policy least_conn`, `cache_disk` and `cache_policy` |
 | [`examples/embedded-waf/`](examples/embedded-waf/README.md) | In-tree WAF in active/passive modes with an interactive vulnerable app |
@@ -264,12 +264,12 @@ for the full catalog and port map.
 - full and minimal `.deb`/`.rpm` packages when packaging tools are available;
 - `SHA256SUMS` covering archives and packages.
 
-The full packages install `/usr/bin/minnow`, `/etc/minnow/minnow.conf`, the
+The full packages install `/usr/bin/arremon`, `/etc/arremon/arremon.conf`, the
 manual page, modules, manifests and public headers. Minimal packages install
 only the core binary, default configuration and manual page. Use
-`RELEASE_DIR=/path` to choose an output directory, `MINNOW_VARIANT=minimal`
+`RELEASE_DIR=/path` to choose an output directory, `ARREMON_VARIANT=minimal`
 for standalone package builds and `JOBS=N` for build parallelism. A systemd
-unit is provided in `scripts/minnow.service`; minimal and full container
+unit is provided in `scripts/arremon.service`; minimal and full container
 definitions are in `Dockerfile` and `Dockerfile.full`.
 
 ## Testing and benchmarks
@@ -293,7 +293,7 @@ bash examples/third-party-waf/scripts/probe.sh
 
 ## Architecture and source layout
 
-Minnow uses a supervising master process and one or more worker processes.
+Arremon uses a supervising master process and one or more worker processes.
 The master binds listeners, preloads the static cache, supervises workers and
 coordinates transactions without executing module code. Workers run a
 nonblocking event loop, module callbacks and optional offload/background
@@ -302,7 +302,7 @@ caching, gateway and module kernel are implemented in C11 with bounded
 buffers and runtime-dispatched SIMD scanning.
 
 ```text
-include/minnow/   Public module ABI headers
+include/arremon/   Public module ABI headers
 modules/          First-party modules and test fixtures
 src/              Core server, protocols, TLS adapters, crypto and module kernel
 sdk/              WASM WIT world, Rust/JS templates and SDK documentation
@@ -358,8 +358,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the detailed design.
 | [`docs/TESTING.md`](docs/TESTING.md) | Test suites, probes, fuzzing, hardening and release verification |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Benchmark methodology, results and limitations |
 | [`examples/README.md`](examples/README.md) | Example catalog and port map |
-| [`man/minnow.8`](man/minnow.8) | Manual page installed by packages |
-| [`minnow.conf`](minnow.conf) | Annotated default configuration |
+| [`man/arremon.8`](man/arremon.8) | Manual page installed by packages |
+| [`arremon.conf`](arremon.conf) | Annotated default configuration |
 
 ## License
 

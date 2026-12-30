@@ -2,13 +2,13 @@
 """Automatic OCSP stapling probe (tls_ocsp_staple auto, OpenSSL backend).
 
 Generates a temporary CA + leaf certificate whose AIA extension points at a
-local `openssl ocsp` responder, starts Minnow with `tls_ocsp_staple auto` and
+local `openssl ocsp` responder, starts Arremon with `tls_ocsp_staple auto` and
 checks that the fetched OCSP response is stapled (s_client -status reports
 "successful" and "good"). Also verifies that startup fails closed when the
 responder is unreachable.
 
-The OpenSSL-backend Minnow is built on demand (make TLS_BACKEND=openssl) or
-taken from MINNOW_OPENSSL_BIN. Prints OCSP-PASS/OCSP-FAIL lines; exits 0 on
+The OpenSSL-backend Arremon is built on demand (make TLS_BACKEND=openssl) or
+taken from ARREMON_OPENSSL_BIN. Prints OCSP-PASS/OCSP-FAIL lines; exits 0 on
 success, 2 when skipped (no OpenSSL toolchain), 1 on failure.
 """
 import datetime
@@ -51,10 +51,10 @@ def main():
     env = dict(os.environ)
     env['OPENSSL_CONF'] = '/dev/null'
 
-    ws = os.environ.get('MINNOW_OPENSSL_BIN', '')
+    ws = os.environ.get('ARREMON_OPENSSL_BIN', '')
     need_build = not ws or not os.path.exists(ws)
     if not ws:
-        ws = os.path.join(tempfile.gettempdir(), 'minnow-ocsp-openssl')
+        ws = os.path.join(tempfile.gettempdir(), 'arremon-ocsp-openssl')
         if not need_build:
             wt = os.path.getmtime(ws)
             for dp, _dn, fn in os.walk(os.path.join(ROOT, 'src')):
@@ -74,7 +74,7 @@ def main():
             print('OCSP-SKIP could not build the OpenSSL backend')
             return 2
 
-    tmp = tempfile.mkdtemp(prefix='minnow-ocsp-')
+    tmp = tempfile.mkdtemp(prefix='arremon-ocsp-')
     procs = []
     passes = 0
     fails = 0
@@ -97,7 +97,7 @@ def main():
                                   capture_output=True, text=True)
 
         run(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key',
-             '-out', 'ca.crt', '-days', '2', '-subj', '/CN=Minnow OCSP CA'])
+             '-out', 'ca.crt', '-days', '2', '-subj', '/CN=Arremon OCSP CA'])
         run(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key',
              '-out', 'leaf.csr', '-subj', '/CN=localhost'])
         with open(os.path.join(tmp, 'ext.cnf'), 'w') as f:
@@ -129,7 +129,7 @@ def main():
         if resp.poll() is not None:
             return 1
 
-        conf = os.path.join(tmp, 'minnow.conf')
+        conf = os.path.join(tmp, 'arremon.conf')
         with open(conf, 'w') as f:
             f.write('''workers 1
 admin_listen none
@@ -151,7 +151,7 @@ tls_ocsp_staple auto
                 detail = open(srv_log).read()[-160:].replace('\n', ' ')
             except OSError:
                 detail = ''
-            check('minnow started with tls_ocsp_staple auto', False, detail)
+            check('arremon started with tls_ocsp_staple auto', False, detail)
             return 1
         q = subprocess.run([openssl, 's_client', '-connect', '127.0.0.1:%d' % tlsp,
                             '-servername', 'localhost', '-status'],

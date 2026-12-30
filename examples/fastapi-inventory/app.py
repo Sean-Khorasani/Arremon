@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""FastAPI + SQLite inventory API for the Minnow sample.
+"""FastAPI + SQLite inventory API for the Arremon sample.
 
 Real database app: SQLite schema with foreign keys, transactional stock
 adjustments recorded in an audit table, Pydantic validation and REST CRUD.
-The Minnow is the front door (:8086) and proxies /api to this service
+The Arremon is the front door (:8086) and proxies /api to this service
 (127.0.0.1:4002). Run with:
 
     uvicorn app:app --app-dir examples/fastapi-inventory --host 127.0.0.1 --port 4002
@@ -27,7 +27,7 @@ SKU_RE = re.compile(r"^[A-Z0-9][A-Z0-9._-]{1,31}$")
 app = FastAPI(
     title="Parts Bin API",
     version="1.0.0",
-    description="SQLite-backed electronics inventory demo for Minnow.",
+    description="SQLite-backed electronics inventory demo for Arremon.",
 )
 
 

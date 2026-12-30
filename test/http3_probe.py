@@ -8,7 +8,7 @@ POST/large body/concurrent streams, server control SETTINGS and QPACK
 unidirectional streams, Alt-Svc). Backends without QUIC TLS report
 quic_tls=0 and this probe records a passing skip.
 
-Usage: python3 test/http3_probe.py <minnow_binary>
+Usage: python3 test/http3_probe.py <arremon_binary>
 Prints H3-PASS <name> / H3-FAIL <name> lines; exits 0 iff all pass.
 """
 import glob
@@ -31,7 +31,7 @@ CLIENT_SRC = os.path.join(HERE, 'h3_client.c')
 TCP_PORT = 18180
 UDP_PORT = 18181
 
-TMP = tempfile.mkdtemp(prefix='minnow-http3-')
+TMP = tempfile.mkdtemp(prefix='arremon-http3-')
 PASS = []
 FAIL = []
 PROCS = []
@@ -285,7 +285,7 @@ def main():
     wt_proxy_cfg = ''
     udp_port = 0
     wt_module = os.path.join(ROOT_DIR, 'build', 'modules',
-                             'libminnow_mod_wt_proxy.so')
+                             'libarremon_mod_wt_proxy.so')
     if os.path.exists(wt_module):
         usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         usock.bind(('127.0.0.1', 0))
@@ -422,7 +422,7 @@ def main():
 
     # HTTP/3 async module pause/resume, timeout and disconnect cleanup.
     async_mod = os.path.join(ROOT_DIR, 'build', 'modules',
-                             'libminnow_mod_test_async.so')
+                             'libarremon_mod_test_async.so')
     if not (os.path.exists(async_mod) and
             os.path.exists(async_mod + '.manifest')):
         print('H3-SKIP async module tests (build/modules test_async missing)')

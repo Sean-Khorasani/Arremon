@@ -1,5 +1,5 @@
 /* ACME module: RFC 8555 HTTP-01 issuance in background threads + challenge
- * serving through a request filter. Certificates are picked up by Minnow's
+ * serving through a request filter. Certificates are picked up by Arremon's
  * certificate-mtime reload watcher. Supports one or more independent ACME
  * certificate jobs per config (each global `module acme { ... }` block is a
  * job) and optional external certificate keys through any generic crypto
@@ -10,12 +10,12 @@
  *     directory https://acme-v02.api.letsencrypt.org/directory
  *     domain example.com
  *     webroot /var/www/acme
- *     cert /etc/minnow/cert.pem
- *     key /etc/minnow/key.pem            # local key (OR key_provider below)
+ *     cert /etc/arremon/cert.pem
+ *     key /etc/arremon/key.pem            # local key (OR key_provider below)
  *     key_provider pkcs11                # external provider name
  *     key_uri pkcs11:slot=1;id=01        # provider key URI (private key in HSM)
  *     key_alg EC-P256                    # EC-P256/EC-P384/ML-DSA-44/65/87
- *     account_key /etc/minnow/account.pem
+ *     account_key /etc/arremon/account.pem
  *     delay_ms 500
  *     insecure 0|1
  *     ca_file /path/ca.pem
@@ -23,7 +23,7 @@
  *   }
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -303,7 +303,7 @@ static void mod_shutdown(mf_module *m) {
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.acme", .name = "acme", .version = "1.1.0",
+    .id = "org.arremon.acme", .name = "acme", .version = "1.1.0",
     .description = "ACME HTTP-01 certificate client (multi-job, HSM/external crypto-provider keys)",
     .license = "Apache-2.0", .init = mod_init, .shutdown = mod_shutdown,
     .configure = mod_configure

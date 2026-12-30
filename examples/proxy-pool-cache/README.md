@@ -1,13 +1,13 @@
-# Minnow proxy pool + disk response cache
+# Arremon proxy pool + disk response cache
 
 This example demonstrates the provider-hook modules working together behind
 the core reverse proxy:
 
 ```
-client ──► Minnow :8093 ──► /api pool (least_conn)
+client ──► Arremon :8093 ──► /api pool (least_conn)
                               ├── backend A :9111  (Python stdlib)
                               └── backend B :9112  (Python stdlib)
-           cache_disk ────────► /tmp/minnow-proxy-pool-cache/disk-cache/*.mfc
+           cache_disk ────────► /tmp/arremon-proxy-pool-cache/disk-cache/*.mfc
            cache_policy ─────── honor Cache-Control / Set-Cookie / Vary
 ```
 
@@ -31,7 +31,7 @@ sh examples/proxy-pool-cache/start.sh
 #    identical request is served from cache_disk with the same body/count:
 curl -s http://127.0.0.1:8093/api/hello
 curl -s http://127.0.0.1:8093/api/hello
-ls /tmp/minnow-proxy-pool-cache/disk-cache
+ls /tmp/arremon-proxy-pool-cache/disk-cache
 
 # 2) Least-connections pool: two concurrent slow requests go to different
 #    backends (A and B) because least_conn sees the first as active:
@@ -43,23 +43,23 @@ done; wait
 curl -s -H 'Cache-Control: no-cache' 'http://127.0.0.1:8093/api/hello?fresh=1'
 
 # 4) Admin operations and metrics:
-./minnow --admin /tmp/minnow-proxy-pool-cache-admin.sock module list
-./minnow --admin /tmp/minnow-proxy-pool-cache-admin.sock cache flush
+./arremon --admin /tmp/arremon-proxy-pool-cache-admin.sock module list
+./arremon --admin /tmp/arremon-proxy-pool-cache-admin.sock cache flush
 curl -s http://127.0.0.1:8093/metrics | head
 
 sh examples/proxy-pool-cache/stop.sh
 ```
 
-The disk cache directory survives Minnow restarts; remove
-`/tmp/minnow-proxy-pool-cache` or run `cache flush` to clear it. Logs are in
-`/tmp/minnow/proxy-pool-cache*.log`.
+The disk cache directory survives Arremon restarts; remove
+`/tmp/arremon-proxy-pool-cache` or run `cache flush` to clear it. Logs are in
+`/tmp/arremon/proxy-pool-cache*.log`.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `minnow.conf` | Core pool + disk cache + policy configuration |
+| `arremon.conf` | Core pool + disk cache + policy configuration |
 | `backend.py` | Two-instance stdlib JSON backend (`A :9111`, `B :9112`) |
 | `public/index.html` | Demo landing page on `/` |
-| `start.sh` / `stop.sh` | Build/start/stop Minnow and both backends |
+| `start.sh` / `stop.sh` | Build/start/stop Arremon and both backends |
 | `README.md` | This walkthrough |

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end API gateway probe for Minnow.
+"""End-to-end API gateway probe for Arremon.
 
 Exercises API key auth, per-IP/per-API-key rate limiting, HMAC-SHA256 request
 signing, request/response transformations (including proxy upstream headers
 and body replacement), HTTP/2 gateway dispatch, and fail-closed config
-validation. Usage: python3 test/gateway_probe.py <minnow_binary>
+validation. Usage: python3 test/gateway_probe.py <arremon_binary>
 """
 import hashlib
 import hmac
@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 PASS = 0
 FAIL = 0
 
@@ -157,7 +157,7 @@ def wait_port(port, proc):
 
 
 def run_bad_config(conf_text, expect):
-    d = tempfile.mkdtemp(prefix='minnow-gw-bad-')
+    d = tempfile.mkdtemp(prefix='arremon-gw-bad-')
     p = os.path.join(d, 'bad.conf')
     with open(p, 'w') as f:
         f.write(conf_text)
@@ -172,9 +172,9 @@ def run_bad_config(conf_text, expect):
 
 def main():
     if not os.path.isfile(WS):
-        print('missing minnow: ' + WS)
+        print('missing arremon: ' + WS)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-gateway-probe-')
+    tmp = tempfile.mkdtemp(prefix='arremon-gateway-probe-')
     root_a = os.path.join(tmp, 'a')
     root_r = os.path.join(tmp, 'r')
     root_root = os.path.join(tmp, 'root')
@@ -393,7 +393,7 @@ server {
         st, h, b = raw_request(18193, path='/')
         check('sign-missing-401',
               st == 401 and b'missing_signature' in b and
-              'Minnow-Signature' in h.get('www-authenticate', ''),
+              'Arremon-Signature' in h.get('www-authenticate', ''),
               'status=%d headers=%s body=%r' % (st, h, b))
         get_signed_headers = sign_headers('GET', '/', b'')
         st, h, b = raw_request(

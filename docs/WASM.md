@@ -1,6 +1,6 @@
 # WebAssembly Filter Host
 
-The optional `wasm` module hosts sandboxed WebAssembly filters inside Minnow.
+The optional `wasm` module hosts sandboxed WebAssembly filters inside Arremon.
 It is an optional native module: the core binary and `make modules` do not
 link a WebAssembly runtime, and no WASM code runs unless a `module wasm { ... }`
 block is configured.
@@ -11,7 +11,7 @@ The host supports three backend kinds, selected with
 | Backend | Runtime | Primary use |
 |---|---|---|
 | `interpreter` | Built-in dependency-free WebAssembly 1.0 MVP-subset interpreter | Small core `.wasm` filters with no external runtime |
-| `component` | Optional `libminnow_wasmtime.so` helper using wasmtime 49 and WASI 0.3 / Component Model | Multi-language filter components built against `minnow:filter@1.0.0` |
+| `component` | Optional `libarremon_wasmtime.so` helper using wasmtime 49 and WASI 0.3 / Component Model | Multi-language filter components built against `arremon:filter@1.0.0` |
 | `proxy_wasm` | Proxy-Wasm ABI v0.2.x adapter in the optional helper | Existing Proxy-Wasm HTTP header/body filters |
 
 `auto` selects the component backend for Component Model binaries or
@@ -25,14 +25,14 @@ The module is configured at global or site scope. Site blocks override
 
 ```nginx
 module wasm {
-    wasm_path /etc/minnow/filters/filter.wasm
+    wasm_path /etc/arremon/filters/filter.wasm
     backend auto
     fuel 200000
     memory_pages 32
     max_wasm_bytes 1048576
     timeout_ms 5000
     max_instances 4
-    cache_dir /var/cache/minnow/wasm
+    cache_dir /var/cache/arremon/wasm
     allow request_headers request_body response_headers response_body \
           respond kv log time metrics async
 }
@@ -62,7 +62,7 @@ Supported capabilities:
 | `kv` | Shared cross-worker KV get/set/delete/incr |
 | `log` | Host log messages |
 | `time` | Monotonic time |
-| `metrics` | Shared `minnow_module_*` metric updates |
+| `metrics` | Shared `arremon_module_*` metric updates |
 | `async` | Async component `wait-ms` host import |
 
 Capabilities are deny-by-default. Denied host calls return a failure value to
@@ -84,7 +84,7 @@ filters can run without a third-party runtime or toolchain.
   bounds-checked.
 - Each top-level guest call receives a fresh `fuel` budget; call depth is
   bounded.
-- Host imports are restricted to a fixed function table in the `minnow`
+- Host imports are restricted to a fixed function table in the `arremon`
   namespace and are individually gated by `allow`.
 - Guest ABI: optional exports `on_request_headers() -> i32` and
   `on_response_headers() -> i32` return flow values (`0` continue, `1`
@@ -103,15 +103,15 @@ rustup target add wasm32-wasip2 wasm32-unknown-unknown
 make module-wasmtime
 ```
 
-Outputs are written to `build/modules/libminnow_wasmtime.so` and
-`build/wasm/`. `MINNOW_WASMTIME_LIB` can point to an alternate helper
+Outputs are written to `build/modules/libarremon_wasmtime.so` and
+`build/wasm/`. `ARREMON_WASMTIME_LIB` can point to an alternate helper
 location. If the helper is unavailable, interpreter-only configurations
 continue to load; component and Proxy-Wasm configurations fail configuration
 compile with an explicit diagnostic.
 
-### WIT world (`minnow:filter@1.0.0`)
+### WIT world (`arremon:filter@1.0.0`)
 
-The authoritative interface is `sdk/wit/minnow-filter.wit`.
+The authoritative interface is `sdk/wit/arremon-filter.wit`.
 
 Exports (`interface api`) are WASI 0.3 async functions returning
 `result<flow, string>`:
@@ -198,7 +198,7 @@ component hooks use the component timeout/offload path.
 
 ## SDK and examples
 
-- `sdk/wit/minnow-filter.wit` — WIT world for components.
+- `sdk/wit/arremon-filter.wit` — WIT world for components.
 - `sdk/examples/rust-filter/` — Rust component template implementing all hooks,
   async wait, streaming body transforms, KV/log/metrics and response
   replacement.

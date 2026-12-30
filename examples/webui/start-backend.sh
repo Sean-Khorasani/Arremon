@@ -3,7 +3,7 @@
 # Reads ~/.config/opencode/opencode.json (override with OPENCODE_CONFIG).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/webui-backend.log"
 mkdir -p "$LOGDIR"
 

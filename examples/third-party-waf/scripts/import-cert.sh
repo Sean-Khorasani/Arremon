@@ -8,7 +8,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PKCS11_TOOL="${PKCS11_TOOL:-pkcs11-tool}"
 token=$1; id=$2; cert=$3; label=${4:-cert-$id}; pin=${5:-$HSM_PIN}
 [ -f "$cert" ] || { echo "missing certificate $cert" >&2; exit 1; }
-tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tpwaf-cert-XXXXXX")
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/arremon-tpwaf-cert-XXXXXX")
 trap 'rm -rf "$tmpdir"' EXIT
 der="$tmpdir/cert.der"
 if grep -q 'BEGIN CERTIFICATE' "$cert" 2>/dev/null; then

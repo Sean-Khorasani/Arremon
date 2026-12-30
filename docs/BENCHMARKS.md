@@ -1,7 +1,7 @@
-# Minnow Benchmarks
+# Arremon Benchmarks
 
 This document describes the benchmarking methodology, workload matrix and
-measured results for Minnow. The benchmark snapshot was collected with the
+measured results for Arremon. The benchmark snapshot was collected with the
 OpenSSL 4.1.1 zlib release build; the core request path is shared with the
 current release. The matrix covers small and large static files, connection churn, conditional and
 range responses, compression, the API gateway, TLS, HTTP/2, HTTP/3, worker
@@ -18,7 +18,7 @@ The measurements follow established web-server benchmarking practice:
 - **Fair comparison:** access logging is disabled on all servers, document
   roots and payloads are identical, warm-up runs prime caches and
   connections, and repeated rounds are summarized by their median.
-  One-worker nginx and Minnow configurations are compared with the same
+  One-worker nginx and Arremon configurations are compared with the same
   machine and load generators.
 - **Tail latency awareness:** `ab` and `wrk` are closed-loop load generators.
   `wrk --latency` percentiles are reported as observed closed-loop numbers,
@@ -43,11 +43,11 @@ References: <https://www.techempower.com/benchmarks/>,
 - Host: WSL2 x86_64 (`Linux 6.18.33.1-microsoft-standard-WSL2`), Intel
   Core i9-12900K class host, 16 logical CPUs visible.
 - Network: loopback (`127.0.0.1`).
-- Servers: Minnow (OpenSSL 4.1.1 zlib, LTO stripped release build),
+- Servers: Arremon (OpenSSL 4.1.1 zlib, LTO stripped release build),
   nginx 1.24.0, Caddy 2.11.9.
 - Load tools: ApacheBench 2.3 (`ab`), wrk 4.2.0, h2load 1.64.0, and the
   OpenSSL 4.1.1 QUIC client.
-- Minnow configuration: `log_level silent`; nginx: `access_log off`,
+- Arremon configuration: `log_level silent`; nginx: `access_log off`,
   `sendfile on`, `tcp_nopush on`, `tcp_nodelay on`, `keepalive_timeout 65`;
   Caddy: access logging off (default), `auto_https off`, `admin off`.
 - Unless stated, servers use one worker and each scenario is warmed up and
@@ -77,9 +77,9 @@ the same signed request is rejected by the replay cache by design.
 
 ## Results
 
-### Minnow throughput
+### Arremon throughput
 
-Measured with the broad matrix (`bench_matrix.py ./minnow --requests 12000
+Measured with the broad matrix (`bench_matrix.py ./arremon --requests 12000
 --rounds 3 --workers-sweep 1,2,4 --wrk-duration 2`):
 
 | Scenario | Requests/sec | Mean latency |
@@ -128,11 +128,11 @@ remain per worker. Gateway rate-limit buckets and the signing replay cache
 are shared through the control block and persist across config reloads; live
 cache entries follow the selected revalidation policy.
 
-### Minnow vs nginx vs Caddy (HTTP/1.1)
+### Arremon vs nginx vs Caddy (HTTP/1.1)
 
 Equivalent one-worker configurations, logging disabled, identical files:
 
-| Scenario | Minnow | nginx 1.24.0 | Caddy 2.11.9 | Minnow vs nginx | Minnow vs Caddy |
+| Scenario | Arremon | nginx 1.24.0 | Caddy 2.11.9 | Arremon vs nginx | Arremon vs Caddy |
 |---|---:|---:|---:|---:|---:|
 | Static 1 KiB c=1 | 31,566 | 30,699 | 14,174 | 1.03x | 2.23x |
 | Static 1 KiB c=20 | 359,720 | 172,686 | 110,860 | 2.08x | 3.24x |
@@ -146,14 +146,14 @@ Equivalent one-worker configurations, logging disabled, identical files:
 | 304 conditional c=20 | 227,327 | 143,749 | 103,091 | 1.58x | 2.21x |
 
 A single `ab` process becomes CPU-bound on the loopback 1 MiB path (the
-client consumes about one full CPU core while the Minnow worker uses less
+client consumes about one full CPU core while the Arremon worker uses less
 than a third of a core), so its request rate measures the load generator
 rather than server capacity and varies by several percent between runs.
 The non-client-bound comparison uses four concurrent `ab -c8` clients
-(32 total connections): Minnow measures 25,257 req/s versus nginx 21,682
+(32 total connections): Arremon measures 25,257 req/s versus nginx 21,682
 req/s (1.16x) and Caddy 7,882 req/s (3.20x). A multi-threaded
 `wrk -t4 -c8 -d2s` run on the same 1 MiB file measured 26,151 req/s versus
-nginx 23,021 req/s (1.14x). Minnow leads all tested non-client-bound
+nginx 23,021 req/s (1.14x). Arremon leads all tested non-client-bound
 HTTP/1.1 comparisons.
 
 ### HTTP/2 and HTTP/3
@@ -162,7 +162,7 @@ Protocol benchmarks use `h2load` for HTTP/2 and the OpenSSL 4.1.1 QUIC client
 for HTTP/3 (8 concurrent streams per connection). HTTP/2 results are medians
 of 3 rounds:
 
-| Scenario | Minnow | nginx H2 TLS | Minnow vs nginx |
+| Scenario | Arremon | nginx H2 TLS | Arremon vs nginx |
 |---|---:|---:|---:|
 | HTTP/2 cleartext (h2c), 1 KiB, c=20 | 282,172 req/s | — | — |
 | HTTP/2 TLS (ALPN h2), 1 KiB, c=20 | 237,658 req/s | 131,038 req/s | 1.81x |
@@ -173,34 +173,34 @@ of 3 rounds:
 
 HTTP/3 over QUIC, one connection with 8 concurrent GET streams (one worker):
 
-| Scenario | Minnow | Caddy H3 | Minnow vs Caddy |
+| Scenario | Arremon | Caddy H3 | Arremon vs Caddy |
 |---|---:|---:|---:|
 | 1 KiB | 63,203 req/s | 32,230 req/s | 1.96x |
 | 64 KiB | 11,218 req/s (702.9 MiB/s) | 8,563 req/s (536.2 MiB/s) | 1.31x |
 | 1 MiB | 780 req/s (780.0 MiB/s) | 685 req/s (685.1 MiB/s) | 1.14x |
 
-HTTP/3 over QUIC, four-worker Minnow against Caddy, eight concurrent
+HTTP/3 over QUIC, four-worker Arremon against Caddy, eight concurrent
 connections with 8 streams each:
 
-| Scenario | Minnow | Caddy H3 | Minnow vs Caddy |
+| Scenario | Arremon | Caddy H3 | Arremon vs Caddy |
 |---|---:|---:|---:|
 | 1 KiB | 147,718 req/s | 46,123 req/s | 3.20x |
 | 64 KiB | 22,425 req/s (1,405.0 MiB/s) | 15,634 req/s (979.1 MiB/s) | 1.44x |
 | 1 MiB | 1,566 req/s (1,566.6 MiB/s) | 1,037 req/s (1,037.0 MiB/s) | 1.51x |
 
-Minnow batches UDP output with Linux UDP GSO (falling back to per-datagram
+Arremon batches UDP output with Linux UDP GSO (falling back to per-datagram
 sends when unavailable) and prioritizes retransmissions ahead of
 flow-control-blocked new data, which keeps single-connection large-file
 throughput high without stalling under loss. Caddy's Go QUIC stack uses
-multiple CPU cores for a single connection while a single-connection Minnow
-run uses one worker on one core; Minnow still leads the tested single- and
+multiple CPU cores for a single connection while a single-connection Arremon
+run uses one worker on one core; Arremon still leads the tested single- and
 multi-connection HTTP/3 cases. These HTTP/3 numbers are loopback
 measurements and vary with host scheduling and connection-to-worker
 placement.
 
 ### Compression: dynamic gzip versus sidecars
 
-Minnow includes its own gzip implementation. Optional dynamic Brotli and
+Arremon includes its own gzip implementation. Optional dynamic Brotli and
 Zstandard codecs are provided by the `codec_brotli` and `codec_zstd` modules,
 which load system codec libraries at runtime; precompressed `.br`/`.zst`
 sidecars remain available without those modules. On the same 64 KiB text
@@ -271,13 +271,13 @@ are intended as a regression smoke signal, not a server-capacity comparison.
   multi-thread `wrk` results provide non-client-bound server comparisons.
 - nginx 1.24.0 in this environment has no HTTP/3 module, so HTTP/3 comparison
   uses Caddy. Caddy's QUIC implementation uses multiple CPU cores for a single
-  connection while a single-connection Minnow run uses one worker per core.
+  connection while a single-connection Arremon run uses one worker per core.
 - HTTP/3 single-connection benchmarks use one QUIC connection with 8 streams;
   the multi-connection table uses 8 connections against four workers. Neither
   covers WAN loss/latency behavior, and multiple-client throughput varies
   with connection-to-worker placement and host scheduling.
 - Proxy/FastCGI results depend on the test backend processes and are not
-  representative of Minnow core throughput.
+  representative of Arremon core throughput.
 - The fully static mbedTLS release resolves user/group names from local
   `/etc/passwd` and `/etc/group` files rather than loadable NSS modules;
   numeric uid/gid values are also accepted.

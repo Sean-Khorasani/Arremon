@@ -3,7 +3,7 @@
 # 127.0.0.1:4001 (/events, /api/state, /api/health).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/sse-dashboard-backend.log"
 mkdir -p "$LOGDIR"
 

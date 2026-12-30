@@ -3,32 +3,32 @@
 #
 #   sh start.sh          # classical algorithms (mbedTLS or OpenSSL backend)
 #   sh start.sh pq       # classical + ML-DSA-44/65/87 dual certs
-#                        # (requires Minnow built with OpenSSL >= 3.5)
+#                        # (requires Arremon built with OpenSSL >= 3.5)
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/tls_pq_demo.log"
-SOCK=/tmp/minnow-tls-pq-admin.sock
+SOCK=/tmp/arremon-tls-pq-admin.sock
 MODE=${1:-classical}
 case "$MODE" in
-    classical) CONF="$HERE/minnow.conf" ;;
-    pq)        CONF="$HERE/minnow-pq.conf" ;;
+    classical) CONF="$HERE/arremon.conf" ;;
+    pq)        CONF="$HERE/arremon-pq.conf" ;;
     *) echo "usage: $0 [classical|pq]" >&2; exit 2 ;;
 esac
 mkdir -p "$LOGDIR"
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 
 # When the linked OpenSSL supports RFC 8879 zlib certificate compression,
 # generate a runtime copy of the config under /tmp with tls_cert_compression 1
 # on every TLS server block (tracked configs stay portable to all builds).
-if "$ROOT/minnow" --tls-features 2>/dev/null | grep -q 'cert_compression_zlib=1'; then
-    RUN_CONF="/tmp/minnow/tls_pq_demo_$(basename "$CONF")"
-    mkdir -p /tmp/minnow
+if "$ROOT/arremon" --tls-features 2>/dev/null | grep -q 'cert_compression_zlib=1'; then
+    RUN_CONF="/tmp/arremon/tls_pq_demo_$(basename "$CONF")"
+    mkdir -p /tmp/arremon
     python3 - "$CONF" "$RUN_CONF" "$HERE" <<'PYEOF'
 import sys
 src, dst, here = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -61,7 +61,7 @@ fi
 fuser -k 8094/tcp 8444/tcp >/dev/null 2>&1 || true
 sleep 0.3
 rm -f "$SOCK"
-setsid nohup "$ROOT/minnow" "$CONF" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$CONF" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do
@@ -70,7 +70,7 @@ while [ "$i" -lt 40 ]; do
             https://ecdsa.local:8444/ >/dev/null 2>&1; then
         if [ "$MODE" = pq ]; then
             if ! grep -q 'pq_auth=1' "$LOG"; then
-                echo "minnow-pq.conf needs an OpenSSL >= 3.5 backend (ML-DSA)." >&2
+                echo "arremon-pq.conf needs an OpenSSL >= 3.5 backend (ML-DSA)." >&2
                 echo "Build it with:" >&2
                 echo "  make clean && make TLS_BACKEND=openssl OPENSSL_PREFIX=\$HOME/.local/openssl-4.1.1" >&2
                 tail -10 "$LOG" >&2 || true
@@ -109,10 +109,10 @@ while [ "$i" -lt 40 ]; do
         echo "  probe:    sh $HERE/probe.sh $MODE"
         echo "  logs:     tail -f $LOG"
         echo "  runtime logging (workers=2, shared, via --admin socket):"
-        echo "    $ROOT/minnow --admin $SOCK log_level debug"
-        echo "    $ROOT/minnow --admin $SOCK log_format json"
-        echo "    $ROOT/minnow --admin $SOCK log_level"
-        echo "    $ROOT/minnow --admin $SOCK status ecdsa.local"
+        echo "    $ROOT/arremon --admin $SOCK log_level debug"
+        echo "    $ROOT/arremon --admin $SOCK log_format json"
+        echo "    $ROOT/arremon --admin $SOCK log_level"
+        echo "    $ROOT/arremon --admin $SOCK status ecdsa.local"
         exit 0
     fi
     i=$((i + 1))

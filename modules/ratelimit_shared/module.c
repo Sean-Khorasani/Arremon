@@ -14,7 +14,7 @@
  *   namespace <ns>           shared KV namespace (default ratelimit)
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -280,7 +280,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.ratelimit_shared",
+    .id = "org.arremon.ratelimit_shared",
     .name = "ratelimit_shared",
     .version = "1.0.0",
     .description = "cross-worker shared fixed-window rate limiter",

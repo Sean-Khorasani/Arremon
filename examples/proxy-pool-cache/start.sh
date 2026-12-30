@@ -1,23 +1,23 @@
 #!/bin/sh
-# Start two backends + Minnow proxy pool/disk-cache demo on :8093.
+# Start two backends + Arremon proxy pool/disk-cache demo on :8093.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/proxy-pool-cache.log"
-ADMIN=/tmp/minnow-proxy-pool-cache-admin.sock
-CACHE=/tmp/minnow-proxy-pool-cache
+ADMIN=/tmp/arremon-proxy-pool-cache-admin.sock
+CACHE=/tmp/arremon-proxy-pool-cache
 mkdir -p "$LOGDIR"
 
-BIN="${MINNOW_BIN:-$ROOT/minnow}"
+BIN="${ARREMON_BIN:-$ROOT/arremon}"
 if [ ! -x "$BIN" ]; then
-    echo "building core Minnow binary..."
+    echo "building core Arremon binary..."
     make -C "$ROOT" >/dev/null
-    BIN="$ROOT/minnow"
+    BIN="$ROOT/arremon"
 fi
 missing=0
 for m in lb_policy cache_disk cache_policy; do
-    [ -f "$ROOT/build/modules/libminnow_mod_$m.so" ] || missing=1
+    [ -f "$ROOT/build/modules/libarremon_mod_$m.so" ] || missing=1
 done
 if [ "$missing" = 1 ]; then
     echo "building first-party modules..."
@@ -48,7 +48,7 @@ if [ "$i" -ge 40 ]; then
     exit 1
 fi
 
-setsid nohup "$BIN" "$HERE/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$BIN" "$HERE/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do
@@ -64,7 +64,7 @@ while [ "$i" -lt 40 ]; do
     fi
     i=$((i + 1)); sleep 0.25
 done
-echo "proxy-pool-cache Minnow failed to start (see $LOG)" >&2
+echo "proxy-pool-cache Arremon failed to start (see $LOG)" >&2
 tail -25 "$LOG" >&2 || true
 sh "$HERE/stop.sh" >/dev/null 2>&1 || true
 exit 1

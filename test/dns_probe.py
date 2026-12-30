@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Backend DNS resolution probe (hostname routes + cached resolver).
 
-Starts proxy and FastCGI backends on 127.0.0.1, configures Minnow routes with
+Starts proxy and FastCGI backends on 127.0.0.1, configures Arremon routes with
 `localhost:<port>` hostnames, and verifies both routes work. Also verifies an
 unresolvable hostname is rejected fail-closed at config load and malformed
 numeric IP literals are not treated as hostnames.
 
-Usage: python3 test/dns_probe.py <minnow_binary>
+Usage: python3 test/dns_probe.py <arremon_binary>
 """
 import os
 import signal
@@ -16,14 +16,14 @@ import sys
 import tempfile
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(HERE)
 PROXY_PORT = 18260
 FCGI_PORT = 18261
 HTTP_PORT = 18262
 
-TMP = tempfile.mkdtemp(prefix='minnow-dns-')
+TMP = tempfile.mkdtemp(prefix='arremon-dns-')
 PASS = []
 FAIL = []
 PROCS = []

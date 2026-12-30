@@ -6,7 +6,7 @@ HTTP/1.1 keep-alive throughput with `ab` (`-k -n requests -c concurrency`).
 Prints COMPARE-PASS/COMPARE-SKIP/COMPARE-RESULT lines; exits nonzero if a
 selected server fails to start or benchmark.
 
-Usage: python3 test/compare_probe.py ./minnow [--requests N] [--concurrency C]
+Usage: python3 test/compare_probe.py ./arremon [--requests N] [--concurrency C]
 """
 import argparse
 import os
@@ -98,21 +98,21 @@ def run_ab(port, n, c):
     return rps, mean
 
 
-def bench_minnow(ws, root, port, n, c, tmp):
-    conf = os.path.join(tmp, 'minnow.conf')
+def bench_arremon(ws, root, port, n, c, tmp):
+    conf = os.path.join(tmp, 'arremon.conf')
     with open(conf, 'w') as f:
         f.write('workers 1\nadmin_listen none\n'
                 'server {\n  listen 127.0.0.1:%d\n  root %s\n'
                 '  log_level silent\n}\n' %
                 (port, root))
-    log = open(os.path.join(tmp, 'minnow.log'), 'wb')
+    log = open(os.path.join(tmp, 'arremon.log'), 'wb')
     proc = subprocess.Popen([ws, conf], stdout=log, stderr=log,
                             start_new_session=True)
     try:
         if not wait_port(port, proc):
-            raise RuntimeError('minnow failed to start')
+            raise RuntimeError('arremon failed to start')
         rps, mean = run_ab(port, n, c)
-        ok('minnow', 'rps=%.0f mean_ms=%.2f' % (rps, mean))
+        ok('arremon', 'rps=%.0f mean_ms=%.2f' % (rps, mean))
         return rps, mean
     finally:
         stop(proc, port)
@@ -204,10 +204,10 @@ def bench_caddy(root, port, n, c, tmp):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--requests', type=int, default=2000)
     ap.add_argument('--concurrency', type=int, default=20)
-    ap.add_argument('--minnow-port', type=int, default=18210)
+    ap.add_argument('--arremon-port', type=int, default=18210)
     ap.add_argument('--nginx-port', type=int, default=18211)
     ap.add_argument('--caddy-port', type=int, default=18212)
     args = ap.parse_args()
@@ -215,7 +215,7 @@ def main():
     if not os.path.isfile(ws):
         bad('binary-present', ws)
         return 1
-    tmp = tempfile.mkdtemp(prefix='minnow-compare-')
+    tmp = tempfile.mkdtemp(prefix='arremon-compare-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'wb') as f:
@@ -223,11 +223,11 @@ def main():
     results = {}
     try:
         try:
-            results['minnow'] = bench_minnow(ws, root, args.minnow_port,
+            results['arremon'] = bench_arremon(ws, root, args.arremon_port,
                                              args.requests, args.concurrency,
                                              tmp)
         except Exception as e:
-            bad('minnow', str(e)[:250])
+            bad('arremon', str(e)[:250])
         for name, fn, port in (('nginx', bench_nginx, args.nginx_port),
                                ('caddy', bench_caddy, args.caddy_port)):
             try:
@@ -236,20 +236,20 @@ def main():
                     results[name] = r
             except Exception as e:
                 bad(name, str(e)[:250])
-        if 'minnow' in results and 'nginx' in results and results['nginx'][0] > 0:
-            ratio = results['minnow'][0] / results['nginx'][0]
-            print('COMPARE-RESULT minnow_vs_nginx=%.3fx (minnow=%.0f rps, '
-                  'nginx=%.0f rps)' % (ratio, results['minnow'][0],
+        if 'arremon' in results and 'nginx' in results and results['nginx'][0] > 0:
+            ratio = results['arremon'][0] / results['nginx'][0]
+            print('COMPARE-RESULT arremon_vs_nginx=%.3fx (arremon=%.0f rps, '
+                  'nginx=%.0f rps)' % (ratio, results['arremon'][0],
                                        results['nginx'][0]), flush=True)
             ok('ratio-vs-nginx', '%.3fx' % ratio)
-        if 'minnow' in results and 'caddy' in results and results['caddy'][0] > 0:
-            ratio = results['minnow'][0] / results['caddy'][0]
-            print('COMPARE-RESULT minnow_vs_caddy=%.3fx (minnow=%.0f rps, '
-                  'caddy=%.0f rps)' % (ratio, results['minnow'][0],
+        if 'arremon' in results and 'caddy' in results and results['caddy'][0] > 0:
+            ratio = results['arremon'][0] / results['caddy'][0]
+            print('COMPARE-RESULT arremon_vs_caddy=%.3fx (arremon=%.0f rps, '
+                  'caddy=%.0f rps)' % (ratio, results['arremon'][0],
                                        results['caddy'][0]), flush=True)
             ok('ratio-vs-caddy', '%.3fx' % ratio)
     finally:
-        for p in (args.minnow_port, args.nginx_port, args.caddy_port):
+        for p in (args.arremon_port, args.nginx_port, args.caddy_port):
             subprocess.run(['fuser', '-k', '%d/tcp' % p],
                            stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)

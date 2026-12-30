@@ -43,7 +43,7 @@ cfg = {
     "retryAfter": {"authz": 1, "order": 1},
     "keyAlgorithm": "ecdsa",
     "profiles": {
-      "default": {"description": "Minnow HSM lab demo CA profile", "validityPeriod": 7776000},
+      "default": {"description": "Arremon HSM lab demo CA profile", "validityPeriod": 7776000},
       "shortlived": {"description": "Short-lived test profile", "validityPeriod": 518400}
     }
   }

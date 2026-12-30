@@ -20,7 +20,7 @@
  *   no_pool 0|1            disable connection pooling
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -484,7 +484,7 @@ static void mod_shutdown(mf_module *m) { free(m); }
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.httpclient", .name = "test_http_client",
+    .id = "org.arremon.test.httpclient", .name = "test_http_client",
     .version = "1.0.0",
     .description = "fixture for host HTTP/2 streaming module client",
     .license = "MIT", .flags = 0, .init = mod_init, .shutdown = mod_shutdown,

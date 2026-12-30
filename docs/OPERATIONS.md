@@ -1,18 +1,18 @@
 # Operations Guide
 
 This guide covers runtime control, reload behavior, logging, process
-supervision and production deployment for Minnow. Configuration directives are
+supervision and production deployment for Arremon. Configuration directives are
 documented in [`CONFIG.md`](CONFIG.md); architecture and module lifecycle are
 described in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Runtime control
 
-Minnow exposes a mode-0600 Unix admin socket at
+Arremon exposes a mode-0600 Unix admin socket at
 `/tmp/mfws-admin-<uid>.sock` by default. Configure a stable path in
 production:
 
 ```nginx
-admin_listen /run/minnow/admin.sock
+admin_listen /run/arremon/admin.sock
 # admin_listen none      # disable runtime control
 ```
 
@@ -21,41 +21,41 @@ The server binary is also the control client. Select a socket with
 default:
 
 ```sh
-./minnow ping
-./minnow list
-./minnow status example.com
-./minnow stats
-./minnow conns
-./minnow pause example.com
-./minnow resume example.com
-./minnow drain example.com
-./minnow undrain example.com
-./minnow log_level debug
-./minnow log_format json
-./minnow cache flush [site]
-./minnow acme list
-./minnow acme clear
-./minnow reload [path]
-./minnow quit
+./arremon ping
+./arremon list
+./arremon status example.com
+./arremon stats
+./arremon conns
+./arremon pause example.com
+./arremon resume example.com
+./arremon drain example.com
+./arremon undrain example.com
+./arremon log_level debug
+./arremon log_format json
+./arremon cache flush [site]
+./arremon acme list
+./arremon acme clear
+./arremon reload [path]
+./arremon quit
 ```
 
 Module administration is available through the same socket:
 
 ```sh
-./minnow module list [--json]
-./minnow module info <name|id>
-./minnow module validate <path>
-./minnow module load <path>
-./minnow module unload <name>
-./minnow module reload [config-path]
-./minnow module reload <name> <path>
+./arremon module list [--json]
+./arremon module info <name|id>
+./arremon module validate <path>
+./arremon module load <path>
+./arremon module unload <name>
+./arremon module reload [config-path]
+./arremon module reload <name> <path>
 ```
 
 If `admin_token <secret>` is configured, prefix every command with
 `token <secret> `, for example:
 
 ```sh
-./minnow --admin /run/minnow/admin.sock token "$MF_ADMIN_TOKEN" stats
+./arremon --admin /run/arremon/admin.sock token "$MF_ADMIN_TOKEN" stats
 ```
 
 The CLI also reads `MF_ADMIN_TOKEN` from the environment so the secret does
@@ -73,8 +73,8 @@ reloads.
 ### Zero-downtime configuration reload
 
 ```sh
-./minnow reload
-./minnow --admin /run/minnow/admin.sock reload /etc/minnow/minnow.conf
+./arremon reload
+./arremon --admin /run/arremon/admin.sock reload /etc/arremon/arremon.conf
 ```
 
 Workers validate and apply the new configuration at a safe point in the event
@@ -98,7 +98,7 @@ the previous configuration active across all workers.
 
 Point `tls_cert`, `tls_key`, `tls_crl`, `tls_client_ca` and related paths at
 files that are replaced atomically (for example symlinks into a versioned
-directory). Minnow replaces TLS contexts for new connections while existing
+directory). Arremon replaces TLS contexts for new connections while existing
 connections finish with the previous context.
 
 The master periodically checks the certificate file metadata for the site
@@ -160,17 +160,17 @@ metrics_path /metrics
 
 - `health_path` returns JSON with `200` while running and `503` while paused
   or draining.
-- `metrics_path` exposes Prometheus text metrics including `minnow_up`,
-  `minnow_workers`, `minnow_build_info`, request/status/byte/connection
+- `metrics_path` exposes Prometheus text metrics including `arremon_up`,
+  `arremon_workers`, `arremon_build_info`, request/status/byte/connection
   counters, request-duration histograms, per-route counters and
-  `minnow_module_*` series registered by modules.
+  `arremon_module_*` series registered by modules.
 
 The endpoints bypass pause/redirect/response transforms and remain subject to
 API gateway authentication and rate limits.
 
 ### Tracing
 
-Minnow accepts W3C `traceparent`/`tracestate` request headers, generates a
+Arremon accepts W3C `traceparent`/`tracestate` request headers, generates a
 request trace context when absent and propagates it to proxy/FastCGI
 upstreams. Modules can create child spans and attach attributes through the
 host tracing API; the `otel` module can export metrics through OTLP/HTTP JSON.
@@ -179,8 +179,8 @@ host tracing API; the `otel` module can export metrics through OTLP/HTTP JSON.
 
 ### systemd
 
-The repository includes `scripts/minnow.service` with readiness notification
-and `SIGHUP` log reopen support. Set `NOTIFY_SOCKET` through systemd; Minnow
+The repository includes `scripts/arremon.service` with readiness notification
+and `SIGHUP` log reopen support. Set `NOTIFY_SOCKET` through systemd; Arremon
 sends `READY=1` after startup, `RELOADING=1`/`READY=1` around reloads and
 `STOPPING=1` during graceful shutdown without linking `libsystemd`.
 
@@ -205,7 +205,7 @@ directories).
 
 ### Graceful shutdown
 
-`SIGTERM`, `SIGINT`, `SIGUSR1` and `minnow quit` initiate graceful shutdown.
+`SIGTERM`, `SIGINT`, `SIGUSR1` and `arremon quit` initiate graceful shutdown.
 Workers stop accepting new requests and drain in-flight work up to
 `shutdown_grace` seconds (default `10`) before termination. `SIGHUP` reopens
 log files and does not reload configuration.

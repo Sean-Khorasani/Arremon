@@ -1,10 +1,10 @@
 #!/bin/sh
-# Start the chat frontend/front door: Minnow on :8080 serving
+# Start the chat frontend/front door: Arremon on :8080 serving
 # frontend/dist statically and proxying /api to the Node backend (:3999).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/webui-frontend.log"
 mkdir -p "$LOGDIR"
 
@@ -17,15 +17,15 @@ if [ ! -f "$HERE/frontend/dist/index.html" ]; then
   (cd "$HERE/frontend" && npm ci --no-audit --no-fund && npm run build)
 fi
 
-if [ ! -x "$ROOT/minnow" ]; then
-  echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+  echo "building arremon..."
   make -C "$ROOT" >/dev/null
 fi
 
 fuser -k 8080/tcp 2>/dev/null || true
 sleep 0.3
 
-setsid nohup "$ROOT/minnow" "$HERE/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$HERE/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do

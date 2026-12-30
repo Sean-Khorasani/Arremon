@@ -4,7 +4,7 @@
  * Maps an SNI name to another loaded site and/or forces an ALPN protocol the
  * client offered (ALPN override is honored by the OpenSSL backend). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,7 +141,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.tlshello", .name = "test_tls_hello",
+    .id = "org.arremon.test.tlshello", .name = "test_tls_hello",
     .version = "1.0.0", .description = "test TLS_HELLO phase fixture",
     .license = "MIT", .flags = 0, .init = mod_init, .shutdown = mod_shutdown,
     .configure = NULL

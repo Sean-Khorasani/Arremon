@@ -1,12 +1,12 @@
 [package]
-name = "minnow-wasmtime"
+name = "arremon-wasmtime"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Optional wasmtime/WASI 0.3 Component Model and Proxy-Wasm helper for Minnow's wasm module"
+description = "Optional wasmtime/WASI 0.3 Component Model and Proxy-Wasm helper for Arremon's wasm module"
 
 [lib]
-name = "minnow_wasmtime"
+name = "arremon_wasmtime"
 crate-type = ["cdylib"]
 
 [dependencies]

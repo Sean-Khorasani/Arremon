@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "minnow-proxy-wasm-filter"
+name = "arremon-proxy-wasm-filter"
 version = "0.1.0"

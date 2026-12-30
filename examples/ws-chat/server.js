@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* ws-chat backend — raw RFC 6455 frame server, zero npm dependencies.
  *
- * Minnow terminates the HTTP upgrade and sends this server
+ * Arremon terminates the HTTP upgrade and sends this server
  * one preamble line:  MFWS/1 <target> <client>\n
  * After that the connection carries WebSocket frames only. Clients are
  * masked (RFC 6455); server frames are unmasked. Rooms/history live in RAM.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-worker pre-fork cache preload probe.
 
-Starts Minnow with workers 2 and a small static root, waits for startup,
+Starts Arremon with workers 2 and a small static root, waits for startup,
 then removes every file from the root before sending any request. With
 pre-fork cache preloading the inherited copy-on-write cache entries are
 served by every worker despite the removed backing files (cache_revalidate
@@ -19,7 +19,7 @@ import time
 
 WS = sys.argv[1]
 PORT = 18160
-TMP = tempfile.mkdtemp(prefix='minnow-cache-')
+TMP = tempfile.mkdtemp(prefix='arremon-cache-')
 ROOT = os.path.join(TMP, 'root')
 PROC = None
 FAIL = []

@@ -6,7 +6,7 @@ wrk (when installed) and performs N live config/module reloads with a
 continuous client checking for failed requests. Compares results against
 test/module_bench_gates.json.
 
-Usage: python3 test/module_bench_gate.py ./minnow [--cycles N]
+Usage: python3 test/module_bench_gate.py ./arremon [--cycles N]
                                          [--duration S] [--quick]
 """
 import argparse
@@ -135,7 +135,7 @@ def measure(wrk, binary, tmp, module_extra, port, duration):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default=os.path.join(ROOT, 'minnow'))
+    ap.add_argument('binary', nargs='?', default=os.path.join(ROOT, 'arremon'))
     ap.add_argument('--gates', default=os.path.join(ROOT, 'test',
                                                     'module_bench_gates.json'))
     ap.add_argument('--duration', type=int, default=2)
@@ -144,12 +144,12 @@ def main():
     args = ap.parse_args()
     gates = json.load(open(args.gates))
     wrk = shutil.which('wrk')
-    tmp = tempfile.mkdtemp(prefix='minnow-modbench-')
+    tmp = tempfile.mkdtemp(prefix='arremon-modbench-')
     www = os.path.join(tmp, 'www')
     os.makedirs(www)
     open(os.path.join(www, 'index.html'), 'wb').write(b'x' * 1024)
     # Header-only module fixture.
-    if not os.path.exists(os.path.join(MOD_DIR, 'libminnow_mod_test_headers.so')):
+    if not os.path.exists(os.path.join(MOD_DIR, 'libarremon_mod_test_headers.so')):
         bad('module-fixture-built', 'run make modules first')
         print('module bench gate: %d passed, %d failed' % (PASS, FAIL))
         return 1

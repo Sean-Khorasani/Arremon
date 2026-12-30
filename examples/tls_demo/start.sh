@@ -1,21 +1,21 @@
 #!/bin/sh
-# Start the HTTPS + SNI demo on https://127.0.0.1:8443/ (one Minnow process).
+# Start the HTTPS + SNI demo on https://127.0.0.1:8443/ (one Arremon process).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/tls_demo.log"
 mkdir -p "$LOGDIR"
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 sh "$HERE/gen-certs.sh"
 
 fuser -k 8443/tcp 2>/dev/null || true
 sleep 0.3
-setsid nohup "$ROOT/minnow" "$HERE/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$HERE/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do

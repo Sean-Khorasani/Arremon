@@ -2,11 +2,11 @@
 """Async access-log, JSON escaping/latency and log rotation probe.
 
 Self-contained: writes temporary configs/log files under a temp dir, starts
-isolated Minnow instances on ephemeral ports, and verifies log_file config
+isolated Arremon instances on ephemeral ports, and verifies log_file config
 validation, valid JSON with latency fields, SIGHUP rotation, and that the
 event loop stays responsive when the log destination (stderr pipe) blocks.
 
-Usage: python3 test/logging_probe.py <minnow_binary>
+Usage: python3 test/logging_probe.py <arremon_binary>
 """
 import json
 import os
@@ -23,7 +23,7 @@ WS = sys.argv[1]
 PASS = []
 FAIL = []
 PROCS = []
-TMP = tempfile.mkdtemp(prefix='minnow-log-')
+TMP = tempfile.mkdtemp(prefix='arremon-log-')
 SEQ = [0]
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render Minnow configs and shell URI variables from config.env + slots.tsv."""
+"""Render Arremon configs and shell URI variables from config.env + slots.tsv."""
 import os
 import re
 import shlex
@@ -120,16 +120,16 @@ waf_rules_raw = Path(os.environ["WAF_RULES_FILE"]).read_text()
 waf_rules = "\n".join(("    " + ln if ln.strip() else ln)
                       for ln in waf_rules_raw.splitlines())
 
-render(ex_root / "webapp" / "minnow.conf.in", "webapp.conf")
+render(ex_root / "webapp" / "arremon.conf.in", "webapp.conf")
 render(ex_root / "webapp" / "bootstrap.conf.in", "bootstrap.conf")
 render(ex_root / "webapp" / "acme-bootstrap.conf.in", "acme-bootstrap.conf")
 
 # Put the rules block in a safe template placeholder first.
-tpl = (ex_root / "waf-proxy" / "minnow.conf.in").read_text()
+tpl = (ex_root / "waf-proxy" / "arremon.conf.in").read_text()
 if "${WAF_RULES}" not in tpl:
-    sys.exit("waf-proxy/minnow.conf.in is missing ${WAF_RULES}")
+    sys.exit("waf-proxy/arremon.conf.in is missing ${WAF_RULES}")
 if "@@WAF_EXTRA_SERVER@@" not in tpl:
-    sys.exit("waf-proxy/minnow.conf.in is missing @@WAF_EXTRA_SERVER@@")
+    sys.exit("waf-proxy/arremon.conf.in is missing @@WAF_EXTRA_SERVER@@")
 tpl_safe = tpl.replace("${WAF_RULES}", "@@WAF_RULES@@")
 safe_path = conf_dir / ".waf-template.conf"
 safe_path.write_text(tpl_safe)
@@ -146,8 +146,8 @@ server {
     root ${EX_ROOT}/webapp/public
     index index.html
     proxy / https://127.0.0.1:${WEB_TLS_PORT_MANUAL_EC}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }
 """
 for name, mode_name, port_var, token_var, cert_var, uri_var, admin_var, log_pref in [

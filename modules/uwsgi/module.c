@@ -4,7 +4,7 @@
  * Route:  upstream uwsgi /app /path/to/uwsgi.sock  (or host:port)
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -262,7 +262,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.uwsgi",
+    .id = "org.arremon.uwsgi",
     .name = "uwsgi",
     .version = "1.0.0",
     .description = "uWSGI upstream protocol provider",

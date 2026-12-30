@@ -12,6 +12,6 @@ server {
     server_name localhost
     root ${APP_STATIC_DIR}
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

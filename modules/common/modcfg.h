@@ -1,7 +1,7 @@
 /* Header-only config block helper shared by first-party modules (uses only
  * public module ABI headers + libc). */
-#ifndef MINNOW_MODCFG_H
-#define MINNOW_MODCFG_H
+#ifndef ARREMON_MODCFG_H
+#define ARREMON_MODCFG_H
 #include <stddef.h>
 #include <string.h>
 

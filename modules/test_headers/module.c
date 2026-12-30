@@ -1,7 +1,7 @@
 /* Fixture module: request headers/deny, response headers/body replace.
  * Exercises the public ABI end-to-end in tests. */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,7 +226,7 @@ static void mod_shutdown(mf_module *m) { free(m); }
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.headers", .name = "test_headers",
+    .id = "org.arremon.test.headers", .name = "test_headers",
     .version = "1.0.0", .description = "test header/response fixture module",
     .license = "MIT", .flags = 0, .init = mod_init, .shutdown = mod_shutdown,
     .configure = NULL

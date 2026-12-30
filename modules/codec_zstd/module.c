@@ -1,6 +1,6 @@
 /* Dynamic Zstandard content-codec module (dlopen libzstd, no link dep). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -60,7 +60,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { (void)m; }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.codec_zstd", .name = "codec_zstd", .version = "1.0.0",
+    .id = "org.arremon.codec_zstd", .name = "codec_zstd", .version = "1.0.0",
     .description = "Dynamic Zstandard encoder codec", .license = "MIT",
     .init = mod_init, .shutdown = mod_shutdown
 };

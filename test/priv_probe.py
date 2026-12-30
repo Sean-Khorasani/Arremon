@@ -9,7 +9,7 @@ Verifies: worker drops to the configured uid/gid, worker root is the chroot
 jail while the master remains outside, and static files inside the jail are
 served. Exits 2 (skip) when user namespaces are unavailable.
 
-Usage: python3 test/priv_probe.py <minnow_binary>
+Usage: python3 test/priv_probe.py <arremon_binary>
 """
 import os
 import signal
@@ -19,11 +19,11 @@ import sys
 import tempfile
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(HERE)
 PORT = 18500
-TMP = tempfile.mkdtemp(prefix='minnow-priv-')
+TMP = tempfile.mkdtemp(prefix='arremon-priv-')
 PASS = []
 FAIL = []
 

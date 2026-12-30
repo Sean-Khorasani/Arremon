@@ -1,10 +1,10 @@
 /* C ABI between the optional `wasm` native module and its optionally built
  * wasmtime/WASI 0.3 component + Proxy-Wasm helper library
- * (libminnow_wasmtime.so). This header is private to modules/wasm and the
+ * (libarremon_wasmtime.so). This header is private to modules/wasm and the
  * Rust helper crate under modules/wasm/wasmtime; it is not part of the public
- * module ABI in include/minnow/. */
-#ifndef MINNOW_WASM_WASMTIME_API_H
-#define MINNOW_WASM_WASMTIME_API_H
+ * module ABI in include/arremon/. */
+#ifndef ARREMON_WASM_WASMTIME_API_H
+#define ARREMON_WASM_WASMTIME_API_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -162,4 +162,4 @@ int mw_call_response_end(MwInstance *inst, MwHost *host, int status,
 #ifdef __cplusplus
 }
 #endif
-#endif /* MINNOW_WASM_WASMTIME_API_H */
+#endif /* ARREMON_WASM_WASMTIME_API_H */

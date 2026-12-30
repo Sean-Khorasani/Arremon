@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stop WAF proxies, webapp, demo ACME CA and any helper Minnow processes.
+# Stop WAF proxies, webapp, demo ACME CA and any helper Arremon processes.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"

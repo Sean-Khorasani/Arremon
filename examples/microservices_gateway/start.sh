@@ -1,15 +1,15 @@
 #!/bin/sh
-# Start the microservices gateway demo: two JSON microservices + Minnow
+# Start the microservices gateway demo: two JSON microservices + Arremon
 # HTTPS API gateway front door (HTTP :8095 redirects to HTTPS :8445).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
-ADMIN=/tmp/minnow-gateway-admin.sock
+LOGDIR=/tmp/arremon
+ADMIN=/tmp/arremon-gateway-admin.sock
 mkdir -p "$LOGDIR"
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 
@@ -39,7 +39,7 @@ if [ "$i" -ge 40 ]; then
     exit 1
 fi
 
-setsid nohup "$ROOT/minnow" "$HERE/minnow.conf" \
+setsid nohup "$ROOT/arremon" "$HERE/arremon.conf" \
     >"$LOGDIR/gateway.log" 2>&1 </dev/null &
 
 i=0
@@ -59,11 +59,11 @@ while [ "$i" -lt 40 ]; do
         echo
         echo "  logs: tail -f $LOGDIR/gateway.log"
         echo "  runtime logging (workers=2, shared, via --admin socket):"
-        echo "    $ROOT/minnow --admin $ADMIN log_level debug"
-        echo "    $ROOT/minnow --admin $ADMIN log_format json"
-        echo "    $ROOT/minnow --admin $ADMIN log_level"
+        echo "    $ROOT/arremon --admin $ADMIN log_level debug"
+        echo "    $ROOT/arremon --admin $ADMIN log_format json"
+        echo "    $ROOT/arremon --admin $ADMIN log_level"
         echo "  zero-downtime canary promotion:"
-        echo "    $ROOT/minnow --admin $ADMIN reload $HERE/minnow-reloaded.conf"
+        echo "    $ROOT/arremon --admin $ADMIN reload $HERE/arremon-reloaded.conf"
         exit 0
     fi
     i=$((i + 1))

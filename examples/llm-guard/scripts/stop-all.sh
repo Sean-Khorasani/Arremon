@@ -3,9 +3,9 @@
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
-if [ -x "$MINNOW_BIN" ]; then
+if [ -x "$ARREMON_BIN" ]; then
     for sock in "$ENFORCE_ADMIN" "$OBSERVE_ADMIN" "$DIRECT_ADMIN"; do
-        [ -S "$sock" ] && "$MINNOW_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
+        [ -S "$sock" ] && "$ARREMON_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
     done
 fi
 for name in enforce observe direct backend; do

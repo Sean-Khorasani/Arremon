@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the vulnerable app backend and Minnow HSM TLS listeners.
+# Start the vulnerable app backend and Arremon HSM TLS listeners.
 # Usage: start.sh [all|backend|app|modsec-active|modsec-detect|coraza-active|coraza-detect]
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -7,7 +7,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 [ $# -eq 0 ] && set -- all
 mkdir -p "$SOCKET_DIR" 2>/dev/null || true
 mkdir -p "$RUNTIME/run" "$RUNTIME/logs" "$RUNTIME/tmp" "$APP_DATA_DIR" "$(dirname "$DEMO_CA_CERT")"
-[ -x "$MINNOW_BIN" ] || sh "$HERE/build-minnow.sh"
+[ -x "$ARREMON_BIN" ] || sh "$HERE/build-arremon.sh"
 [ -f "$RUNTIME/conf/app-direct.conf" ] || sh "$HERE/render-conf.sh" >/dev/null
 
 wait_url() {
@@ -59,9 +59,9 @@ start_listener() {
         rm -f "$pidfile"
     fi
     rm -f "$sock"
-    setsid nohup "$MINNOW_BIN" "$conf" >"$log" 2>&1 </dev/null &
+    setsid nohup "$ARREMON_BIN" "$conf" >"$log" 2>&1 </dev/null &
     pid=$!; echo "$pid" > "$pidfile"
-    if ! wait_url "https://localhost:$port/__minnow_health" "$pid" "$name" 120; then
+    if ! wait_url "https://localhost:$port/__arremon_health" "$pid" "$name" 120; then
         echo "$name failed to start (see $log)" >&2
         tail -30 "$log" >&2 || true
         kill "$pid" 2>/dev/null || true

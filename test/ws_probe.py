@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end WebSocket probe through Minnow's ws tunnel.
+"""End-to-end WebSocket probe through Arremon's ws tunnel.
 
 Performs real RFC 6455 handshakes and masked client framing over raw TCP:
 upgrade validation, welcome, broadcast messages, reactions, fragmented

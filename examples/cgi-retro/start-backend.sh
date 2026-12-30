@@ -3,7 +3,7 @@
 # fcgiwrap execs ./cgi-retro, compiled from main.c on first start or update.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/cgi-retro-backend.log"
 mkdir -p "$LOGDIR"
 

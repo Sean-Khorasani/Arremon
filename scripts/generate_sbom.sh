@@ -1,9 +1,9 @@
 #!/bin/sh
-# Generate a CycloneDX-style JSON SBOM for a Minnow binary + module directory.
-# Usage: scripts/generate_sbom.sh <output.json> <minnow-binary> [module-dir]
+# Generate a CycloneDX-style JSON SBOM for a Arremon binary + module directory.
+# Usage: scripts/generate_sbom.sh <output.json> <arremon-binary> [module-dir]
 set -eu
 if [ "$#" -lt 2 ]; then
-    echo "usage: $0 <output.json> <minnow-binary> [module-dir]" >&2
+    echo "usage: $0 <output.json> <arremon-binary> [module-dir]" >&2
     exit 2
 fi
 OUT="$1"
@@ -24,7 +24,7 @@ def version_of(path):
     try:
         r = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=3)
         parts = (r.stdout or r.stderr).split()
-        if len(parts) >= 2 and parts[0] == 'minnow':
+        if len(parts) >= 2 and parts[0] == 'arremon':
             return parts[1]
     except Exception:
         pass
@@ -52,11 +52,11 @@ seen_libs = set()
 ver = version_of(bin_path)
 components.append({
     "type": "application",
-    "name": "minnow",
+    "name": "arremon",
     "version": ver,
-    "bom-ref": "pkg:generic/minnow@" + ver,
+    "bom-ref": "pkg:generic/arremon@" + ver,
     "hashes": hashes(bin_path),
-    "properties": [{"name": "minnow:path", "value": os.path.basename(bin_path)}],
+    "properties": [{"name": "arremon:path", "value": os.path.basename(bin_path)}],
 })
 for lib in ldd_libs(bin_path):
     seen_libs.add(lib)
@@ -66,7 +66,7 @@ for lib in ldd_libs(bin_path):
         "version": "system",
         "bom-ref": "file:" + lib,
         "hashes": hashes(lib),
-        "properties": [{"name": "minnow:path", "value": lib}],
+        "properties": [{"name": "arremon:path", "value": lib}],
     })
 if mod_dir and os.path.isdir(mod_dir):
     for fn in sorted(os.listdir(mod_dir)):
@@ -86,18 +86,18 @@ if mod_dir and os.path.isdir(mod_dir):
             if name_m:
                 name = name_m.group(1).strip()
             if re.search(r'^sig=ed25519:', m, re.M):
-                props.append({"name": "minnow:signed", "value": "ed25519"})
+                props.append({"name": "arremon:signed", "value": "ed25519"})
             k = re.search(r'^key_id=(.+)$', m, re.M)
             if k:
                 key_id = k.group(1).strip()
-                props.append({"name": "minnow:key_id", "value": key_id})
+                props.append({"name": "arremon:key_id", "value": key_id})
         components.append({
             "type": "library",
-            "name": "minnow-module-" + name,
+            "name": "arremon-module-" + name,
             "version": "1.0.0",
-            "bom-ref": "minnow:module:" + name,
+            "bom-ref": "arremon:module:" + name,
             "hashes": hashes(path),
-            "properties": props + [{"name": "minnow:path",
+            "properties": props + [{"name": "arremon:path",
                                     "value": "modules/" + fn}],
         })
         for lib in ldd_libs(path):
@@ -110,7 +110,7 @@ if mod_dir and os.path.isdir(mod_dir):
                 "version": "system",
                 "bom-ref": "file:" + lib,
                 "hashes": hashes(lib),
-                "properties": [{"name": "minnow:path", "value": lib}],
+                "properties": [{"name": "arremon:path", "value": lib}],
             })
 bom = {
     "bomFormat": "CycloneDX",
@@ -119,8 +119,8 @@ bom = {
     "metadata": {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(
             int(os.environ.get("SOURCE_DATE_EPOCH", time.time())))),
-        "tools": [{"name": "minnow-generate-sbom"}],
-        "component": {"type": "application", "name": "minnow", "version": ver},
+        "tools": [{"name": "arremon-generate-sbom"}],
+        "component": {"type": "application", "name": "arremon", "version": ver},
     },
     "components": components,
 }

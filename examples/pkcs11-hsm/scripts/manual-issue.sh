@@ -1,12 +1,12 @@
 #!/bin/sh
 # Manual certificate workflow:
-#   Minnow PKCS#11 key -> CSR script (admin provider sign) -> demo CA signs ->
+#   Arremon PKCS#11 key -> CSR script (admin provider sign) -> demo CA signs ->
 #   leaf certificate imported back into the same SoftHSM slot as an X.509
-#   object with the same CKA_ID, and exported PEM for Minnow tls_cert.
+#   object with the same CKA_ID, and exported PEM for Arremon tls_cert.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
-[ -x "$MINNOW_BIN" ] || sh "$HERE/build-minnow.sh"
+[ -x "$ARREMON_BIN" ] || sh "$HERE/build-arremon.sh"
 sh "$HERE/render-conf.sh" >/dev/null
 . "$RUNTIME/conf/pkcs11.env"
 sh "$EX_ROOT/demo-ca/init-ca.sh" >/dev/null

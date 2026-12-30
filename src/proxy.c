@@ -1129,7 +1129,7 @@ Backend *backend_create_proxy(const Route *route,
     http_header_iter_init(request, raw_headers, &iter);
     while (http_header_next(&iter, &name, &value)) {
         if (http_header_hop(name)) continue;
-        if (slice_ieq(name, "expect")) continue; /* Minnow satisfied 100-continue */
+        if (slice_ieq(name, "expect")) continue; /* Arremon satisfied 100-continue */
         if (slice_ieq(name, "host")) continue; /* rewritten below */
         if (slice_ieq(name, "x-forwarded-for")) {
             if (value.n) {

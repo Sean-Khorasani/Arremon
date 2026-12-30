@@ -5,8 +5,8 @@ set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
 BASE=http://127.0.0.1:8092
-OUT=/tmp/minnow/reload-demo-results.txt
-mkdir -p /tmp/minnow
+OUT=/tmp/arremon/reload-demo-results.txt
+mkdir -p /tmp/arremon
 
 sh "$HERE/start.sh" >/dev/null
 

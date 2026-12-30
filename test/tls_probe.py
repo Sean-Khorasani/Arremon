@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TLS probe for Minnow (backend-agnostic, python ssl only).
+"""TLS probe for Arremon (backend-agnostic, python ssl only).
 
 Connects to a TLS listener configured with three SNI sites:
   alpha.local -> test/tls/alpha.{crt,key}  (ECDSA, default_server, root .../alpha)

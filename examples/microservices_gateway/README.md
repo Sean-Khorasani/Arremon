@@ -1,6 +1,6 @@
-# Minnow — microservices gateway demo
+# Arremon — microservices gateway demo
 
-ONE Minnow process is the API gateway in front of two small JSON
+ONE Arremon process is the API gateway in front of two small JSON
 microservices. It shows the microservices/API-gateway reading of the
 project plus canary routing, HTTP→HTTPS redirect, runtime logging control,
 and zero-downtime config reload.
@@ -23,8 +23,8 @@ From the repository root (after `make`, or let the script build):
 
     sh examples/microservices_gateway/start.sh
 
-The script starts both Python microservices and the Minnow gateway in the
-background, logging to `/tmp/minnow/gateway*.log`, and waits until both
+The script starts both Python microservices and the Arremon gateway in the
+background, logging to `/tmp/arremon/gateway*.log`, and waits until both
 vhosts answer. Stop everything with:
 
     fuser -k 8095/tcp 8445/tcp 9101/tcp 9102/tcp
@@ -52,45 +52,45 @@ The API responses are JSON:
 The config sets `log_level info` and `log_format common` globally, while
 the canary vhost overrides `log_format json`:
 
-    tail -f /tmp/minnow/gateway.log
+    tail -f /tmp/arremon/gateway.log
 
 A request to `stable.local` is logged in `common` format (client IP,
 timestamp, request, status, bytes, real `Referer`/`User-Agent` — or `""`
 when absent — and trailing `req_id=`, with no `-` placeholder columns);
 a request to `canary.local` is logged as one JSON object per line.
 
-Runtime control is enabled on `/tmp/minnow-gateway-admin.sock` (workers=2;
+Runtime control is enabled on `/tmp/arremon-gateway-admin.sock` (workers=2;
 changes are stored in the shared control block so every worker sees them
 immediately). Use `--admin` (or export `MFWS_ADMIN` in the same shell):
 
-    export MFWS_ADMIN=/tmp/minnow-gateway-admin.sock   # or use --admin on each call
+    export MFWS_ADMIN=/tmp/arremon-gateway-admin.sock   # or use --admin on each call
 
-    ./minnow --admin /tmp/minnow-gateway-admin.sock log_level debug
-    ./minnow log_level                 # show current runtime level
-    ./minnow log_level silent          # suppress request logs on all workers
-    ./minnow log_level info            # restore request logs
-    ./minnow log_format                # show current runtime format
-    ./minnow log_format json           # override all sites to JSON lines
-    ./minnow log_format common         # override all sites to common format
-    ./minnow status stable.local       # resolved config (incl. log_level/format)
+    ./arremon --admin /tmp/arremon-gateway-admin.sock log_level debug
+    ./arremon log_level                 # show current runtime level
+    ./arremon log_level silent          # suppress request logs on all workers
+    ./arremon log_level info            # restore request logs
+    ./arremon log_format                # show current runtime format
+    ./arremon log_format json           # override all sites to JSON lines
+    ./arremon log_format common         # override all sites to common format
+    ./arremon status stable.local       # resolved config (incl. log_level/format)
 
 To change logging in the **config**, edit `log_level` / `log_format` (global
-or inside a `server { }` block) in `minnow.conf` and restart, or apply a
+or inside a `server { }` block) in `arremon.conf` and restart, or apply a
 config-only change with `reload`:
 
-    ./minnow --admin /tmp/minnow-gateway-admin.sock reload "$PWD/examples/microservices_gateway/minnow.conf"
+    ./arremon --admin /tmp/arremon-gateway-admin.sock reload "$PWD/examples/microservices_gateway/arremon.conf"
 
 Runtime admin values take precedence for request logs until the server is
 restarted; removing the runtime override is done by restarting.
 
 ## Zero-downtime canary promotion (reload)
 
-`minnow-reloaded.conf` keeps the same listeners, TLS policy, site count
+`arremon-reloaded.conf` keeps the same listeners, TLS policy, site count
 and cache/timing settings, but changes the canary vhost's `root` to
 `canary-v2/` and drops its per-site `log_format` override. Reload it while
 serving (use `--admin` when you do not export `MFWS_ADMIN`):
 
-    ./minnow --admin /tmp/minnow-gateway-admin.sock reload "$PWD/examples/microservices_gateway/minnow-reloaded.conf"
+    ./arremon --admin /tmp/arremon-gateway-admin.sock reload "$PWD/examples/microservices_gateway/arremon-reloaded.conf"
 
 Then:
 

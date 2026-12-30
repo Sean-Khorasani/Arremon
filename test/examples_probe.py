@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke tests for the standalone core-only/modular/proxy example projects.
 
-Usage: python3 test/examples_probe.py [path-to-minnow]
+Usage: python3 test/examples_probe.py [path-to-arremon]
 Runs examples/core-only, examples/with-modules and examples/proxy-pool-cache
 through their start.sh/stop.sh scripts and verifies documented behavior.
 """
@@ -16,7 +16,7 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, 'minnow')
+BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, 'arremon')
 PASS = 0
 FAIL = 0
 
@@ -57,7 +57,7 @@ def port_closed(port, timeout=3.0):
 
 def run_script(script):
     env = os.environ.copy()
-    env['MINNOW_BIN'] = BIN
+    env['ARREMON_BIN'] = BIN
     cp = subprocess.run(['sh', os.path.join(ROOT, script)], cwd=ROOT,
                         env=env, capture_output=True, text=True, timeout=90)
     return cp.returncode, (cp.stdout or '') + (cp.stderr or '')
@@ -71,13 +71,13 @@ def test_core_only():
             return
         st, h, b = http_get(8099, '/')
         check('core-only: static landing page', st == 200 and
-              b'Minnow without modules' in b, (st, b[:80]))
+              b'Arremon without modules' in b, (st, b[:80]))
         st, h, b = http_get(8099, '/healthz')
         check('core-only: built-in /healthz', st == 200 and b'"ok"' in b,
               (st, b))
         st, h, b = http_get(8099, '/metrics')
         check('core-only: built-in /metrics', st == 200 and
-              b'minnow_up' in b, (st, b[:120]))
+              b'arremon_up' in b, (st, b[:120]))
         st, _h, _b = http_get(8099, '/does-not-exist')
         check('core-only: missing path 404', st == 404, st)
     finally:
@@ -133,7 +133,7 @@ def test_proxy_pool_cache():
               st1 == 200 and st2 == 200 and b1 == b2 and
               j1.get('count') == 1 and j1.get('instance') in ('A', 'B'),
               (st1, st2, b1, b2))
-        cache_dir = '/tmp/minnow-proxy-pool-cache/disk-cache'
+        cache_dir = '/tmp/arremon-proxy-pool-cache/disk-cache'
         files = []
         for _ in range(100):
             if os.path.isdir(cache_dir):

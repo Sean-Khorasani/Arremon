@@ -1,12 +1,12 @@
 #!/bin/sh
-# Test suite for Minnow.
-# Usage: sh test/run_tests.sh ./minnow ./minnow.conf
+# Test suite for Arremon.
+# Usage: sh test/run_tests.sh ./arremon ./arremon.conf
 set -e
-WS=${1:-./minnow}
-CONF=${2:-./minnow.conf}
+WS=${1:-./arremon}
+CONF=${2:-./arremon.conf}
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 cd "$DIR"
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tests-XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-tests-XXXXXX")
 export TMP
 PASS=0
 FAIL=0
@@ -621,7 +621,7 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     sleep 0.2
 done
 
-# Startup logging (minnow ... starting) may precede the tls: banner.
+# Startup logging (arremon ... starting) may precede the tls: banner.
 TLS_BANNER=$(grep -m1 "^tls:" $TMP/ws_tls.log)
 case "$TLS_BANNER" in
     *OpenSSL*) TLS_BACKEND_NAME=openssl ;;
@@ -1322,8 +1322,8 @@ fi
 echo
 echo "--- Logging ---"
 
-# Startup messages (minnow ... starting, listening on).
-if grep -q "^minnow/" "$TMP/ws.log"; then ok "startup log: minnow starting"; else bad "startup log: minnow starting"; fi
+# Startup messages (arremon ... starting, listening on).
+if grep -q "^arremon/" "$TMP/ws.log"; then ok "startup log: arremon starting"; else bad "startup log: arremon starting"; fi
 if grep -q "listening on" "$TMP/ws.log"; then ok "startup log: listening on"; else bad "startup log: listening on"; fi
 
 # X-Request-Id request header is echoed in the response, and the value is
@@ -1331,13 +1331,13 @@ if grep -q "listening on" "$TMP/ws.log"; then ok "startup log: listening on"; el
 XID_OUT=$(curl -s -D - -o /dev/null \
     -H "X-Request-Id: log-test-42" \
     -H "Referer: http://example.test/from?x=1" \
-    -H "User-Agent: MinnowTestAgent/2.0" "$BASE/" | tr -d '\r' | grep -i "^X-Request-Id: log-test-42" || true)
+    -H "User-Agent: ArremonTestAgent/2.0" "$BASE/" | tr -d '\r' | grep -i "^X-Request-Id: log-test-42" || true)
 check "X-Request-Id request header echoed in response" "X-Request-Id: log-test-42" "$XID_OUT"
 sleep 0.5
 if grep -q 'req_id=log-test-42$' "$TMP/ws.log"; then ok "request log uses client-supplied request ID"; else bad "request log uses client-supplied request ID"; fi
 
 # Request/response log lines (common request format with client/referer/ua).
-if grep -qE '^127\.0\.0\.1 \[[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}\] "GET / HTTP/1\.1" 200 [0-9]+ "http://example\.test/from\?x=1" "MinnowTestAgent/2\.0" req_id=log-test-42$' "$TMP/ws.log"; then
+if grep -qE '^127\.0\.0\.1 \[[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}\] "GET / HTTP/1\.1" 200 [0-9]+ "http://example\.test/from\?x=1" "ArremonTestAgent/2\.0" req_id=log-test-42$' "$TMP/ws.log"; then
     ok "request log line (common format with referer/ua)"
 else
     bad "request log line (common format with referer/ua)"
@@ -1494,27 +1494,27 @@ if "$WS" --help >"$TMP/cli_help2.out" 2>&1 && cmp -s "$TMP/cli_help.out" "$TMP/c
 else
     bad "CLI --help matches -h"
 fi
-if [ "$("$WS" help 2>&1 | head -n1)" = "Minnow web server" ]; then
+if [ "$("$WS" help 2>&1 | head -n1)" = "Arremon web server" ]; then
     ok "CLI help command prints local usage"
 else
     bad "CLI help command prints local usage"
 fi
-if "$WS" --version >"$TMP/cli_version.out" 2>&1 && grep -q '^minnow .*TLS:' "$TMP/cli_version.out"; then
+if "$WS" --version >"$TMP/cli_version.out" 2>&1 && grep -q '^arremon .*TLS:' "$TMP/cli_version.out"; then
     ok "CLI --version reports version and TLS backend"
 else
     bad "CLI --version reports version and TLS backend"
 fi
-if "$WS" -t -c "$DIR/minnow.conf" >"$TMP/cli_testcfg.out" 2>&1 && grep -q 'test is successful' "$TMP/cli_testcfg.out"; then
+if "$WS" -t -c "$DIR/arremon.conf" >"$TMP/cli_testcfg.out" 2>&1 && grep -q 'test is successful' "$TMP/cli_testcfg.out"; then
     ok "CLI -t validates configuration and TLS material"
 else
     bad "CLI -t validates configuration and TLS material ($(cat "$TMP/cli_testcfg.out" 2>/dev/null | head -1))"
 fi
-if "$WS" -t -c /nonexistent-minnow.conf >/dev/null 2>&1; then
+if "$WS" -t -c /nonexistent-arremon.conf >/dev/null 2>&1; then
     bad "CLI -t rejects invalid configuration"
 else
     ok "CLI -t rejects invalid configuration"
 fi
-if "$WS" -T -c "$DIR/minnow.conf" >"$TMP/cli_dumpcfg.out" 2>&1 && grep -q '^workers ' "$TMP/cli_dumpcfg.out" && grep -q '^server {' "$TMP/cli_dumpcfg.out"; then
+if "$WS" -T -c "$DIR/arremon.conf" >"$TMP/cli_dumpcfg.out" 2>&1 && grep -q '^workers ' "$TMP/cli_dumpcfg.out" && grep -q '^server {' "$TMP/cli_dumpcfg.out"; then
     ok "CLI -T dumps effective configuration"
 else
     bad "CLI -T dumps effective configuration"
@@ -2396,7 +2396,7 @@ EOF
     fi
 fi
 
-# --- Built-in ACME client (minnow --acme-issue against Pebble) -------------
+# --- Built-in ACME client (arremon --acme-issue against Pebble) -------------
 echo
 echo "--- Built-in ACME client ---"
 ACMEC_RC=0
@@ -2901,7 +2901,7 @@ fi
 # --- Hot-pluggable module system -------------------------------------------
 echo
 echo "--- Module system ---"
-if [ -x "$DIR/build/modules/libminnow_mod_waf.so" ] || [ -f "$DIR/build/modules/libminnow_mod_waf.so" ]; then
+if [ -x "$DIR/build/modules/libarremon_mod_waf.so" ] || [ -f "$DIR/build/modules/libarremon_mod_waf.so" ]; then
     MOD_RC=0
     MOD_OUT=$(python3 test/module_probe.py "$WS" 2>$TMP/mod.err) || MOD_RC=$?
     while IFS= read -r qline; do

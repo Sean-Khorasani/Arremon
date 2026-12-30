@@ -31,7 +31,7 @@ except Exception as exc:  # pragma: no cover - optional dependency
     print('AIOQUIC-SKIP aioquic unavailable: %s' % (exc,))
     sys.exit(2)
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(HERE)
 CERT = os.path.join(ROOT_DIR, 'test', 'tls', 'alpha.crt')
@@ -158,7 +158,7 @@ def main():
     if 'quic_tls=1' not in features or 'early_data=1' not in features:
         print('AIOQUIC-SKIP backend lacks QUIC TLS/early data: ' + features)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-aioquic-')
+    tmp = tempfile.mkdtemp(prefix='arremon-aioquic-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'wb') as f:

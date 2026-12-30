@@ -1,6 +1,6 @@
 //! Proxy-Wasm (proxy-wasm ABI v0.2.x) compatibility adapter.
 //!
-//! Maps the common Proxy-Wasm HTTP filter exports/imports onto Minnow's
+//! Maps the common Proxy-Wasm HTTP filter exports/imports onto Arremon's
 //! module host callbacks. Supported imports include logging, header map
 //! get/add/replace/remove, local responses, streaming body buffer get/set,
 //! clock, metrics, stream continuation stubs and done. Unsupported Envoy-only

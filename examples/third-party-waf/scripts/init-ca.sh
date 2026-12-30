@@ -17,8 +17,8 @@ distinguished_name = dn
 prompt = no
 x509_extensions = v3_ca
 [dn]
-CN = Minnow Third-Party WAF Demo Root CA
-O = Minnow WAF Example
+CN = Arremon Third-Party WAF Demo Root CA
+O = Arremon WAF Example
 [v3_ca]
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign

@@ -13,15 +13,15 @@ module waf {
     preset off
     deny_status 403
     deny_content_type "application/json"
-    deny_body "{\"error\":\"blocked_by_waf\",\"engine\":\"minnow-embedded-waf\"}"
-    deny_header X-WAF-Engine Minnow-Embedded-WAF
+    deny_body "{\"error\":\"blocked_by_waf\",\"engine\":\"arremon-embedded-waf\"}"
+    deny_header X-WAF-Engine Arremon-Embedded-WAF
     deny_header X-WAF-Policy embedded-active
-    add_response_header X-WAF-Engine Minnow-Embedded-WAF
+    add_response_header X-WAF-Engine Arremon-Embedded-WAF
     add_response_header X-WAF-Mode active
     allow_path /lab/
     allow_path /static/
-    allow_path /__minnow_health
-    allow_path /__minnow_metrics
+    allow_path /__arremon_health
+    allow_path /__arremon_metrics
     max_scan 1048576
 ${RULES}
 }
@@ -31,6 +31,6 @@ server {
     server_name localhost
     root ${APP_STATIC_DIR}
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

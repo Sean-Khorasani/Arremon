@@ -13,7 +13,7 @@
  * policy file is parsed at config compile time (bounded to 1 MiB / 4096 rules)
  * and hot reload picks up changes atomically with the module generation. */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -472,7 +472,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.geoip",
+    .id = "org.arremon.geoip",
     .name = "geoip",
     .version = "1.0.0",
     .description = "static CIDR/geo-label access policy (IPv4/IPv6 longest-prefix)",

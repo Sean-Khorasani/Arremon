@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Built-in ACME client probe (minnow --acme-issue, OpenSSL build).
+"""Built-in ACME client probe (arremon --acme-issue, OpenSSL build).
 
-Starts the vendored Pebble test CA and a Minnow HTTP-01 challenge server,
+Starts the vendored Pebble test CA and a Arremon HTTP-01 challenge server,
 then asks the built-in ACME client to issue a certificate for acme.test and
 verifies the chain, SAN and key match. Exits 0 on success, 2 when skipped
 (no Go / OpenSSL build), 1 on failure.
@@ -65,9 +65,9 @@ def main():
         if r.returncode != 0:
             print('ACME-C-SKIP could not build Pebble')
             return 2
-    ws = os.environ.get('MINNOW_OPENSSL_BIN', '')
+    ws = os.environ.get('ARREMON_OPENSSL_BIN', '')
     if not ws or not ensure_built(ws, os.path.join(ROOT, 'src')):
-        ws = '/tmp/minnow-acme-ossl'
+        ws = '/tmp/arremon-acme-ossl'
         if not ensure_built(ws, os.path.join(ROOT, 'src')):
             r = subprocess.run(['make', '-s', '-j%d' % (os.cpu_count() or 2),
                                 'TLS_BACKEND=openssl', 'TARGET=' + ws],
@@ -76,7 +76,7 @@ def main():
                 print('ACME-C-SKIP could not build the OpenSSL backend')
                 return 2
 
-    tmp = tempfile.mkdtemp(prefix='minnow-acme-c-')
+    tmp = tempfile.mkdtemp(prefix='arremon-acme-c-')
     procs = []
     passes = 0
     fails = 0
@@ -123,7 +123,7 @@ acme_challenge_dir %s
                                stderr=subprocess.DEVNULL)
         procs.append(srv)
         if not wait_port(5002, 10):
-            check('Minnow HTTP-01 challenge server started', False)
+            check('Arremon HTTP-01 challenge server started', False)
             return 1
         env = dict(os.environ)
         env['MF_ACME_INSECURE'] = '1'

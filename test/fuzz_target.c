@@ -1,4 +1,4 @@
-/* libFuzzer / AFL++ persistent harness for Minnow parsers and gateway code.
+/* libFuzzer / AFL++ persistent harness for Arremon parsers and gateway code.
  *
  * Build with `make fuzz-libfuzzer` (clang -fsanitize=fuzzer,address,undefined)
  * or `make fuzz-afl` (afl-clang-fast, falls back to plain clang if AFL++ is
@@ -57,7 +57,7 @@ static int dummy_send_dgram(void *a, const uint8_t *d, size_t n) {
 /* Stubs for config.c dependencies. */
 Config cfg;
 MfCtl *mf_ctl = NULL;
-const char *mf_config_path(void) { return "/tmp/minnow-fuzz.conf"; }
+const char *mf_config_path(void) { return "/tmp/arremon-fuzz.conf"; }
 
 static void target_http(const uint8_t *d, size_t n) {
     HttpRequest req;
@@ -283,7 +283,7 @@ static void target_gateway(const uint8_t *d, size_t n) {
 }
 
 static void target_config(const uint8_t *d, size_t n) {
-    char path[] = "/tmp/minnow-fuzz-config-XXXXXX";
+    char path[] = "/tmp/arremon-fuzz-config-XXXXXX";
     int fd = mkstemp(path);
     Config *cfg;
     char err[256];

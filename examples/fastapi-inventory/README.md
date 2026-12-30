@@ -2,11 +2,11 @@
 
 A real database-backed REST app on **Python 3.12 + FastAPI + Uvicorn** with
 SQLite persistence, Pydantic validation and transactional stock adjustments.
-`Minnow` is the front door on `:8086`: it serves the static
+`Arremon` is the front door on `:8086`: it serves the static
 dashboard and reverse-proxies `/api/*` to Uvicorn on `127.0.0.1:4002`.
 
 ```
-browser ──► Minnow :8086
+browser ──► Arremon :8086
               ├── /, /style.css, /app.js  → public/ (RAM cache)
               └── /api/*                  → FastAPI + Uvicorn 127.0.0.1:4002
                                                └── SQLite data/inventory.db
@@ -50,12 +50,12 @@ sh examples/fastapi-inventory/start-frontend.sh  # C server front door on :8086
 # open http://127.0.0.1:8086/
 ```
 
-- `start-backend.sh` creates `/tmp/minnow/venv-fastapi` on
+- `start-backend.sh` creates `/tmp/arremon/venv-fastapi` on
   first run and installs `requirements.txt` (`fastapi`, `uvicorn`). Override
   with `FASTAPI_VENV=/path/to/venv` to reuse an existing environment.
 - The SQLite database is created and seeded with 10 electronics parts on
   first start at `data/inventory.db`; override with `INVENTORY_DB=/path`.
-- Logs: `/tmp/minnow/fastapi-inventory-backend.log` and
+- Logs: `/tmp/arremon/fastapi-inventory-backend.log` and
   `fastapi-inventory-frontend.log`.
 
 Stop the example:
@@ -70,9 +70,9 @@ fuser -k 8086/tcp 4002/tcp
 fastapi-inventory/
 ├── app.py                 # FastAPI app, SQLite schema, seed data, REST routes
 ├── requirements.txt       # fastapi, uvicorn (pinned)
-├── minnow.conf         # C server :8086, proxy /api → 127.0.0.1:4002
+├── arremon.conf         # C server :8086, proxy /api → 127.0.0.1:4002
 ├── start-backend.sh       # Uvicorn on 127.0.0.1:4002 (venv auto-created)
-├── start-frontend.sh      # Minnow on :8086
+├── start-frontend.sh      # Arremon on :8086
 ├── public/
 │   ├── index.html         # Parts Bin dashboard
 │   ├── style.css          # dark glass/teal design system

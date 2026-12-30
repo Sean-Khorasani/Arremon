@@ -1,22 +1,22 @@
 #!/bin/sh
-# Start the "Minnow + a few modules" static example on :8097.
+# Start the "Arremon + a few modules" static example on :8097.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/with-modules.log"
-ADMIN=/tmp/minnow-with-modules-admin.sock
+ADMIN=/tmp/arremon-with-modules-admin.sock
 mkdir -p "$LOGDIR"
 
-BIN="${MINNOW_BIN:-$ROOT/minnow}"
+BIN="${ARREMON_BIN:-$ROOT/arremon}"
 if [ ! -x "$BIN" ]; then
-    echo "building core Minnow binary..."
+    echo "building core Arremon binary..."
     make -C "$ROOT" >/dev/null
-    BIN="$ROOT/minnow"
+    BIN="$ROOT/arremon"
 fi
 missing=0
 for m in auth_basic waf ratelimit_shared; do
-    [ -f "$ROOT/build/modules/libminnow_mod_$m.so" ] || missing=1
+    [ -f "$ROOT/build/modules/libarremon_mod_$m.so" ] || missing=1
 done
 if [ "$missing" = 1 ]; then
     echo "building first-party modules..."
@@ -28,12 +28,12 @@ fuser -k 8097/tcp 2>/dev/null || true
 rm -f "$ADMIN"
 sleep 0.3
 
-setsid nohup "$BIN" "$HERE/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$BIN" "$HERE/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do
     if curl -fsS --max-time 1 http://127.0.0.1:8097/healthz >/dev/null 2>&1; then
-        echo "with-modules Minnow up: http://127.0.0.1:8097/"
+        echo "with-modules Arremon up: http://127.0.0.1:8097/"
         echo "  public page:    curl -s http://127.0.0.1:8097/public/"
         echo "  protected page: curl -i http://127.0.0.1:8097/            (expect 401)"
         echo "                  curl -i -u alice:secret http://127.0.0.1:8097/"
@@ -46,6 +46,6 @@ while [ "$i" -lt 40 ]; do
     i=$((i + 1))
     sleep 0.25
 done
-echo "with-modules Minnow failed to start (see $LOG)" >&2
+echo "with-modules Arremon failed to start (see $LOG)" >&2
 tail -25 "$LOG" >&2 || true
 exit 1

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Import the ACME-issued certificates into the HSM as X.509 objects with the
 # same CKA_IDs as their private keys. Safe to run after initial issuance or
-# renewal; also used as Minnow's acme_renew_hook.
+# renewal; also used as Arremon's acme_renew_hook.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"

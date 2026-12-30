@@ -3,7 +3,7 @@
  * Loads libmodsecurity3 at runtime with dlopen() — there is no build-time or
  * core dependency. Rules are loaded from a ModSecurity rules file in each
  * worker during config compile; request headers/body and buffered response
- * body/status are inspected through the public Minnow filter ABI.
+ * body/status are inspected through the public Arremon filter ABI.
  *
  * Config (global module block):
  *   library <path>        optional libmodsecurity3 path (default searches
@@ -18,7 +18,7 @@
  * transaction and module generation.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -355,7 +355,7 @@ static mf_status mod_configure(mf_module *m, uint32_t scope_index,
         return MF_STATUS_ERR;
     }
     if (ctx->api.set_connector)
-        ctx->api.set_connector(ctx->engine, "Minnow-modsecurity/1.0.0");
+        ctx->api.set_connector(ctx->engine, "Arremon-modsecurity/1.0.0");
     if (ctx->api.set_log_cb)
         ctx->api.set_log_cb(ctx->engine, modsec_log_cb);
     ctx->rules = ctx->api.create_rules_set();
@@ -722,7 +722,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.modsecurity",
+    .id = "org.arremon.modsecurity",
     .name = "modsecurity",
     .version = "1.0.0",
     .description = "optional native libmodsecurity3 dlopen bridge",

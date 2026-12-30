@@ -29,7 +29,7 @@ WasmtimeApi *wasmtime_api_open(char *err, size_t errlen) {
     char tried[512] = "";
     char path[1024];
     void *dl = NULL;
-    const char *env = getenv("MINNOW_WASMTIME_LIB");
+    const char *env = getenv("ARREMON_WASMTIME_LIB");
     WasmtimeApi *a;
     if (err && errlen) err[0] = 0;
     if (env && *env) {
@@ -42,10 +42,10 @@ WasmtimeApi *wasmtime_api_open(char *err, size_t errlen) {
             const char *slash = strrchr(info.dli_fname, '/');
             if (slash) {
                 size_t dl_len = (size_t)(slash - info.dli_fname);
-                if (dl_len + 1 + sizeof("libminnow_wasmtime.so") < sizeof(path)) {
+                if (dl_len + 1 + sizeof("libarremon_wasmtime.so") < sizeof(path)) {
                     memcpy(path, info.dli_fname, dl_len);
                     path[dl_len] = 0;
-                    strncat(path, "/libminnow_wasmtime.so",
+                    strncat(path, "/libarremon_wasmtime.so",
                             sizeof(path) - strlen(path) - 1);
                     dl = load_one(path, NULL, 0);
                     if (dl) goto resolved;
@@ -57,9 +57,9 @@ WasmtimeApi *wasmtime_api_open(char *err, size_t errlen) {
     }
     if (!dl) {
         static const char *const candidates[] = {
-            "libminnow_wasmtime.so",
-            "./build/modules/libminnow_wasmtime.so",
-            "./libminnow_wasmtime.so"
+            "libarremon_wasmtime.so",
+            "./build/modules/libarremon_wasmtime.so",
+            "./libarremon_wasmtime.so"
         };
         size_t i;
         for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
@@ -71,8 +71,8 @@ WasmtimeApi *wasmtime_api_open(char *err, size_t errlen) {
         if (err && errlen) {
             snprintf(err, errlen,
                      "wasmtime backend not installed (build with 'make module-wasmtime'; tried %s%s)",
-                     tried[0] ? tried : "MINNOW_WASMTIME_LIB/module dir",
-                     env && *env ? ", MINNOW_WASMTIME_LIB" : "");
+                     tried[0] ? tried : "ARREMON_WASMTIME_LIB/module dir",
+                     env && *env ? ", ARREMON_WASMTIME_LIB" : "");
         }
         return NULL;
     }

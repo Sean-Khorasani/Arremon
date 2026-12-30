@@ -1,10 +1,10 @@
 #!/bin/sh
-# Stop the proxy-pool-cache Minnow example and its two backends.
+# Stop the proxy-pool-cache Arremon example and its two backends.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-ADMIN=/tmp/minnow-proxy-pool-cache-admin.sock
-BIN="${MINNOW_BIN:-$ROOT/minnow}"
+ADMIN=/tmp/arremon-proxy-pool-cache-admin.sock
+BIN="${ARREMON_BIN:-$ROOT/arremon}"
 if [ -S "$ADMIN" ] && [ -x "$BIN" ]; then
     "$BIN" --admin "$ADMIN" quit >/dev/null 2>&1 || true
 fi

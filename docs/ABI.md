@@ -1,9 +1,9 @@
-# Minnow Module ABI v1
+# Arremon Module ABI v1
 
-The public module ABI is defined by the headers under `include/minnow/`
+The public module ABI is defined by the headers under `include/arremon/`
 (`abi.h`, `module.h`, `host.h`, `http.h`, `config.h`, `crypto.h`,
 `protocol.h` and `observability.h`). Native modules include only these public
-headers and do not link against Minnow object files or private headers. The
+headers and do not link against Arremon object files or private headers. The
 architecture and lifecycle around this API are described in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); the SDK and complete example modules are
 under `sdk/` and `modules/`.
@@ -11,7 +11,7 @@ under `sdk/` and `modules/`.
 ## Versioning and compatibility
 
 * The current ABI revision is `MF_ABI_MAJOR 1`, `MF_ABI_MINOR 14`. The macros
-  in `include/minnow/abi.h` are authoritative.
+  in `include/arremon/abi.h` are authoritative.
 * A module exports
   `const mf_module_desc *mf_module_entry_v1(uint32_t host_major,
   uint32_t host_minor)`. The host passes its ABI version; a module returns
@@ -83,7 +83,7 @@ under `sdk/` and `modules/`.
 * shared metrics (`metric_register`, `metric_add`, `metric_set`,
   `metric_observe`, `metric_get`): counter/gauge/histogram series with static
   labels, aggregated in SHM across workers and rendered on the Prometheus
-  endpoint as `minnow_module_<name>` (histograms include `_bucket`, `_sum`,
+  endpoint as `arremon_module_<name>` (histograms include `_bucket`, `_sum`,
   `_count`; default latency buckets in seconds);
 * trace context and spans (`trace_context`, `trace_format`,
   `trace_inject_upstream`, `trace_span_start`, `trace_span_end`,
@@ -180,9 +180,9 @@ so a configuration or module reload cannot unload a provider mid-call.
 
 ```sh
 cc -O2 -fPIC -fvisibility=hidden -Iinclude -shared \
-   -Wl,-z,now -Wl,-z,relro -o libminnow_mod_foo.so foo.c [optional libs]
-printf 'name=foo\nsha256=%s\n' "$(sha256sum libminnow_mod_foo.so | cut -d' ' -f1)" \
-   > libminnow_mod_foo.so.manifest
+   -Wl,-z,now -Wl,-z,relro -o libarremon_mod_foo.so foo.c [optional libs]
+printf 'name=foo\nsha256=%s\n' "$(sha256sum libarremon_mod_foo.so | cut -d' ' -f1)" \
+   > libarremon_mod_foo.so.manifest
 ```
 
 The module must export only `mf_module_entry_v1` (plus any symbols required by
@@ -196,7 +196,7 @@ A `.manifest` file may contain `name=`, `sha256=` and optional:
 `sig=ed25519:<base64>` plus `key_id=<id>`. The Ed25519 signature covers the
 canonical payload `name=<name>\nsha256=<sha256 hex>\n`. Trust keys are read from
 `module_trust_dir` directories, `$MF_MODULE_TRUST_DIR` (colon-separated), and
-`/etc/minnow/trusted-keys.d`; each regular file holds a raw 32-byte Ed25519
+`/etc/arremon/trusted-keys.d`; each regular file holds a raw 32-byte Ed25519
 public key, 64 hex chars, base64, or a PEM SubjectPublicKeyInfo. The manifest
 `key_id` matches the key filename (with `.pub`/`.key` stripped) or all keys are
 tried when omitted. Invalid signatures are always rejected; hash-only

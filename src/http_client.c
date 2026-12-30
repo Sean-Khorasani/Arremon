@@ -1176,7 +1176,7 @@ static int hc_send_request_on_conn(HcConn *c, const char *method,
                                      strlen(clbuf), 0 };
     }
     {
-        const char ua[] = "minnow-module-http-client";
+        const char ua[] = "arremon-module-http-client";
         snprintf(uabuf, sizeof(uabuf), "%s", ua);
         fields[nf++] = (HpackField){ "user-agent", 10, uabuf, strlen(uabuf), 0 };
     }

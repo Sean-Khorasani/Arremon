@@ -1,4 +1,4 @@
-/* Minnow logging subsystem.
+/* Arremon logging subsystem.
  *
  * Design goals (fast, smallest possible footprint):
  *   - One write() per log line: no buffering, no stdio, no mutex per line.
@@ -503,7 +503,7 @@ static void *log_thread_main(void *arg) {
         if (dropped) {
             char msg[128];
             int n = snprintf(msg, sizeof(msg),
-                             "minnow: log queue full, dropped %llu line(s)\n",
+                             "arremon: log queue full, dropped %llu line(s)\n",
                              (unsigned long long)dropped);
             if (n > 0) {
                 log_write_all(mf_log_fd, msg, (size_t)n);
@@ -768,7 +768,7 @@ void mf_log_request(const char *req_id, const char *client,
         return;
     }
 
-    /* Minnow `common` request format (no placeholder columns):
+    /* Arremon `common` request format (no placeholder columns):
      *   client [timestamp] "METHOD /path HTTP/1.1" status bytes
      *          "referer" "user-agent" req_id=<id>
      * Absent Referer/User-Agent appear as "". */

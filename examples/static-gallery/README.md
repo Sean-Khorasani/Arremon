@@ -1,11 +1,11 @@
 # Static Showcase Gallery
 
 Seven self-contained, zero-dependency showcase pages served statically by
-`Minnow` — no backend process, no external fonts, scripts or
+`Arremon` — no backend process, no external fonts, scripts or
 images. Each page demonstrates a different advanced browser technology.
 
 ```
-browser ──► Minnow :8085
+browser ──► Arremon :8085
               └── public/*  static files (RAM cache + ETag + Cache-Control)
 ```
 
@@ -38,7 +38,7 @@ sh examples/static-gallery/start.sh
 ```
 
 The script is idempotent, only replaces port 8085, and logs to
-`/tmp/minnow/static-gallery.log`. Files are served with ETag /
+`/tmp/arremon/static-gallery.log`. Files are served with ETag /
 `If-None-Match` revalidation and `Cache-Control: public, max-age=300`.
 
 ## Files
@@ -59,7 +59,7 @@ static-gallery/
 │   └── assets/             # gallery.css, mandel.wasm, pwa icons, worker
 ├── wasm/                  # mandel.c + build.sh (clang --target=wasm32)
 ├── icons/make-icons.js    # dependency-free PNG icon generator
-├── minnow.conf         # C server config (:8085, static root public/)
+├── arremon.conf         # C server config (:8085, static root public/)
 ├── start.sh               # start C server on :8085
 └── README.md
 ```

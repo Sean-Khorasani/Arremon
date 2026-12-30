@@ -1,6 +1,6 @@
 # ACME Certificates and PKI
 
-Minnow provides server-side support for obtaining and rotating certificates
+Arremon provides server-side support for obtaining and rotating certificates
 with any RFC 8555 client (certbot, lego, acme.sh, step-ca and similar), and
 OpenSSL builds include a built-in ACME HTTP-01 client:
 
@@ -13,14 +13,14 @@ OpenSSL builds include a built-in ACME HTTP-01 client:
 OpenSSL builds include a self-contained RFC 8555 client:
 
 ```sh
-./minnow --acme-issue <directory-url> <domain> <challenge-webroot> \
+./arremon --acme-issue <directory-url> <domain> <challenge-webroot> \
          <cert-out> <key-out> [account-key.pem]
 ```
 
 The client registers an ECDSA P-256 account (key persisted in
 `account-key.pem`, default `<cert-out>.account.pem`), creates an order,
 writes the HTTP-01 key authorization into `<challenge-webroot>/<token>`
-(point `acme_challenge_dir` at that directory with Minnow running on the CA's
+(point `acme_challenge_dir` at that directory with Arremon running on the CA's
 validation port), responds to the challenge, polls the authorization,
 finalizes with a freshly generated P-256 CSR and writes the PEM certificate
 chain and private key. Set `MF_ACME_INSECURE=1` only for local test CAs or
@@ -37,12 +37,12 @@ module acme {
     directory https://acme-v02.api.letsencrypt.org/directory
     domain example.com
     webroot /var/www/acme
-    cert /etc/minnow/cert.pem
-    key /etc/minnow/key.pem            # omit when key_provider is set
+    cert /etc/arremon/cert.pem
+    key /etc/arremon/key.pem            # omit when key_provider is set
     key_provider pkcs11                # optional HSM/provider-held key
     key_uri pkcs11:token=web-acme-ec;id=02
     key_alg EC-P256                    # EC-P256/EC-P384 or ML-DSA-44/65/87
-    account_key /etc/minnow/account.pem
+    account_key /etc/arremon/account.pem
     delay_ms 500
     renew_interval_s 86400             # 0 = issue once
 }
@@ -81,13 +81,13 @@ The in-memory list takes precedence for matching tokens; otherwise the
 challenge directory is used when configured. The admin socket exposes:
 
 ```sh
-./minnow acme list          # site, token, used flag for registered challenges
-./minnow acme clear         # forget all registered challenges
-./minnow cache flush [site] # flush the static cache
+./arremon acme list          # site, token, used flag for registered challenges
+./arremon acme clear         # forget all registered challenges
+./arremon cache flush [site] # flush the static cache
 ```
 
 When `admin_token` is configured, prefix commands with `token <secret> `,
-for example `./minnow --admin /run/minnow-admin.sock token s3cret acme list`.
+for example `./arremon --admin /run/arremon-admin.sock token s3cret acme list`.
 
 A site that answers challenges over plain HTTP must listen on port 80 (or
 the port the CA validates); `redirect` is applied before static dispatch, so
@@ -106,10 +106,10 @@ When the mtime changes it:
 The hook is run with `/bin/sh -c`; quote multi-word commands in the config:
 
 ```nginx
-acme_renew_hook "systemctl reload minnow"
+acme_renew_hook "systemctl reload arremon"
 ```
 
-You can also reload explicitly after replacing files (`./minnow reload`), and
+You can also reload explicitly after replacing files (`./arremon reload`), and
 new certificates take effect for new connections without interrupting
 existing ones. `SIGHUP` only reopens the log file; it does not reload
 configuration.
@@ -119,8 +119,8 @@ configuration.
 A minimal webroot setup with certbot:
 
 ```nginx
-# /etc/minnow/minnow.conf
-acme_renew_hook "systemctl reload minnow" # optional notification hook
+# /etc/arremon/arremon.conf
+acme_renew_hook "systemctl reload arremon" # optional notification hook
 
 server {
     listen 0.0.0.0:80
@@ -143,13 +143,13 @@ server {
 
 ```sh
 bash scripts/acme_provision.sh example.com /var/www/acme \
-     /etc/minnow/minnow.conf /run/minnow-admin.sock
+     /etc/arremon/arremon.conf /run/arremon-admin.sock
 ```
 
 It runs `certbot certonly --webroot -w <webroot> -d <domain>`, points the
 config’s `tls_cert`/`tls_key` lines at `/etc/letsencrypt/live/<domain>/...`
 and sends `reload` to the admin socket. Adjust the script (or use certbot’s
-own `--deploy-hook "./minnow reload"`) for non-standard certificate paths.
+own `--deploy-hook "./arremon reload"`) for non-standard certificate paths.
 
 ## Local ACME and PKI simulation
 
@@ -161,7 +161,7 @@ without contacting public ACME servers. It uses:
   1.27, an ML-DSA CA on `127.0.0.1:14001` (management `:15001`);
 - **`test/acme-client`**, a small Go RFC 8555 client using
   `golang.org/x/crypto/acme`;
-- **Minnow** serving HTTP-01 challenges from `acme_challenge_dir` on
+- **Arremon** serving HTTP-01 challenges from `acme_challenge_dir` on
   `127.0.0.1:5002` and serving issued certificates over TLS.
 
 ### Prerequisites
@@ -190,9 +190,9 @@ Each check prints `ACME-PROBE: PASS`, `FAIL` or `SKIP`; the run ends with
 | Classical issuance | ECDSA P-256/384/521 and RSA-2048/4096 CSRs issued over HTTP-01 with chains verified against the Pebble root |
 | Negative cases | An unsupported Ed25519 CSR is rejected and a blocklisted identifier is rejected |
 | Renewal | Repeated issuance produces a new certificate serial |
-| Certificate serving and reload | Minnow serves the issued certificate; replacing cert/key triggers metadata-based reload and the `acme_renew_hook` |
+| Certificate serving and reload | Arremon serves the issued certificate; replacing cert/key triggers metadata-based reload and the `acme_renew_hook` |
 | Post-quantum issuance | ML-DSA-44/65/87 certificates are issued by the ML-DSA CA and carry ML-DSA public keys |
-| Post-quantum serving | An OpenSSL Minnow build serves ML-DSA certificates via `tls_cert_pq`/`tls_key_pq`; classical clients still handshake, and mbedTLS rejects the configuration with a clear error |
+| Post-quantum serving | An OpenSSL Arremon build serves ML-DSA certificates via `tls_cert_pq`/`tls_key_pq`; classical clients still handshake, and mbedTLS rejects the configuration with a clear error |
 
 The run writes logs and issued certificates to its temporary directory.
 
@@ -212,7 +212,7 @@ go build -o /tmp/acmeclient .
 
 `-key-type` accepts `ec256|ec384|ec521|rsa2048|rsa4096|ed25519|mldsa44|mldsa65|mldsa87`.
 The challenge directory must be the `acme_challenge_dir` served by a running
-Minnow, and the CA must be able to reach that server at the domain/port from
+Arremon, and the CA must be able to reach that server at the domain/port from
 `httpPort` in the Pebble config (5002). The account key is always ECDSA
 P-256; only the CSR key type varies, because `x/crypto/acme` JWS signing does
 not support ML-DSA account keys. Two Pebble quirks are handled client-side:
@@ -224,4 +224,4 @@ The vendored test dependencies (`third-party/pebble`, `lego`, `acme.sh` and
 Build artifacts for local probes use ignored working directories and are not
 required for production deployments. ML-DSA account keys are supported by
 `lego` 5.10.x / `step-ca` and can be used for cross-checking CA behavior, but
-are not required by Minnow itself.
+are not required by Arremon itself.

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """HTTP/2 conformance probe using h2spec.
 
-Starts a Minnow h2c prior-knowledge listener, runs h2spec against it and
+Starts a Arremon h2c prior-knowledge listener, runs h2spec against it and
 reports the official summary. Exits 2 if h2spec is not installed (install via
 test/install_qa_tools.sh or GOOS/GOARCH go install).
 
-Usage: python3 test/conformance_probe.py [minnow_binary]
+Usage: python3 test/conformance_probe.py [arremon_binary]
 """
 import os
 import re
@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 PORT = int(os.environ.get('MF_H2SPEC_PORT', '18220'))
 
 
@@ -41,7 +41,7 @@ def main():
               '(run: GOBIN=$HOME/.local/bin go install '
               'github.com/summerwind/h2spec/cmd/h2spec@latest)')
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-h2spec-')
+    tmp = tempfile.mkdtemp(prefix='arremon-h2spec-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'wb') as f:

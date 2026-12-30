@@ -3,20 +3,20 @@
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/zero_downtime_reload.log"
-SOCK=/tmp/minnow-reload-admin.sock
+SOCK=/tmp/arremon-reload-admin.sock
 mkdir -p "$LOGDIR"
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 
 fuser -k 8092/tcp >/dev/null 2>&1 || true
 sleep 0.3
 rm -f "$SOCK"
-setsid nohup "$ROOT/minnow" "$HERE/minnow.conf" \
+setsid nohup "$ROOT/arremon" "$HERE/arremon.conf" \
     >"$LOG" 2>&1 </dev/null &
 
 i=0
@@ -25,11 +25,11 @@ while [ "$i" -lt 40 ]; do
         echo "zero-downtime reload demo up on http://127.0.0.1:8092/ (site-a)"
         echo "  logs: tail -f $LOG"
         echo "  runtime logging (via --admin socket):"
-        echo "    $ROOT/minnow --admin $SOCK log_level debug"
-        echo "    $ROOT/minnow --admin $SOCK log_format json"
-        echo "    $ROOT/minnow --admin $SOCK log_level"
+        echo "    $ROOT/arremon --admin $SOCK log_level debug"
+        echo "    $ROOT/arremon --admin $SOCK log_format json"
+        echo "    $ROOT/arremon --admin $SOCK log_level"
         echo "  reload config B (canary/root swap in place):"
-        echo "    $ROOT/minnow --admin $SOCK reload $HERE/minnow-reloaded.conf"
+        echo "    $ROOT/arremon --admin $SOCK reload $HERE/arremon-reloaded.conf"
         echo "  zero-failure traffic demo:"
         echo "    sh $HERE/reload-demo.sh"
         exit 0

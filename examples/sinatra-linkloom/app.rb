@@ -3,7 +3,7 @@
 
 # Linkloom — Sinatra + SQLite link shortener and click analytics sample.
 #
-# Minnow is the front door (:8087); it serves the static
+# Arremon is the front door (:8087); it serves the static
 # dashboard and proxies both /api/* and short links (/r/*) to this Ruby app
 # on 127.0.0.1:4003.
 #

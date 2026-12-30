@@ -1,6 +1,6 @@
-# Minnow Modules
+# Arremon Modules
 
-Minnow supports hot-pluggable optional modules while keeping the core binary
+Arremon supports hot-pluggable optional modules while keeping the core binary
 small and single-purpose. A module is a shared library loaded from
 `module_dir` and enabled with a `module <name> { ... }` configuration block.
 Modules provide capabilities such as WAF inspection, LLM/MCP API guardrails,
@@ -28,7 +28,7 @@ runnable examples under [`examples/`](../examples/README.md) show the boundary:
 
 | Example | Config | What it demonstrates |
 |---|---|---|
-| [`examples/core-only/`](../examples/core-only/README.md) | no `module` blocks | Minnow alone: static site, cache/ETag, `/healthz`, `/metrics`, admin socket and graceful stop on `:8099` |
+| [`examples/core-only/`](../examples/core-only/README.md) | no `module` blocks | Arremon alone: static site, cache/ETag, `/healthz`, `/metrics`, admin socket and graceful stop on `:8099` |
 | [`examples/with-modules/`](../examples/with-modules/README.md) | `auth_basic`, `waf`, `ratelimit_shared` | Three native modules without rebuilding core: `401` Basic auth, `403` WAF block, cross-worker `429` rate limit on `:8097` |
 | [`examples/proxy-pool-cache/`](../examples/proxy-pool-cache/README.md) | `lb_policy`, `cache_disk`, `cache_policy` | Provider hooks in the proxy path: `least_conn` pool over two Python upstreams, disk-backed response cache and Cache-Control/Set-Cookie/Vary policy on `:8093` |
 
@@ -44,11 +44,11 @@ sh examples/with-modules/stop.sh
 sh examples/proxy-pool-cache/start.sh  # starts two small backends too
 sh examples/proxy-pool-cache/stop.sh
 
-python3 test/examples_probe.py ./minnow  # automated smoke test of all three
+python3 test/examples_probe.py ./arremon  # automated smoke test of all three
 ```
 
-The example scripts honor `MINNOW_BIN=/path/to/minnow` (default
-`<repo>/minnow`) and only free the ports they own. Self-contained release
+The example scripts honor `ARREMON_BIN=/path/to/arremon` (default
+`<repo>/arremon`) and only free the ports they own. Self-contained release
 bundles are also available for `core-only`, `modular-static`, `embedded-waf`,
 `third-party-waf`, `llm-guard`, `pkcs11-hsm`, `static-site`, `web-app`,
 `api-gateway`, `reverse-proxy`, `tls-pq-demo`, `dict-delta-demo` and
@@ -59,15 +59,15 @@ bundles are also available for `core-only`, `modular-static`, `embedded-waf`,
 Each module is a shared library plus a hash manifest:
 
 ```
-build/modules/libminnow_mod_<name>.so
-build/modules/libminnow_mod_<name>.so.manifest   # name=<name>, sha256=<hex> [sig=... key_id=...]
+build/modules/libarremon_mod_<name>.so
+build/modules/libarremon_mod_<name>.so.manifest   # name=<name>, sha256=<hex> [sig=... key_id=...]
 ```
 
 Set `MODULE_SIGNING_KEY=/path/to/ed25519.pem` (and optionally
 `MODULE_SIGNING_KEY_ID=...`) when running `make modules` to sign manifests with
 `scripts/sign_module_manifest.sh`.
 
-Modules include only the public ABI headers under `include/minnow/`. Optional
+Modules include only the public ABI headers under `include/arremon/`. Optional
 libraries are dependencies of individual modules, never core:
 
 | Module | Source | Dependency / notes |
@@ -96,7 +96,7 @@ libraries are dependencies of individual modules, never core:
 | `session_redis` | `modules/session_redis` | `libssl`, `libcrypto`, `pthread` |
 | `scgi`, `uwsgi`, `ajp` | `modules/{scgi,uwsgi,ajp}` | None (upstream protocol providers) |
 | `wt_echo` | `modules/wt_echo` | None |
-| `wasm` | `modules/wasm` | None for interpreter; optional `libminnow_wasmtime.so` helper for components and Proxy-Wasm |
+| `wasm` | `modules/wasm` | None for interpreter; optional `libarremon_wasmtime.so` helper for components and Proxy-Wasm |
 
 The build also produces development-only `test_*` fixture modules used by the
 integration suite. They are not required in production deployments.
@@ -107,8 +107,8 @@ integration suite. They are not required in production deployments.
 Global directives:
 
 ```nginx
-module_dir /usr/lib/minnow/modules       # repeatable; search order first
-module_trust_dir /etc/minnow/trusted-keys.d  # Ed25519 trust keys; repeatable
+module_dir /usr/lib/arremon/modules       # repeatable; search order first
+module_trust_dir /etc/arremon/trusted-keys.d  # Ed25519 trust keys; repeatable
 require_signed_modules 0                 # 1 = require signed manifests
 allow_unsigned_modules 0                 # 1 = permit missing/unsigned manifests (dev)
 module_timeout 5000                      # async hook timeout in ms (504 on expiry)
@@ -132,21 +132,21 @@ server {
   The block body is raw text passed to the module's configuration parser.
   Global blocks apply to every site; site blocks apply to that site only.
   Both are passed when a module compiles per-site configuration.
-* Module library lookup: `<module_dir>/libminnow_mod_<name>.so`, then
+* Module library lookup: `<module_dir>/libarremon_mod_<name>.so`, then
   `<module_dir>/<name>.so`, `<module_dir>/lib<name>.so`, then
   `<module_dir>/<name>/<name>.so`. Default search also includes
   `$MF_MODULE_DIR` (colon-separated), `build/modules`, `modules` and
-  `/usr/lib/minnow/modules`.
+  `/usr/lib/arremon/modules`.
 * Manifests: with `allow_unsigned_modules 0` (default) every module must have
   a sibling `.manifest` with matching `name=` and `sha256=`. `make modules`
   generates hash manifests. Optional `sig=ed25519:<base64>` and `key_id=<id>`
   fields are verified against Ed25519 trust keys in `module_trust_dir`,
-  `$MF_MODULE_TRUST_DIR`, or `/etc/minnow/trusted-keys.d`; an invalid
+  `$MF_MODULE_TRUST_DIR`, or `/etc/arremon/trusted-keys.d`; an invalid
   signature is always rejected. Set `require_signed_modules 1` to reject
   unsigned manifests as well; `allow_unsigned_modules 1` is the explicit
   development override for missing/unsigned manifests. Sign with
   `scripts/sign_module_manifest.sh <module.so> <key_id> <key.pem>`.
-* `minnow -t <config>` loads and validates module blocks (and runs module
+* `arremon -t <config>` loads and validates module blocks (and runs module
   threads/background work if configured; use a test config where relevant).
   `--dump-config` prints core configuration only and omits raw module blocks,
   so module secrets cannot leak through it.
@@ -154,12 +154,12 @@ server {
 ## Hot reload and lifecycle
 
 * The master process never loads module code. Workers load and initialize
-  modules after `fork()`; `minnow -t` validates in its own process and server
+  modules after `fork()`; `arremon -t` validates in its own process and server
   startup performs a forked validation child before workers start.
-* `minnow reload [path]` / the admin `reload` command runs a two-phase
+* `arremon reload [path]` / the admin `reload` command runs a two-phase
   transaction across all workers. Each worker stages a new config + module set
   (verify manifest/signature, copy the library to
-  `/tmp/minnow-modules-<uid>/<sha256>.so`, `dlopen` with
+  `/tmp/arremon-modules-<uid>/<sha256>.so`, `dlopen` with
   `RTLD_NOW|RTLD_LOCAL`, `init`, `configure`, per-site `compile`, new TLS
   context) without touching live state and acks in shared memory. The master
   (which never runs module code) coordinates: if all workers ack, it publishes
@@ -190,7 +190,7 @@ server {
   name if a later `module <name> { ... }` block references them. `unload`
   refuses modules referenced by configuration; relative paths are resolved to
   absolute paths and manifest/hash/signature verification is repeated in each
-  worker. The CLI `minnow module ...` routes to the running admin socket.
+  worker. The CLI `arremon module ...` routes to the running admin socket.
 * Verification: libraries are copied to content-addressed paths so overwriting
   the original file cannot change a mapped module. Unsigned modules without a
   manifest are rejected unless `allow_unsigned_modules 1`.
@@ -237,7 +237,7 @@ module waf {
     deny_status 403
     deny_content_type "application/json"
     deny_body "{\"error\":\"blocked_by_waf\"}"
-    deny_header X-WAF-Engine Minnow-WAF/1.1
+    deny_header X-WAF-Engine Arremon-WAF/1.1
     add_response_header X-WAF active
     # Legacy inline matchers remain supported:
     block_body "union select"            # request patterns (case-insensitive substring)
@@ -263,12 +263,12 @@ module waf {
 * Every match logs a warning plus a SOC `audit_log` JSONL event (`waf_alert`
   for detect/alert-only, `waf_block` + `waf_blocked_response` for blocks) via
   the host audit API, and increments Prometheus
-  `minnow_module_waf_requests_total`, `minnow_module_waf_alerts_total` and
-  `minnow_module_waf_blocked_total` when metrics are available.
+  `arremon_module_waf_requests_total`, `arremon_module_waf_alerts_total` and
+  `arremon_module_waf_blocked_total` when metrics are available.
 * Response inspection runs on buffered proxy/FastCGI responses: it can block
   with `deny_status`, rewrite body strings, add/remove headers, and updates
   `Content-Length` automatically. Modified responses drop `ETag`/`Content-MD5`.
-* **TLS-terminating reverse proxy (MITM) mode:** Minnow terminates browser TLS
+* **TLS-terminating reverse proxy (MITM) mode:** Arremon terminates browser TLS
   with `tls_listen`/`tls_cert`/`tls_key` and forwards through `proxy /api
   https://127.0.0.1:8443`. The WAF module sees decrypted request and upstream
   response bodies and can rewrite or block them. Upstream certificate
@@ -280,7 +280,7 @@ module waf {
 * Response inspection applies to buffered responses and to streamed response
   bodies when configured through the streaming filter phase; bodies requiring
   full buffering are subject to the core/proxy buffering thresholds. This
-  module implements Minnow's structured WAF rule model and is not a
+  module implements Arremon's structured WAF rule model and is not a
   ModSecurity/CRS SecLang engine; use `modsecurity` or `coraza` for CRS rule
   compatibility.
 
@@ -337,7 +337,7 @@ no third-party dependency beyond libc/regex.
   `response_action redact`, blocking LLM01 content in a JSON string replaces
   the whole string with the mask, while blocking LLM02 matches are masked
   span-by-span so surrounding context remains. Modified JSON is re-encoded and
-  valid; Minnow updates `Content-Length` and removes
+  valid; Arremon updates `Content-Length` and removes
   `Content-Encoding`/`ETag`/`Content-MD5`. `response_action block` replaces the
   response instead. If redaction cannot be applied for a blocking finding,
   enforcement fails closed with a block.
@@ -353,18 +353,18 @@ no third-party dependency beyond libc/regex.
   400 and JSON-RPC error `-32020`. MCP block responses preserve the JSON-RPC
   request `id`.
 * **Response headers** on guarded responses: `X-LLM-Guard-Engine:
-  Minnow-LLM-Guard`, `X-LLM-Guard-Mode: enforce|observe`,
+  Arremon-LLM-Guard`, `X-LLM-Guard-Mode: enforce|observe`,
   `X-LLM-Guard-Action: blocked|redacted|observed|passed`, and when findings
   exist `X-LLM-Guard-Rule` and `X-LLM-Guard-Category`.
 * **Audit and metrics**: one JSONL event per unique finding/phase via
   `audit_log` (`llm_guard_block`, `llm_guard_redact`, `llm_guard_alert`) with
   rule/category/severity/scope/action/path but never matched text or secrets.
-  Counters: `minnow_module_llm_guard_requests_total`,
-  `minnow_module_llm_guard_findings_total`,
-  `minnow_module_llm_guard_blocked_total`,
-  `minnow_module_llm_guard_redacted_total`,
-  `minnow_module_llm_guard_llm01_total` and
-  `minnow_module_llm_guard_llm02_total`. Observe mode leaves blocked/redacted
+  Counters: `arremon_module_llm_guard_requests_total`,
+  `arremon_module_llm_guard_findings_total`,
+  `arremon_module_llm_guard_blocked_total`,
+  `arremon_module_llm_guard_redacted_total`,
+  `arremon_module_llm_guard_llm01_total` and
+  `arremon_module_llm_guard_llm02_total`. Observe mode leaves blocked/redacted
   at zero.
 * **Streaming** uses the module's `on_stream` filter for best-effort per-chunk
   inspection of regex rules (same-length `*` masking for redaction, stream
@@ -385,7 +385,7 @@ no third-party dependency beyond libc/regex.
 ```nginx
 module modsecurity {
     library /usr/local/lib/libmodsecurity3.so.3  # optional; default search names below
-    rules_file /etc/minnow/modsecurity/crs.conf  # required SecRule rules file
+    rules_file /etc/arremon/modsecurity/crs.conf  # required SecRule rules file
     mode block                                   # block (default) | detect
     allow_path /health                           # skip inspection (repeatable, max 8)
 }
@@ -406,10 +406,10 @@ Interventions emit `modsecurity` audit events (`status=... blocked=... rule_id=.
 when `msc_set_log_cb` is available, every matched `log` rule is also emitted as
 a compact `modsecurity_match` audit event (`phase=... id=... severity=... msg=...`),
 and stderr fallback logging from libmodsecurity is suppressed. Prometheus
-counters `minnow_module_modsecurity_requests_total`,
-`minnow_module_modsecurity_matches_total`,
-`minnow_module_modsecurity_interventions_total` and
-`minnow_module_modsecurity_blocked_total` are registered when the host metrics
+counters `arremon_module_modsecurity_requests_total`,
+`arremon_module_modsecurity_matches_total`,
+`arremon_module_modsecurity_interventions_total` and
+`arremon_module_modsecurity_blocked_total` are registered when the host metrics
 API is available. Missing libraries or unreadable rules fail config compile
 with a clear module error. See [`examples/third-party-waf/`](../examples/third-party-waf/README.md) for
 a complete ModSecurity + OWASP CRS 4.32.0 HSM-TLS example with ModSecurity and
@@ -420,7 +420,7 @@ Coraza.
 ```nginx
 module coraza {
     library /usr/local/lib/libcoraza.so      # optional; default search names below
-    rules_file /etc/minnow/coraza/crs.conf   # required Coraza/SecLang rules file
+    rules_file /etc/arremon/coraza/crs.conf   # required Coraza/SecLang rules file
     mode block                               # block (default) | detect
     allow_path /health                       # skip inspection (repeatable, max 8)
 }
@@ -443,9 +443,9 @@ errors may carry 400) rewrites the response to `Blocked by Coraza
 while logging and auditing matched rules. `allow_path` skips inspection.
 Every matched rule with `log` emits a `coraza_match` JSONL audit event
 (`id=... severity=... phase=... msg=...`) and increments
-`minnow_module_coraza_matches_total`; interventions emit a `coraza` event
+`arremon_module_coraza_matches_total`; interventions emit a `coraza` event
 (`status=... blocked=... rule_id=...`) and counters
-`minnow_module_coraza_requests_total` / `minnow_module_coraza_blocked_total`.
+`arremon_module_coraza_requests_total` / `arremon_module_coraza_blocked_total`.
 Use `SecRuleEngine On` in rules for blocking listeners and `DetectionOnly` for
 passive sensors (the module mode also suppresses answers in `detect` mode).
 Missing libraries or unreadable rule files fail config compile clearly. A
@@ -461,12 +461,12 @@ module acme {
     directory https://acme-v02.api.letsencrypt.org/directory
     domain example.com
     webroot /var/www/acme          # tokens written here and served at /.well-known/acme-challenge/*
-    cert /etc/minnow/cert.pem
-    key /etc/minnow/key.pem        # generated key (when not using key_provider)
+    cert /etc/arremon/cert.pem
+    key /etc/arremon/key.pem        # generated key (when not using key_provider)
     key_provider pkcs11            # optional: HSM/provider-held key (no key file)
     key_uri pkcs11:token=web-acme-ec;id=02
     key_alg EC-P256                # EC-P256/EC-P384 or ML-DSA-44/65/87
-    account_key /etc/minnow/account.pem
+    account_key /etc/arremon/account.pem
     insecure 0                     # 1 only for local test ACME CAs
     ca_file /path/ca.pem           # trust bundle for the ACME directory server
     delay_ms 500                   # wait for server reachability before issuing
@@ -484,7 +484,7 @@ module acme {
   builds the CSR with `crypto_public_key` and provider signing
   (`ECDSA-RAW` + SHA-256/384 for EC, raw ML-DSA for ML-DSA) so the private key
   never leaves the token/HSM. `key_alg` defaults to EC-P256 with key_provider.
-  Requires Minnow built with OpenSSL (`MF_ACME_OPENSSL`); for ML-DSA also an
+  Requires Arremon built with OpenSSL (`MF_ACME_OPENSSL`); for ML-DSA also an
   ML-DSA-capable provider/token and ACME CA (Pebble with Go 1.27).
 * Renewal reuses provided valid authorizations (skips solving a challenge
   when the CA returns an already-valid authorization) and handles ephemeral
@@ -492,7 +492,7 @@ module acme {
   reload and `acme_renew_hook` (used by the example to re-import renewed
   certs into SoftHSM as X.509 objects with the same CKA_ID).
 * HTTP-01 is supported by this module; DNS-01 and TLS-ALPN-01 are outside its
-scope. The core `minnow --acme-issue` client remains available for direct
+scope. The core `arremon --acme-issue` client remains available for direct
 issuance. See [`examples/pkcs11-hsm/`](../examples/pkcs11-hsm/README.md) for
 a complete HSM-backed ECDSA/ML-DSA ACME demo CA and auto-renewal example.
 
@@ -517,8 +517,8 @@ the request passed to upstreams.
 ```nginx
 module oidc {
     issuer https://sso.example.com/realms/main
-    audience minnow-api
-    jwks_file /etc/minnow/jwks.json   # or jwks_url http://... (fetched at compile)
+    audience arremon-api
+    jwks_file /etc/arremon/jwks.json   # or jwks_url http://... (fetched at compile)
     header Authorization              # default; accepts "Bearer <jwt>"
     cookie session                    # optional fallback cookie name
     user_claim sub
@@ -543,15 +543,15 @@ module oidc {
 module session_redis {
     host 127.0.0.1
     port 6379
-    prefix minnow:sess:
+    prefix arremon:sess:
 }
 module oidc {
     issuer https://sso.example.com/realms/main
-    audience minnow-web
-    jwks_file /etc/minnow/jwks.json   # or jwks_url
+    audience arremon-web
+    jwks_file /etc/arremon/jwks.json   # or jwks_url
     authorize_url https://sso.example.com/realms/main/protocol/openid-connect/auth
     token_url https://sso.example.com/realms/main/protocol/openid-connect/token
-    client_id minnow-web
+    client_id arremon-web
     client_secret "client-secret"      # optional for public PKCE clients
     redirect_uri https://app.example.com/oauth2/callback
     cookie_secret "at-least-16-byte-random-secret"
@@ -559,8 +559,8 @@ module oidc {
     login_path /oauth2/login           # default
     callback_path /oauth2/callback     # default
     logout_path /oauth2/logout         # default
-    session_cookie minnow_session      # default
-    state_cookie minnow_oidc_state     # default
+    session_cookie arremon_session      # default
+    state_cookie arremon_oidc_state     # default
     default_redirect /                 # default post-login/logout target
     session_ttl 3600                   # seconds (60..2592000)
     user_claim sub
@@ -668,8 +668,8 @@ key and TTL equal to the remaining window, so all workers enforce one atomic
 quota. Blocking returns `429`
 with `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Remaining: 0`, and
 writes a `ratelimit_shared` audit event; detect mode logs/audits without
-blocking. Prometheus counters `minnow_module_ratelimit_requests_total` and
-`minnow_module_ratelimit_blocked_total` are registered when host metrics are
+blocking. Prometheus counters `arremon_module_ratelimit_requests_total` and
+`arremon_module_ratelimit_blocked_total` are registered when host metrics are
 available. Shared KV exhaustion fails open with a warning. Global and site
 module blocks are supported (site values override/merge global).
 
@@ -683,7 +683,7 @@ other consumer; consumers call the generic crypto provider API.
 ```nginx
 module pkcs11 {
     library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
-    token minnow                 # default token label for URIs without one
+    token arremon                 # default token label for URIs without one
     pin 1234                     # or: pin_file /run/secrets/hsm-pin
 }
 ```
@@ -707,13 +707,13 @@ Key URIs select token/slot and object:
 Administrative crypto commands:
 
 ```sh
-minnow module list
-minnow crypto sign pkcs11 'pkcs11:object=web-key' RS256 'hello'
-minnow crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature>
-minnow crypto keygen pkcs11 'pkcs11:token=web-manual-ec;id=01;label=web-manual-ec-key' EC-P256
-minnow crypto public-key pkcs11 'pkcs11:token=web-manual-ec;id=01'
-minnow crypto sign-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-sha256-digest>
-minnow crypto verify-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-digest> <hex-signature>
+arremon module list
+arremon crypto sign pkcs11 'pkcs11:object=web-key' RS256 'hello'
+arremon crypto verify pkcs11 'pkcs11:object=web-key' RS256 'hello' <hex-signature>
+arremon crypto keygen pkcs11 'pkcs11:token=web-manual-ec;id=01;label=web-manual-ec-key' EC-P256
+arremon crypto public-key pkcs11 'pkcs11:token=web-manual-ec;id=01'
+arremon crypto sign-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-sha256-digest>
+arremon crypto verify-hex pkcs11 'pkcs11:token=web-manual-ec;id=01' ECDSA-RAW <hex-digest> <hex-signature>
 ```
 
 Raw provider algorithms `RSA-RAW` (CKM_RSA_X_509) and `ECDSA-RAW`
@@ -731,12 +731,12 @@ PKCS#11 token without putting any key file on disk:
 ```nginx
 module pkcs11 {
     library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
-    token minnow
+    token arremon
     pin 1234
 }
 server {
     tls_listen 0.0.0.0:443
-    tls_cert /etc/minnow/cert.pem          # public certificate chain
+    tls_cert /etc/arremon/cert.pem          # public certificate chain
     tls_key  pkcs11:object=web-ec-key      # private key stays in SoftHSM/HSM
 }
 ```
@@ -805,7 +805,7 @@ status/header/body/trailer callbacks and `cancel_flag`).
 ```nginx
 module otel {
     endpoint http://127.0.0.1:4318/v1/metrics   # OTLP/HTTP JSON
-    service_name minnow
+    service_name arremon
     interval_ms 1000
     timeout_ms 2000
 }
@@ -850,7 +850,7 @@ configuration compile.
 
 ```nginx
 module geoip {
-    geo_file /etc/minnow/geo/cidrs.txt   # lines: <cidr> <label>
+    geo_file /etc/arremon/geo/cidrs.txt   # lines: <cidr> <label>
     cidr 10.0.0.0/8 INTERNAL             # inline rule (repeatable)
     deny_label BLOCKED                   # 403 for matching label
     deny_default 0                       # 1 = deny unmatched clients
@@ -918,7 +918,7 @@ synchronous on the event loop and must not block.
 
 ```nginx
 module cache_disk {
-    dir /var/cache/minnow/proxy
+    dir /var/cache/arremon/proxy
     max_bytes 64M
     max_entry 2M
 }
@@ -959,7 +959,7 @@ private`, `Pragma: no-cache` or `max-age=0`, and caps the cache TTL by
 `proxy_cache` value). `no_set_cookie` only refuses `Set-Cookie`/`Vary: *` and
 otherwise caches with the site TTL. Policies run synchronously on the event
 loop before storage; returning an error falls back to the core default (cache
-HTTP 200 with the site TTL). Both modules use only public `include/minnow`
+HTTP 200 with the site TTL). Both modules use only public `include/arremon`
 headers plus the shared module config helper.
 
 ### `session_redis` — Redis session store provider
@@ -969,7 +969,7 @@ module session_redis {
     host 127.0.0.1
     port 6379
     timeout_ms 1000
-    prefix minnow:sess:
+    prefix arremon:sess:
     # username app                 # optional ACL AUTH user
     # password "secret"            # optional AUTH password (quoted)
     tls 0                          # 1 = TLS (OpenSSL client in module)
@@ -1061,14 +1061,14 @@ UDP backend over HTTP/3.
 
 ```nginx
 module wasm {
-    wasm_path /etc/minnow/filters/filter.wasm   # core wasm, component, or .cwasm
+    wasm_path /etc/arremon/filters/filter.wasm   # core wasm, component, or .cwasm
     backend auto            # auto | interpreter | component | proxy_wasm
     fuel 200000             # per-call instruction/fuel budget
     memory_pages 32         # memory cap in 64 KiB pages (1..64; default 32)
     max_wasm_bytes 1048576  # max .wasm file size (64..4194304)
     timeout_ms 5000         # component hook wall timeout (ms)
     max_instances 4         # per-site wasmtime instance pool size
-    cache_dir /var/cache/minnow/wasm   # optional .cwasm AOT cache directory
+    cache_dir /var/cache/arremon/wasm   # optional .cwasm AOT cache directory
     allow request_headers request_body respond response_headers response_body \
           kv log time metrics async
 }
@@ -1084,11 +1084,11 @@ three backends, selected automatically or with `backend`:
   start functions and non-function imports are rejected at compile time.
   Guest exports `on_request_headers()` / `on_response_headers()` returning
   `i32` flow (`0` continue, `1` modified, `2` deny, `3` error); imports use
-  the `minnow` module namespace with fixed signatures.
+  the `arremon` module namespace with fixed signatures.
 * **`component`**: WASI 0.3 / Component Model guests implementing
-  `sdk/wit/minnow-filter.wit` (`minnow:filter@1.0.0`), built for
+  `sdk/wit/arremon-filter.wit` (`arremon:filter@1.0.0`), built for
   `wasm32-wasip2` or another component toolchain. Requires the optional
-  `libminnow_wasmtime.so` helper (`make module-wasmtime`). WASI is linked with
+  `libarremon_wasmtime.so` helper (`make module-wasmtime`). WASI is linked with
   an empty context: no filesystem preopens, environment, arguments or network
   access unless explicitly granted by the host integration (none are granted
   by default).
@@ -1096,7 +1096,7 @@ three backends, selected automatically or with `backend`:
   (`proxy_on_request_headers`, `proxy_on_request_body`,
   `proxy_on_response_headers`, `proxy_on_response_body`, `proxy_on_log`, …).
   The helper translates common header/body/local-response/metrics hostcalls
-  onto Minnow callbacks; Envoy-only async/callout hostcalls are fail-closed
+  onto Arremon callbacks; Envoy-only async/callout hostcalls are fail-closed
   stubs.
 
 `auto` detects component binaries by their Component Model magic/version,
@@ -1107,10 +1107,10 @@ with:
 
 ```sh
 rustup target add wasm32-wasip2 wasm32-unknown-unknown
-make module-wasmtime      # builds build/modules/libminnow_wasmtime.so + build/wasm/*.wasm
+make module-wasmtime      # builds build/modules/libarremon_wasmtime.so + build/wasm/*.wasm
 ```
 
-`MINNOW_WASMTIME_LIB` may point at an alternate helper location. If the helper
+`ARREMON_WASMTIME_LIB` may point at an alternate helper location. If the helper
 is absent, interpreter-only configurations still load; component/Proxy-Wasm
 configs fail config compile with an explicit install hint.
 
@@ -1128,10 +1128,10 @@ are deny-by-default:
 | `kv` | shared KV get/set/delete/incr |
 | `log` | host log messages |
 | `time` | monotonic milliseconds and Proxy-Wasm timestamps |
-| `metrics` | shared `minnow_module_*` counter/gauge/histogram updates |
+| `metrics` | shared `arremon_module_*` counter/gauge/histogram updates |
 | `async` | async component `wait-ms` host import (worker-pool await) |
 
-**Component hooks** (`sdk/wit/minnow-filter.wit`): all exports are WASI 0.3
+**Component hooks** (`sdk/wit/arremon-filter.wit`): all exports are WASI 0.3
 async functions returning `result<flow, string>`:
 
 * `on-request-headers` runs on the worker offload pool while the request is
@@ -1205,8 +1205,8 @@ limits and SDK information.
 
 ```sh
 make modules
-minnow -t path/to/with-modules.conf
-python3 test/module_probe.py ./minnow
+arremon -t path/to/with-modules.conf
+python3 test/module_probe.py ./arremon
 ```
 
 The module test suite covers the public ABI, loader and signed-manifest
@@ -1220,7 +1220,7 @@ test matrix and prerequisites.
 
 ## ABI for module developers
 
-Public headers: `include/minnow/abi.h`, `module.h`, and umbrella headers.
+Public headers: `include/arremon/abi.h`, `module.h`, and umbrella headers.
 Entry symbol:
 
 ```c
@@ -1244,10 +1244,10 @@ Modules can allocate and share state across workers through the SHM arena
 (global `module_shm_size`, default `8m`; `shm_alloc`/`shm_free`/`shm_offset`/
 `shm_ptr`/`shm_lock`/`shm_unlock`), register shared counters, gauges and
 histograms (`metric_*`, rendered on `metrics_path` as
-`minnow_module_<name>`), extract/generate W3C trace context and child spans
+`arremon_module_<name>`), extract/generate W3C trace context and child spans
 (`trace_*`, including `trace_inject_upstream` for proxy/FastCGI upstreams),
 and append audit JSONL records with `audit_event` to the global `audit_log`
-file. All are accessed through the public `include/minnow/` API; see
+file. All are accessed through the public `include/arremon/` API; see
 [`ABI.md`](ABI.md) for signatures and semantics.
 
 ## Scope and limitations
@@ -1262,4 +1262,4 @@ file. All are accessed through the public `include/minnow/` API; see
   the module.
 - External-key QUIC handshakes execute synchronously; kTLS is not used for
   memory-BIO offloaded handshakes.
-- Kubernetes/Gateway API control-plane integration is outside Minnow itself.
+- Kubernetes/Gateway API control-plane integration is outside Arremon itself.

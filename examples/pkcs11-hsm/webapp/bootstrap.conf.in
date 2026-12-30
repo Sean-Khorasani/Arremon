@@ -1,12 +1,12 @@
-# Short-lived admin-only Minnow instance used to run PKCS#11 keygen/public-key
-# and CSR operations through the real Minnow PKCS#11 module.
+# Short-lived admin-only Arremon instance used to run PKCS#11 keygen/public-key
+# and CSR operations through the real Arremon PKCS#11 module.
 workers 1
 max_connections 32
 admin_listen ${BOOTSTRAP_ADMIN}
 listen ${WEBAPP_BIND}:${BOOTSTRAP_HTTP_PORT}
 root ${EX_ROOT}/webapp/public
 index index.html
-module_dir ${MINNOW_MODULE_DIR}
+module_dir ${ARREMON_MODULE_DIR}
 module pkcs11 {
     library ${HSM_LIB}
     pin ${HSM_PIN}

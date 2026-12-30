@@ -1,7 +1,7 @@
-# Minnow Architecture
+# Arremon Architecture
 
 This document describes the runtime architecture, request path and extension
-model of Minnow. Configuration syntax is documented in
+model of Arremon. Configuration syntax is documented in
 [`CONFIG.md`](CONFIG.md), the module catalog in [`MODULES.md`](MODULES.md), the
 public module API in [`ABI.md`](ABI.md), and the WebAssembly filter host in
 [`WASM.md`](WASM.md).
@@ -20,7 +20,7 @@ public module API in [`ABI.md`](ABI.md), and the WebAssembly filter host in
   process. Request handling and module execution happen in forked worker
   processes.
 - **Stable interfaces.** Native modules compile against public headers under
-  `include/minnow/` and interact with Minnow through a versioned,
+  `include/arremon/` and interact with Arremon through a versioned,
   append-only C ABI.
 - **Fail-closed operation.** Configuration, TLS material, module manifests and
   privileged process settings are validated before activation. Failures leave
@@ -28,7 +28,7 @@ public module API in [`ABI.md`](ABI.md), and the WebAssembly filter host in
 
 ## Process model
 
-Minnow uses a single master and one or more worker processes.
+Arremon uses a single master and one or more worker processes.
 
 ### Master
 
@@ -133,12 +133,12 @@ rules as the core data plane.
 
 ## Extension model
 
-Minnow supports three extension models. They can be used independently or
+Arremon supports three extension models. They can be used independently or
 together.
 
 ### Native modules
 
-Native modules are shared objects compiled against `include/minnow/*.h` using
+Native modules are shared objects compiled against `include/arremon/*.h` using
 a stable C ABI. They are trusted code running in-process with worker
 privileges and are suitable for high-throughput filters, codecs, crypto
 providers and protocol integrations.
@@ -167,7 +167,7 @@ a WebAssembly dependency to the core binary. It supports:
 
 - a dependency-free WebAssembly 1.0 MVP-subset interpreter;
 - a WASI 0.3 Component Model backend using an optional `wasmtime` helper
-  library and the `minnow:filter@1.0.0` WIT world;
+  library and the `arremon:filter@1.0.0` WIT world;
 - a Proxy-Wasm ABI v0.2.x compatibility layer for synchronous header/body
   filters.
 
@@ -203,7 +203,7 @@ interpreting module semantics. Workers pass global and site-scoped blocks to
 the module's configuration compiler and build immutable per-site configuration
 objects.
 
-- `minnow -t <config>` validates core configuration and module compilation.
+- `arremon -t <config>` validates core configuration and module compilation.
 - `--dump-config` prints the effective core configuration and omits raw
   module blocks so module secrets are not exposed.
 - Module configuration errors include the module name and configuration
@@ -248,7 +248,7 @@ current reload rules.
 
 ### Administrative control
 
-`minnow module list`, `module info`, `module validate`, `module load`,
+`arremon module list`, `module info`, `module validate`, `module load`,
 `module unload` and `module reload` expose module inventory, metadata,
 validation and lifecycle operations. The `module list/info/validate/load/
 unload/reload [config]` forms operate through the admin socket; validation is
@@ -257,7 +257,7 @@ referenced directly by a configuration block.
 
 ## TLS and crypto providers
 
-Minnow models external keys as consumer-neutral crypto providers. A provider
+Arremon models external keys as consumer-neutral crypto providers. A provider
 module exposes key operations (signing, verification, public-key export and
 optional key generation) over generic key URIs. Consumers include:
 
@@ -316,7 +316,7 @@ module-owned background threads joined during `shutdown`.
 ## Deployment layout
 
 ```text
-include/minnow/    public module ABI headers
+include/arremon/    public module ABI headers
 modules/           first-party modules and test fixtures
 src/               core server, protocol, TLS and module kernel sources
 src/tls/           mbedTLS and OpenSSL adapters

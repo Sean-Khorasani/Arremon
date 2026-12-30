@@ -1,7 +1,7 @@
 /* Regex URL rewriting / denial module using PCRE2 (rewrites request path
  * before routing via the host req_set_path hook). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <stdio.h>
@@ -138,7 +138,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.regex", .name = "regex", .version = "1.0.0",
+    .id = "org.arremon.regex", .name = "regex", .version = "1.0.0",
     .description = "PCRE2 regex URL rewrite and deny rules", .license = "MIT",
     .init = mod_init, .shutdown = mod_shutdown
 };

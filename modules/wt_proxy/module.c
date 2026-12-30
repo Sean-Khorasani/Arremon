@@ -11,7 +11,7 @@
  *   timeout_ms <5..1000>       reply wait, default 100
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <errno.h>
 #include <netdb.h>
 #include <poll.h>
@@ -243,7 +243,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.wt_proxy",
+    .id = "org.arremon.wt_proxy",
     .name = "wt_proxy",
     .version = "1.0.0",
     .description = "WebTransport streams/datagrams UDP upstream proxy",

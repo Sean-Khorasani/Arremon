@@ -1,6 +1,6 @@
-/* Minnow PKCS#11 crypto provider module (generic crypto/HSM interface).
+/* Arremon PKCS#11 crypto provider module (generic crypto/HSM interface).
  *
- * Registers a generic "pkcs11" external crypto provider with the Minnow host.
+ * Registers a generic "pkcs11" external crypto provider with the Arremon host.
  * It knows nothing about ACME, OIDC or TLS: callers resolve a key URI and ask
  * for keygen/public-key/sign/verify/random operations through the host crypto
  * API.
@@ -8,7 +8,7 @@
  * Config:
  *   module pkcs11 {
  *       library /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
- *       token minnow            # default token label selector
+ *       token arremon            # default token label selector
  *       pin 1234                # or: pin_file /run/secrets/hsm-pin
  *       # optional default slot selection:
  *       # slot 0              # 0-based index in token-present slot list
@@ -28,7 +28,7 @@
  * ML-DSA-44/65/87 (FIPS 204 raw-message signatures on PQC SoftHSM builds).
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -1002,7 +1002,7 @@ static void mod_shutdown(mf_module *m) {
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.pkcs11", .name = "pkcs11", .version = "1.1.0",
+    .id = "org.arremon.pkcs11", .name = "pkcs11", .version = "1.1.0",
     .description = "PKCS#11 external crypto provider (multi-slot keygen, public key, sign/verify/random)",
     .license = "Apache-2.0", .flags = 0, .init = mod_init,
     .shutdown = mod_shutdown, .configure = mod_configure

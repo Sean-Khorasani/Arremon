@@ -1,11 +1,11 @@
-# Minnow build
+# Arremon build
 #
-#   make          build minnow (mbedTLS backend, vendored static)
+#   make          build arremon (mbedTLS backend, vendored static)
 #   make TLS_BACKEND=openssl   build against system OpenSSL shared libs
 #   make TLS_BACKEND=openssl OPENSSL_PREFIX=/path/to/openssl
 #                             build against a non-system OpenSSL (e.g. 4.1.1)
 #   make test     run the test suite (needs node + python3 + openssl CLI)
-#   make run      build and run with minnow.conf
+#   make run      build and run with arremon.conf
 #   make release  build/strip/smoke-test release variants and bundles
 #   make clean
 
@@ -69,8 +69,8 @@ else
 CRYPTO_LINK_OBJS :=
 endif
 LINK_OBJS := $(filter-out src/crypto/%,$(OBJS)) $(CRYPTO_LINK_OBJS)
-TARGET  := minnow
-CONF    := minnow.conf
+TARGET  := arremon
+CONF    := arremon.conf
 
 .PHONY: all clean test modules module-wasm module-wasmtime test-pq test-dsa test-codecs fuzz fuzz-libfuzzer \
         fuzz-afl analyze coverage test-qa bench perf stability bench-matrix compare \
@@ -83,7 +83,7 @@ modules:
 	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules
 
 module-wasm:
-	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules $(CURDIR)/build/modules/libminnow_mod_wasm.so
+	$(MAKE) -C modules TOP=$(CURDIR) BUILD=$(CURDIR)/build/modules $(CURDIR)/build/modules/libarremon_mod_wasm.so
 
 # Optional wasmtime/WASI 0.3 component + Proxy-Wasm backend and fixtures
 # (requires Rust/cargo + wasm32-wasip2 and wasm32-unknown-unknown targets).
@@ -143,10 +143,10 @@ test/fuzz_target: $(FUZZ_SRCS) modules/common/modcfg.h src/tls/quic_tls.h $(TLS_
 		$(TLS_LIBS) -lpthread
 
 fuzz-libfuzzer: test/fuzz_target
-	@mkdir -p /tmp/minnow-libfuzzer-corpus
+	@mkdir -p /tmp/arremon-libfuzzer-corpus
 	./test/fuzz_target -max_total_time=$(FUZZ_SECONDS) \
-		-print_final_stats=1 -artifact_prefix=/tmp/minnow-libfuzzer-corpus/ \
-		/tmp/minnow-libfuzzer-corpus
+		-print_final_stats=1 -artifact_prefix=/tmp/arremon-libfuzzer-corpus/ \
+		/tmp/arremon-libfuzzer-corpus
 
 test/fuzz_target_afl: $(FUZZ_SRCS) modules/common/modcfg.h src/tls/quic_tls.h
 	@if ! command -v afl-clang-fast >/dev/null 2>&1; then \
@@ -169,8 +169,8 @@ test-hardening: $(TARGET) modules
 
 # Code coverage (gcov/lcov).
 coverage:
-	@$(CC) -O0 -g --coverage $(CFLAGS) -Isrc -o /tmp/minnow-cov $(SRCS) $(ASMS) $(TLS_LIBS) -lpthread 2>/dev/null || true
-	@echo 'coverage: build /tmp/minnow-cov with gcov; run tests then lcov --capture'
+	@$(CC) -O0 -g --coverage $(CFLAGS) -Isrc -o /tmp/arremon-cov $(SRCS) $(ASMS) $(TLS_LIBS) -lpthread 2>/dev/null || true
+	@echo 'coverage: build /tmp/arremon-cov with gcov; run tests then lcov --capture'
 
 test-qa:
 	@sh test/run_qa.sh ./$(TARGET)
@@ -268,13 +268,13 @@ install: $(TARGET) modules
 	install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
 	install -d $(DESTDIR)$(PREFIX)/etc/$(TARGET)
 	install -m 644 $(CONF) $(DESTDIR)$(PREFIX)/etc/$(TARGET)/$(CONF)
-	install -d $(DESTDIR)$(PREFIX)/lib/minnow/modules
-	install -m 755 build/modules/*.so $(DESTDIR)$(PREFIX)/lib/minnow/modules/
-	install -m 644 build/modules/*.manifest $(DESTDIR)$(PREFIX)/lib/minnow/modules/
-	install -d $(DESTDIR)$(PREFIX)/include/minnow
-	install -m 644 include/minnow/*.h $(DESTDIR)$(PREFIX)/include/minnow/
-	install -d $(DESTDIR)$(PREFIX)/share/doc/minnow
-	install -m 644 docs/*.md $(DESTDIR)$(PREFIX)/share/doc/minnow/
+	install -d $(DESTDIR)$(PREFIX)/lib/arremon/modules
+	install -m 755 build/modules/*.so $(DESTDIR)$(PREFIX)/lib/arremon/modules/
+	install -m 644 build/modules/*.manifest $(DESTDIR)$(PREFIX)/lib/arremon/modules/
+	install -d $(DESTDIR)$(PREFIX)/include/arremon
+	install -m 644 include/arremon/*.h $(DESTDIR)$(PREFIX)/include/arremon/
+	install -d $(DESTDIR)$(PREFIX)/share/doc/arremon
+	install -m 644 docs/*.md $(DESTDIR)$(PREFIX)/share/doc/arremon/
 
 clean:
 	rm -f $(OBJS) src/tls/tls_mbedtls.o src/tls/tls_openssl.o src/header_end_x86_64.o test/pq/test_pq test/pq/test_dsa test/test_hpack_h2 test/test_qpack test/test_http3 test/test_deflate test/test_quic_recovery test/test_quic test/test_quic_crypto test/fuzz_lite test/fuzz_target test/fuzz_target_afl test/test_memory test/test_simd test/test_gateway $(TARGET) $(TLS_STAMP)

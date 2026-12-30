@@ -8,7 +8,7 @@
  *               over healthy candidates (keeps the same client/route sticky).
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,7 +110,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.lb_policy",
+    .id = "org.arremon.lb_policy",
     .name = "lb_policy",
     .version = "1.0.0",
     .description = "load-balancer policies (least_conn, consistent hash)",

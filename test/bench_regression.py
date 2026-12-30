@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Automated performance regression gate for Minnow.
+"""Automated performance regression gate for Arremon.
 
 Runs test/bench_probe.py and compares metrics against a JSON baseline.
 Exits nonzero when throughput drops, latency grows, binary size or idle RSS
 grows beyond the configured tolerances, or the server/QUIC handshakes fail.
 
 Usage:
-  python3 test/bench_regression.py ./minnow [--baseline FILE]
+  python3 test/bench_regression.py ./arremon [--baseline FILE]
           [--update-baseline] [--count N]
 """
 import argparse
@@ -53,7 +53,7 @@ def num(vals, key):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--baseline', default=os.path.join(ROOT, 'test',
                                                        'bench_baseline.json'))
     ap.add_argument('--update-baseline', action='store_true')

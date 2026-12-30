@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stability, abuse, soak, reload and resource-leak probe for Minnow.
+"""Stability, abuse, soak, reload and resource-leak probe for Arremon.
 
 Runs a multi-worker live server plus a slow chunked/proxy backend and checks:
   - static/gzip/range/304/HEAD/404, proxy fast path and slow-backend timeout
@@ -13,7 +13,7 @@ Runs a multi-worker live server plus a slow chunked/proxy backend and checks:
     a reload mid-soak
   - graceful SIGTERM shutdown
 
-Usage: python3 test/stability_probe.py <minnow> [--seconds N] [--workers N]
+Usage: python3 test/stability_probe.py <arremon> [--seconds N] [--workers N]
 """
 import argparse
 import gzip
@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.parse
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 PASS = 0
 FAIL = 0
 
@@ -296,7 +296,7 @@ server {
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--seconds', type=float, default=6.0)
     ap.add_argument('--workers', type=int, default=2)
     ap.add_argument('--asan', action='store_true',
@@ -304,9 +304,9 @@ def main():
     args = ap.parse_args()
     ws = os.path.abspath(args.binary)
     if not os.path.isfile(ws):
-        print('missing minnow: ' + ws)
+        print('missing arremon: ' + ws)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-stab-')
+    tmp = tempfile.mkdtemp(prefix='arremon-stab-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     INDEX = b'S' * 1024

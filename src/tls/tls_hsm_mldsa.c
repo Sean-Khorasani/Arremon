@@ -1,5 +1,5 @@
 /* OpenSSL 3+/4+ built-in provider exposing ML-DSA keys whose signatures are
- * performed by a Minnow generic crypto provider (e.g. PKCS#11/SoftHSM).
+ * performed by a Arremon generic crypto provider (e.g. PKCS#11/SoftHSM).
  *
  * Consumers (TLS in tls_openssl.c, ACME CSR builder) only see a standard
  * OpenSSL EVP_PKEY / EVP_DigestSign API. The provider is generic: it invokes
@@ -113,12 +113,12 @@ static int key_import(void *keydata, int selection, const OSSL_PARAM params[]) {
             k->pub_len = used;
         }
     }
-    p = OSSL_PARAM_locate_const(params, "minnow-provider");
+    p = OSSL_PARAM_locate_const(params, "arremon-provider");
     if (p) {
         char *dst = k->provider;
         if (!OSSL_PARAM_get_utf8_string(p, &dst, sizeof(k->provider))) return 0;
     }
-    p = OSSL_PARAM_locate_const(params, "minnow-uri");
+    p = OSSL_PARAM_locate_const(params, "arremon-uri");
     if (p) {
         char *dst = k->uri;
         if (!OSSL_PARAM_get_utf8_string(p, &dst, sizeof(k->uri))) return 0;
@@ -131,8 +131,8 @@ static const OSSL_PARAM *key_import_types(int selection) {
     (void)selection;
     static const OSSL_PARAM types[] = {
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
-        OSSL_PARAM_utf8_string("minnow-provider", NULL, 0),
-        OSSL_PARAM_utf8_string("minnow-uri", NULL, 0),
+        OSSL_PARAM_utf8_string("arremon-provider", NULL, 0),
+        OSSL_PARAM_utf8_string("arremon-uri", NULL, 0),
         OSSL_PARAM_END
     };
     return types;
@@ -355,26 +355,26 @@ static const OSSL_DISPATCH hsm_ml_dsa_sig_functions[] = {
 
 static const OSSL_ALGORITHM hsm_keymgmt_algorithms[] = {
     { "ML-DSA-44:MLDSA44:2.16.840.1.101.3.4.3.17:id-ml-dsa-44",
-      "provider=minnow-hsm", hsm_ml_dsa_44_keymgmt_functions,
-      "Minnow HSM ML-DSA-44 keymgmt" },
+      "provider=arremon-hsm", hsm_ml_dsa_44_keymgmt_functions,
+      "Arremon HSM ML-DSA-44 keymgmt" },
     { "ML-DSA-65:MLDSA65:2.16.840.1.101.3.4.3.18:id-ml-dsa-65",
-      "provider=minnow-hsm", hsm_ml_dsa_65_keymgmt_functions,
-      "Minnow HSM ML-DSA-65 keymgmt" },
+      "provider=arremon-hsm", hsm_ml_dsa_65_keymgmt_functions,
+      "Arremon HSM ML-DSA-65 keymgmt" },
     { "ML-DSA-87:MLDSA87:2.16.840.1.101.3.4.3.19:id-ml-dsa-87",
-      "provider=minnow-hsm", hsm_ml_dsa_87_keymgmt_functions,
-      "Minnow HSM ML-DSA-87 keymgmt" },
+      "provider=arremon-hsm", hsm_ml_dsa_87_keymgmt_functions,
+      "Arremon HSM ML-DSA-87 keymgmt" },
     { NULL, NULL, NULL, NULL }
 };
 static const OSSL_ALGORITHM hsm_signature_algorithms[] = {
     { "ML-DSA-44:MLDSA44:2.16.840.1.101.3.4.3.17:id-ml-dsa-44",
-      "provider=minnow-hsm", hsm_ml_dsa_sig_functions,
-      "Minnow HSM ML-DSA-44 signature" },
+      "provider=arremon-hsm", hsm_ml_dsa_sig_functions,
+      "Arremon HSM ML-DSA-44 signature" },
     { "ML-DSA-65:MLDSA65:2.16.840.1.101.3.4.3.18:id-ml-dsa-65",
-      "provider=minnow-hsm", hsm_ml_dsa_sig_functions,
-      "Minnow HSM ML-DSA-65 signature" },
+      "provider=arremon-hsm", hsm_ml_dsa_sig_functions,
+      "Arremon HSM ML-DSA-65 signature" },
     { "ML-DSA-87:MLDSA87:2.16.840.1.101.3.4.3.19:id-ml-dsa-87",
-      "provider=minnow-hsm", hsm_ml_dsa_sig_functions,
-      "Minnow HSM ML-DSA-87 signature" },
+      "provider=arremon-hsm", hsm_ml_dsa_sig_functions,
+      "Arremon HSM ML-DSA-87 signature" },
     { NULL, NULL, NULL, NULL }
 };
 
@@ -414,10 +414,10 @@ static int ensure_provider(void) {
     int ok = 0;
     pthread_mutex_lock(&g_prov_mu);
     if (!g_hsm_provider) {
-        if (!OSSL_PROVIDER_add_builtin(NULL, "minnow-hsm", hsm_provider_init)) {
+        if (!OSSL_PROVIDER_add_builtin(NULL, "arremon-hsm", hsm_provider_init)) {
             ERR_clear_error();
         }
-        g_hsm_provider = OSSL_PROVIDER_load(NULL, "minnow-hsm");
+        g_hsm_provider = OSSL_PROVIDER_load(NULL, "arremon-hsm");
     }
     if (g_hsm_provider) ok = 1;
     pthread_mutex_unlock(&g_prov_mu);
@@ -500,16 +500,16 @@ EVP_PKEY *mf_hsm_mldsa_key_from_uri(X509 *x509, const char *uri,
     memcpy(pubbuf, p, pub_len);
     OPENSSL_free(spki);
     if (!ensure_provider()) {
-        if (error && error_len) snprintf(error, error_len, "cannot load Minnow HSM ML-DSA provider");
+        if (error && error_len) snprintf(error, error_len, "cannot load Arremon HSM ML-DSA provider");
         return NULL;
     }
-    pctx = EVP_PKEY_CTX_new_from_name(NULL, name, "provider=minnow-hsm");
+    pctx = EVP_PKEY_CTX_new_from_name(NULL, name, "provider=arremon-hsm");
     if (!pctx) {
         if (error && error_len) snprintf(error, error_len, "cannot create ML-DSA key context");
         return NULL;
     }
-    params[0] = OSSL_PARAM_construct_utf8_string("minnow-provider", provider, 0);
-    params[1] = OSSL_PARAM_construct_utf8_string("minnow-uri", (char *)key_uri, 0);
+    params[0] = OSSL_PARAM_construct_utf8_string("arremon-provider", provider, 0);
+    params[1] = OSSL_PARAM_construct_utf8_string("arremon-uri", (char *)key_uri, 0);
     params[2] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY,
                                                   pubbuf, pub_len);
     params[3] = OSSL_PARAM_construct_end();

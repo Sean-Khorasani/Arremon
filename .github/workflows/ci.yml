@@ -26,9 +26,9 @@ jobs:
         run: sh test/asan_probe.sh
       - name: Fuzz (libFuzzer, 30s)
         run: |
-          mkdir -p /tmp/minnow-corpus
+          mkdir -p /tmp/arremon-corpus
           make fuzz-libfuzzer FUZZ_SECONDS=30
-          ./test/fuzz_target -max_total_time=30 -artifact_prefix=/tmp/minnow-corpus/ test/fuzz-corpus || true
+          ./test/fuzz_target -max_total_time=30 -artifact_prefix=/tmp/arremon-corpus/ test/fuzz-corpus || true
   wasm-backend:
     runs-on: ubuntu-latest
     steps:
@@ -43,7 +43,7 @@ jobs:
       - name: Build core and modules
         run: make -j$(nproc) modules
       - name: Module probe (with wasmtime/Proxy-Wasm checks)
-        run: python3 test/module_probe.py ./minnow
+        run: python3 test/module_probe.py ./arremon
 
   hardening:
     runs-on: ubuntu-latest

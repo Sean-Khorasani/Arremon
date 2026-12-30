@@ -1,4 +1,4 @@
-// Schematic JavaScript guest for sdk/wit/minnow-filter.wit using
+// Schematic JavaScript guest for sdk/wit/arremon-filter.wit using
 // jco/ComponentizeJS. The exact generated import/export binding names depend
 // on the jco version; use this as a template and adapt to the generated types.
 //
@@ -7,7 +7,7 @@
 //   npm run build
 //
 // Host functions are capability-gated by `module wasm { allow ... }`.
-import * as host from "minnow:filter/host@1.0.0";
+import * as host from "arremon:filter/host@1.0.0";
 
 export function onRequestHeaders() {
   host.log("info", "js component request filter");

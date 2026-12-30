@@ -23,8 +23,8 @@ BFILE = sys.argv[5]
 RDATA = open(RFILE, 'rb').read()
 BDATA = open(BFILE, 'rb').read()
 
-TMPH = '/tmp/minnow-hsem-hdr.txt'
-TMPB = '/tmp/minnow-hsem-body.bin'
+TMPH = '/tmp/arremon-hsem-hdr.txt'
+TMPB = '/tmp/arremon-hsem-body.bin'
 PASS = []
 FAIL = []
 

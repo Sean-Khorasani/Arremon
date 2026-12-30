@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aggregate Minnow WAF SOC audit JSONL logs (waf_alert / waf_block events)."""
+"""Aggregate Arremon WAF SOC audit JSONL logs (waf_alert / waf_block events)."""
 import json
 import re
 import sys

@@ -8,7 +8,7 @@
  * END_RESPONSE response packets into a complete HTTP/1.1 response.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -460,7 +460,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.ajp",
+    .id = "org.arremon.ajp",
     .name = "ajp",
     .version = "1.0.0",
     .description = "AJP/1.3 upstream protocol provider",

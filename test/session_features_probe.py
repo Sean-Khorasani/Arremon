@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-features probe for Minnow: the directives/features that had no
+"""Session-features probe for Arremon: the directives/features that had no
 dedicated coverage (WAF deny_ip/deny_path, error_page, strict_host,
 max_requests_per_conn, route_rate_limit, route_mirror, admin_token,
 log_rotate_size/count, shutdown_grace) plus regression tests for the
@@ -8,7 +8,7 @@ unix socket paths) and backend framing validation (malformed/duplicate/
 conflicting Content-Length -> 502).
 
 All listeners use ephemeral ports so parallel runs cannot collide.
-Usage: python3 test/session_features_probe.py <minnow_binary>
+Usage: python3 test/session_features_probe.py <arremon_binary>
 """
 import http.server
 import os
@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 MODDIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build', 'modules')
 PASS = 0
 FAIL = 0
@@ -72,7 +72,7 @@ def wait_port(port, timeout=8.0):
 
 
 def start(conf_text, env=None, name='inst'):
-    """Write conf, launch minnow, return (proc, dict-of-named-ports filled
+    """Write conf, launch arremon, return (proc, dict-of-named-ports filled
     by caller via conf parsing)."""
     path = os.path.join(TMPDIR, name + '.conf')
     with open(path, 'w') as f:
@@ -578,7 +578,7 @@ def scenario_log_rotation(tmp):
     for workers in (1, 2):
         logdir = os.path.join(tmp, 'rotlogs%d' % workers)
         os.makedirs(logdir, exist_ok=True)
-        logf = os.path.join(logdir, 'minnow.log')
+        logf = os.path.join(logdir, 'arremon.log')
         port = free_port()
         conf = '''workers %d
 admin_listen none
@@ -1428,18 +1428,18 @@ server {
         _, _, mb = req_from('127.0.0.1', '/metrics')
         mt = mb.decode('latin1', 'replace')
         check('metrics expose request duration histogram',
-              'minnow_request_duration_seconds_bucket{' in mt and
-              'minnow_request_duration_seconds_count{' in mt and
-              'minnow_request_duration_seconds_sum{' in mt)
+              'arremon_request_duration_seconds_bucket{' in mt and
+              'arremon_request_duration_seconds_count{' in mt and
+              'arremon_request_duration_seconds_sum{' in mt)
         ok_route = False
         ok_rl = False
         for line in mt.splitlines():
-            if line.startswith('minnow_route_requests_total{') and 'route="/api"' in line:
+            if line.startswith('arremon_route_requests_total{') and 'route="/api"' in line:
                 try:
                     ok_route = int(line.rsplit(' ', 1)[1]) >= 3
                 except ValueError:
                     pass
-            if line.startswith('minnow_route_rate_limited_total{') and 'route="/api"' in line:
+            if line.startswith('arremon_route_rate_limited_total{') and 'route="/api"' in line:
                 try:
                     ok_rl = int(line.rsplit(' ', 1)[1]) == 1
                 except ValueError:

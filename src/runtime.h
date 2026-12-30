@@ -26,7 +26,7 @@
  *   ping | list | status <site> | stats | conns | pause <site> |
  *   resume <site> | enable <site> | drain <site> | undrain <site> | quit
  * where <site> is a site index or a server_name. The same operations are
- * available from the CLI (`minnow list`, `minnow pause 2`, ...), which sends
+ * available from the CLI (`arremon list`, `arremon pause 2`, ...), which sends
  * each verb over the admin socket. */
 
 #define MF_CTL_MAGIC 0x4d4643544c3032ULL /* "MFCTL02" */

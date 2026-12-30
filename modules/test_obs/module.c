@@ -10,7 +10,7 @@
  *   /obs/audit      write one audit JSONL event
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -215,7 +215,7 @@ static void mod_shutdown(mf_module *m) { free(m); }
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.obs", .name = "test_obs", .version = "1.0.0",
+    .id = "org.arremon.test.obs", .name = "test_obs", .version = "1.0.0",
     .description = "fixture for SHM arena, metrics, trace and audit host APIs",
     .license = "MIT", .flags = 0, .init = mod_init,
     .shutdown = mod_shutdown, .configure = NULL

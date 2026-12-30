@@ -3,7 +3,7 @@
  * classic CGI/1.1 front controller in C using raw write(2)/read(2) syscalls.
  *
  * Served by fcgiwrap over a unix-domain FastCGI socket, fronted by the
- * Minnow.  Every request hits this one binary; it dispatches
+ * Arremon.  Every request hits this one binary; it dispatches
  * on the request path (PATH_INFO / REQUEST_URI) the way old cgi-bin scripts
  * did with a front controller.
  *
@@ -292,7 +292,7 @@ static void page_head(Buf *b, const char *title) {
         "STYLE=\"font-family:'Courier New',Courier,monospace;\">\n"
         "<CENTER><H1><BLINK>&#9608;</BLINK> CGI-RETRO <BLINK>&#9608;</BLINK></H1>"
         "<FONT SIZE=\"2\"><I>a Web 1.0 bulletin board, served by fcgiwrap "
-        "through Minnow</I></FONT></CENTER><HR>\n",
+        "through Arremon</I></FONT></CENTER><HR>\n",
         title);
     nav(b, title);
     buf_str(b, "<BR>\n");
@@ -329,7 +329,7 @@ static void render_home(Buf *b) {
         "<P>This is a classic Common Gateway Interface application. Every "
         "request you make is executed as a fresh process by "
         "<CODE>fcgiwrap</CODE>, which speaks FastCGI to the world's smallest "
-        "static Minnow. No threads. No frameworks. Just "
+        "static Arremon. No threads. No frameworks. Just "
         "<CODE>read(2)</CODE>, <CODE>write(2)</CODE> and "
         "<CODE>environ[]</CODE>.</P>\n"
         "<TABLE BORDER=1 CELLPADDING=8 CELLSPACING=0 BORDERCOLOR=\"#00ff00\" WIDTH=\"100%%\"><TR>"

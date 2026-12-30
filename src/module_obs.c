@@ -451,7 +451,7 @@ void mf_metrics_render(Buffer *out) {
             continue;
         type = (int)ctl->metrics[i].type;
         if (type < 1 || type > 3) continue;
-        snprintf(mname, sizeof(mname), "minnow_module_%s",
+        snprintf(mname, sizeof(mname), "arremon_module_%s",
                  ctl->metrics[i].name);
         buffer_printf(out, "# HELP %s %s\n# TYPE %s %s\n",
                       mname, ctl->metrics[i].help,

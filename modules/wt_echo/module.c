@@ -2,7 +2,7 @@
  * reproduces the open-uni:/open-bidi: server-initiated stream demo hooks so
  * existing WebTransport tests can run with the demo logic moved out of core. */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,7 +53,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.examples.wt_echo", .name = "wt_echo", .version = "1.0.0",
+    .id = "org.arremon.examples.wt_echo", .name = "wt_echo", .version = "1.0.0",
     .description = "Example WebTransport echo/datagram handler", .license = "MIT",
     .init = mod_init, .shutdown = mod_shutdown
 };

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end probe for examples/llm-guard (driven by scripts/probe.sh).
 
-Starts the mock backend and the direct/enforce/observe Minnow listeners,
+Starts the mock backend and the direct/enforce/observe Arremon listeners,
 validates the documented 18-case matrix and headers, checks backend stats,
 audit JSONL and Prometheus metrics, then stops everything and verifies ports
 and pid files are cleaned up. Exits nonzero on any failed check.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 EX = Path(os.environ["EX_ROOT"])
 RT = Path(os.environ["RUNTIME"])
-MINNOW = os.environ["MINNOW_BIN"]
+ARREMON = os.environ["ARREMON_BIN"]
 ENFORCE_PORT = int(os.environ["GUARD_ENFORCE_PORT"])
 OBSERVE_PORT = int(os.environ["GUARD_OBSERVE_PORT"])
 DIRECT_PORT = int(os.environ["GUARD_DIRECT_PORT"])
@@ -127,7 +127,7 @@ def read_jsonl(path):
 
 
 def metric_sum(text, name):
-    pattern = re.compile(r"^minnow_module_llm_guard_" + re.escape(name) + r"(?:\{[^}]*\})?\s+(\S+)\s*$")
+    pattern = re.compile(r"^arremon_module_llm_guard_" + re.escape(name) + r"(?:\{[^}]*\})?\s+(\S+)\s*$")
     found = []
     for line in text.splitlines():
         m = pattern.match(line.strip())
@@ -175,8 +175,8 @@ def main():
               (rp.stdout + rp.stderr)[-400:])
         for name in ("enforce", "observe", "direct"):
             conf = RT / "conf" / f"{name}.conf"
-            cp = run([MINNOW, "-t", str(conf)], timeout=30)
-            check(f"minnow -t validates {name}.conf",
+            cp = run([ARREMON, "-t", str(conf)], timeout=30)
+            check(f"arremon -t validates {name}.conf",
                   cp.returncode == 0 and "successful" in (cp.stdout + cp.stderr),
                   (cp.stdout + cp.stderr)[-400:])
 
@@ -195,11 +195,11 @@ def main():
         health_detail = []
         for name, port in (("enforce", ENFORCE_PORT), ("observe", OBSERVE_PORT),
                            ("direct", DIRECT_PORT)):
-            r = http(port, "GET", "/__minnow_health")
+            r = http(port, "GET", "/__arremon_health")
             if r["status"] != 200 or "ok" not in r["text"].lower():
                 healthy = False
                 health_detail.append(f"{name}: status={r['status']} body={r['text'][:120]}")
-        check("Minnow health endpoint responds on all three listeners", healthy, health_detail)
+        check("Arremon health endpoint responds on all three listeners", healthy, health_detail)
 
         ui_ok = True
         ui_detail = []
@@ -245,7 +245,7 @@ def main():
         models = parse_json(res["text"])
         check("/v1/models is proxied through enforce and returns model list",
               res["status"] == 200 and isinstance(models, dict) and
-              any(m.get("id") == "minnow-lab-chat" for m in models.get("data", [])),
+              any(m.get("id") == "arremon-lab-chat" for m in models.get("data", [])),
               f"status={res['status']}")
 
         # ---- in-app matrix run --------------------------------------------
@@ -470,8 +470,8 @@ def main():
               not leaked, leaked)
 
         # ---- Prometheus metrics -------------------------------------------
-        enf_metrics = http(ENFORCE_PORT, "GET", "/__minnow_metrics")
-        obs_metrics = http(OBSERVE_PORT, "GET", "/__minnow_metrics")
+        enf_metrics = http(ENFORCE_PORT, "GET", "/__arremon_metrics")
+        obs_metrics = http(OBSERVE_PORT, "GET", "/__arremon_metrics")
         check("Prometheus metrics endpoints return 200 on enforce and observe",
               enf_metrics["status"] == 200 and obs_metrics["status"] == 200,
               f"enforce={enf_metrics['status']} observe={obs_metrics['status']}")

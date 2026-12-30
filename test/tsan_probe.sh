@@ -5,16 +5,16 @@
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 2
-BIN=${1:-$ROOT/minnow}
+BIN=${1:-$ROOT/arremon}
 CC=${CC:-gcc}
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tsan-XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-tsan-XXXXXX")
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS+1)); echo "TSAN-PASS $1"; }
 bad() { FAIL=$((FAIL+1)); echo "TSAN-FAIL $1"; }
 SRCS=$(ls src/*.c src/crypto/*.c src/tls/tls_openssl.c src/tls/quic_tls_openssl.c 2>/dev/null)
 if ! $CC -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iinclude -Isrc -Isrc/tls -Isrc/crypto \
-    -o "$TMP/minnow-tsan-bin" $SRCS src/header_end_x86_64.S -lssl -lcrypto -lpthread \
+    -o "$TMP/arremon-tsan-bin" $SRCS src/header_end_x86_64.S -lssl -lcrypto -lpthread \
     >"$TMP/build.log" 2>&1; then
     bad "tsan-build ($(head -2 "$TMP/build.log" | tr '\n' ' '))"
     echo "tsan probe: $PASS passed, $FAIL failed"
@@ -22,7 +22,7 @@ if ! $CC -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iinclude -Isrc -Isrc/
     exit 1
 fi
 ok "tsan-build"
-if ! strings "$TMP/minnow-tsan-bin" 2>/dev/null | grep -q "__tsan_init"; then
+if ! strings "$TMP/arremon-tsan-bin" 2>/dev/null | grep -q "__tsan_init"; then
     bad "tsan-runtime-present"
     echo "tsan probe: $PASS passed, $FAIL failed"
     rm -rf "$TMP"
@@ -32,10 +32,10 @@ PREFIX=""
 if command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true >/dev/null 2>&1; then
     PREFIX="setarch $(uname -m) -R"
 fi
-WRAP="$TMP/minnow-tsan"
+WRAP="$TMP/arremon-tsan"
 cat >"$WRAP" <<EOF
 #!/bin/sh
-TSAN_OPTIONS="halt_on_error=0:exitcode=0:log_path=$TMP/tsanlog" exec $PREFIX "$TMP/minnow-tsan-bin" "\$@"
+TSAN_OPTIONS="halt_on_error=0:exitcode=0:log_path=$TMP/tsanlog" exec $PREFIX "$TMP/arremon-tsan-bin" "\$@"
 EOF
 chmod +x "$WRAP"
 python3 - "$ROOT" "$WRAP" "$TMP" <<'PY'

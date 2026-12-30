@@ -13,8 +13,8 @@ stop_one() {
         sock="$WAF_PASSIVE_ADMIN"; pidfile="$RUNTIME/run/waf-passive.pid"
         ports="$WAF_PASSIVE_TLS_PORT"
     fi
-    if [ -S "$sock" ] && [ -x "$MINNOW_BIN" ]; then
-        "$MINNOW_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
+    if [ -S "$sock" ] && [ -x "$ARREMON_BIN" ]; then
+        "$ARREMON_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
     fi
     if [ -f "$pidfile" ]; then
         pid=$(cat "$pidfile" 2>/dev/null || true)

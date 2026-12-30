@@ -1,9 +1,9 @@
 #!/bin/sh
 # Start the Sinatra + SQLite Linkloom backend on 127.0.0.1:4003.
-# Gems live in /tmp/minnow/gems and are installed on first run.
+# Gems live in /tmp/arremon/gems and are installed on first run.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/sinatra-linkloom-backend.log"
 GEMDIR=${LINKLOOM_GEMDIR:-$LOGDIR/gems}
 mkdir -p "$LOGDIR" "$GEMDIR"

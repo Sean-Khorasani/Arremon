@@ -24,13 +24,13 @@ if ! rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknow
     exit 1
 fi
 
-echo "building optional wasmtime backend helper (libminnow_wasmtime.so)..."
+echo "building optional wasmtime backend helper (libarremon_wasmtime.so)..."
 (
     cd "$ROOT/modules/wasm/wasmtime"
     CARGO_TARGET_DIR="$TARGET_ROOT/helper" cargo build --release --locked
 )
-cp "$TARGET_ROOT/helper/release/libminnow_wasmtime.so" \
-   "$OUT_MOD/libminnow_wasmtime.so"
+cp "$TARGET_ROOT/helper/release/libarremon_wasmtime.so" \
+   "$OUT_MOD/libarremon_wasmtime.so"
 
 echo "building Rust WASI 0.3 component fixtures..."
 (
@@ -38,14 +38,14 @@ echo "building Rust WASI 0.3 component fixtures..."
     CARGO_TARGET_DIR="$TARGET_ROOT/rust-filter" \
         cargo build --release --locked --target wasm32-wasip2
 )
-cp "$TARGET_ROOT/rust-filter/wasm32-wasip2/release/minnow_rust_filter.wasm" \
+cp "$TARGET_ROOT/rust-filter/wasm32-wasip2/release/arremon_rust_filter.wasm" \
    "$OUT_WASM/rust-filter.wasm"
 (
     cd "$ROOT/sdk/examples/rust-filter"
     CARGO_TARGET_DIR="$TARGET_ROOT/rust-filter-b" \
         cargo build --release --locked --features variant-b --target wasm32-wasip2
 )
-cp "$TARGET_ROOT/rust-filter-b/wasm32-wasip2/release/minnow_rust_filter.wasm" \
+cp "$TARGET_ROOT/rust-filter-b/wasm32-wasip2/release/arremon_rust_filter.wasm" \
    "$OUT_WASM/rust-filter-b.wasm"
 
 echo "building Proxy-Wasm fixture..."
@@ -54,11 +54,11 @@ echo "building Proxy-Wasm fixture..."
     CARGO_TARGET_DIR="$TARGET_ROOT/proxy-wasm" \
         cargo build --release --locked --target wasm32-unknown-unknown
 )
-cp "$TARGET_ROOT/proxy-wasm/wasm32-unknown-unknown/release/minnow_proxy_wasm_filter.wasm" \
+cp "$TARGET_ROOT/proxy-wasm/wasm32-unknown-unknown/release/arremon_proxy_wasm_filter.wasm" \
    "$OUT_WASM/proxy-filter.wasm"
 
 echo "optional wasmtime backend ready:"
-echo "  $OUT_MOD/libminnow_wasmtime.so"
+echo "  $OUT_MOD/libarremon_wasmtime.so"
 echo "  $OUT_WASM/rust-filter.wasm"
 echo "  $OUT_WASM/rust-filter-b.wasm"
 echo "  $OUT_WASM/proxy-filter.wasm"

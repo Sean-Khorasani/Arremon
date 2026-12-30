@@ -1,7 +1,7 @@
 /* Minimal HTTP/3 over QUIC interop client powered by OpenSSL >= 4 native QUIC
  * (OSSL_QUIC_client_method) for test/http3_probe.py.
  *
- * Runs a fixed suite against a local Minnow quic_listen server and prints
+ * Runs a fixed suite against a local Arremon quic_listen server and prints
  * H3C-PASS <name> / H3C-FAIL <name> lines:
  *  - TLS/QUICv1 handshake with ALPN h3
  *  - server unidirectional control (0x00+SETTINGS) and QPACK (0x02/0x03)
@@ -919,8 +919,8 @@ int main(int argc, char **argv) {
     resp_free(&r);
     req = request_start(conn, "GET", "/metrics", NULL, 0, NULL, 0);
     check(req && request_finish(conn, req, &r) == 0 && r.status == 200 &&
-          resp_body_has(&r, "# TYPE minnow_requests_total counter") &&
-          resp_body_has(&r, "minnow_up 1"),
+          resp_body_has(&r, "# TYPE arremon_requests_total counter") &&
+          resp_body_has(&r, "arremon_up 1"),
           "get-metrics-prometheus");
     {
         const char *mct = resp_header(&r, "content-type");

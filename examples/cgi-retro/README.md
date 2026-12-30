@@ -1,12 +1,12 @@
 # CGI Retro Bulletin Board
 
 A deliberately 1996-style guestbook/bulletin board written as a single-binary
-C CGI/1.1 program and served through `fcgiwrap`, with the Minnow as the
+C CGI/1.1 program and served through `fcgiwrap`, with the Arremon as the
 front door. It exercises classic CGI offloading (environment variables,
 request bodies, headers) while poking fun at Web 1.0 design.
 
 ```
-browser ──► Minnow :8082
+browser ──► Arremon :8082
               └── fastcgi / ──► fcgiwrap 127.0.0.1:9003
                                   └── exec cgi-retro (C, CGI/1.1)
 ```
@@ -31,16 +31,16 @@ Requirements: the C server built from the repo root (`make`), `cc`,
 ```sh
 # from the repository root
 sh examples/cgi-retro/start-backend.sh   # compiles cgi-retro + starts fcgiwrap :9003
-sh examples/cgi-retro/start-frontend.sh  # Minnow on :8082
+sh examples/cgi-retro/start-frontend.sh  # Arremon on :8082
 # open http://127.0.0.1:8082/
 ```
 
 The backend script compiles `cgi-retro` from `main.c` whenever the binary is
 missing or older than the source (the binary is generated in this folder and
 git-ignored). Both scripts are idempotent and only replace their own port.
-Logs: `/tmp/minnow/cgi-retro-*.log`.
+Logs: `/tmp/arremon/cgi-retro-*.log`.
 
-`minnow.conf` routes `/` to `127.0.0.1:9003` (fcgiwrap) with the relative
+`arremon.conf` routes `/` to `127.0.0.1:9003` (fcgiwrap) with the relative
 script name `cgi-retro`, which the C server resolves against this folder.
 
 ## Files
@@ -49,7 +49,7 @@ script name `cgi-retro`, which the C server resolves against this folder.
 cgi-retro/
 ├── main.c             # single-file CGI/1.1 front controller in C
 ├── public/robots.txt
-├── minnow.conf     # C front door (:8082, fastcgi / -> :9003)
+├── arremon.conf     # C front door (:8082, fastcgi / -> :9003)
 ├── start-backend.sh   # compile + start fcgiwrap
 ├── start-frontend.sh  # start C front door
 └── README.md

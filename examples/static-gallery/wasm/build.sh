@@ -9,7 +9,7 @@
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUT="$HERE/../public/assets/mandel.wasm"
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-wasm-build.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-wasm-build.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib \

@@ -1,7 +1,7 @@
 <?php
 /**
  * Guestbook sample app — PHP 8.3 front controller, served through the
- * Minnow's FastCGI route (php-fpm on 127.0.0.1:9001).
+ * Arremon's FastCGI route (php-fpm on 127.0.0.1:9001).
  *
  * Exercises: sessions + cookies (Set-Cookie round trip), PRG redirect
  * (302 framing), multipart upload, JSON API, HTTP_* env forwarding.
@@ -237,7 +237,7 @@ function render_list(): never {
   <h1>📖 Guestbook</h1>
   <div class="sub">
     PHP <?= e(PHP_VERSION) ?> running as <code><?= e(PHP_SAPI) ?></code>,
-    fronted by <code>Minnow</code> over FastCGI ·
+    fronted by <code>Arremon</code> over FastCGI ·
     <?= count($entries) ?> entry<?= count($entries) === 1 ? '' : 'ies' ?>
   </div>
 

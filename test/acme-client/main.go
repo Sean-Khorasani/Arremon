@@ -1,7 +1,7 @@
-// Minnow ACME simulation client (RFC 8555).
+// Arremon ACME simulation client (RFC 8555).
 //
 // Obtains certificates from a local ACME CA (e.g. Pebble) over HTTP-01,
-// serving challenge tokens through Minnow's acme_challenge_dir webroot.
+// serving challenge tokens through Arremon's acme_challenge_dir webroot.
 // Supports ECDSA (P-256/384/521), RSA (2048/4096), Ed25519 and ML-DSA
 // (FIPS 204: 44/65/87) CSR key types so the full range of CA-issued
 // certificate kinds — including post-quantum — can be tested.

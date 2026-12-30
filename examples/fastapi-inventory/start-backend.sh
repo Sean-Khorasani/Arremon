@@ -1,10 +1,10 @@
 #!/bin/sh
 # Start the FastAPI + SQLite inventory backend on 127.0.0.1:4002.
-# A small virtualenv lives under /tmp/minnow/venv-fastapi and
+# A small virtualenv lives under /tmp/arremon/venv-fastapi and
 # is created + populated from requirements.txt on first run.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/fastapi-inventory-backend.log"
 VENV=${FASTAPI_VENV:-$LOGDIR/venv-fastapi}
 PYTHON=${PYTHON:-python3}

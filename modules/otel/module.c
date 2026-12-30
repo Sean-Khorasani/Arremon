@@ -3,7 +3,7 @@
  * an OTLP/HTTP collector from a background thread. Never blocks the event
  * loop: export runs outside request hooks. */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
@@ -66,13 +66,13 @@ static void *otel_thread(void *arg) {
             if (!body) continue;
             snprintf(body, bcap,
                 "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"%s\"}}]},"
-                "\"scopeMetrics\":[{\"scope\":{\"name\":\"minnow.modules.otel\",\"version\":\"1.0.0\"},\"metrics\":["
-                "{\"name\":\"minnow_requests_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
-                "{\"name\":\"minnow_errors_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
-                "{\"name\":\"minnow_bytes_out_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
-                "{\"name\":\"minnow_request_duration_us_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
-                "{\"name\":\"minnow_otel_exports_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
-                "{\"name\":\"minnow_otel_export_errors_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}}"
+                "\"scopeMetrics\":[{\"scope\":{\"name\":\"arremon.modules.otel\",\"version\":\"1.0.0\"},\"metrics\":["
+                "{\"name\":\"arremon_requests_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
+                "{\"name\":\"arremon_errors_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
+                "{\"name\":\"arremon_bytes_out_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
+                "{\"name\":\"arremon_request_duration_us_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
+                "{\"name\":\"arremon_otel_exports_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}},"
+                "{\"name\":\"arremon_otel_export_errors_total\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"asInt\":\"%llu\",\"timeUnixNano\":\"%llu\"}]}}"
                 "]}]}]}",
                 o->service, (unsigned long long)reqs, (unsigned long long)ns,
                 (unsigned long long)errs, (unsigned long long)ns,
@@ -142,7 +142,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     mf_filter_ops ops;
     if (!o) return MF_STATUS_ERR;
     o->host = host;
-    snprintf(o->service, sizeof(o->service), "minnow");
+    snprintf(o->service, sizeof(o->service), "arremon");
     o->interval_ms = 1000;
     o->timeout_ms = 2000;
     pthread_mutex_init(&o->lock, NULL);
@@ -169,7 +169,7 @@ static void mod_shutdown(mf_module *m) {
 }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.otel", .name = "otel", .version = "1.0.0",
+    .id = "org.arremon.otel", .name = "otel", .version = "1.0.0",
     .description = "OpenTelemetry OTLP/HTTP JSON metrics exporter",
     .license = "Apache-2.0", .init = mod_init, .shutdown = mod_shutdown,
     .configure = mod_configure

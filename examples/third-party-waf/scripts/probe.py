@@ -12,7 +12,7 @@ from pathlib import Path
 
 EX = Path(os.environ["EX_ROOT"])
 RT = Path(os.environ["RUNTIME"])
-MINNOW = os.environ["MINNOW_BIN"]
+ARREMON = os.environ["ARREMON_BIN"]
 HSM_LIB = os.environ["HSM_LIB"]
 HSM_PIN = os.environ["HSM_PIN"]
 SOFTHSM2_CONF = os.environ["SOFTHSM2_CONF"]
@@ -104,7 +104,7 @@ def load_shell_env(path):
 
 
 def admin(sock, line, timeout=30):
-    cp = run([MINNOW, "--admin", sock] + line.split(), timeout=timeout)
+    cp = run([ARREMON, "--admin", sock] + line.split(), timeout=timeout)
     return (cp.stdout or "") + (cp.stderr or "")
 
 
@@ -269,7 +269,7 @@ def main():
             st = ln.strip()
             if st.startswith("tls_key "):
                 key_lines.append(st)
-    check("all 5 Minnow listeners reference HSM external keys (tls_key pkcs11:...)",
+    check("all 5 Arremon listeners reference HSM external keys (tls_key pkcs11:...)",
           len(key_lines) == 5 and all(" pkcs11:" in ln for ln in key_lines), key_lines)
 
     # ---------------- TLS listeners + served certs -------------------------
@@ -423,14 +423,14 @@ def main():
           "modsecurity" in cp.stdout and "coraza" in cp.stdout and "942100" in cp.stdout,
           cp.stdout[:400] + cp.stderr[:200])
     for key, names in (
-        ("modsec_active", ["minnow_module_modsecurity_requests_total",
-                           "minnow_module_modsecurity_matches_total",
-                           "minnow_module_modsecurity_blocked_total"]),
-        ("coraza_active", ["minnow_module_coraza_requests_total",
-                           "minnow_module_coraza_matches_total",
-                           "minnow_module_coraza_blocked_total"]),
+        ("modsec_active", ["arremon_module_modsecurity_requests_total",
+                           "arremon_module_modsecurity_matches_total",
+                           "arremon_module_modsecurity_blocked_total"]),
+        ("coraza_active", ["arremon_module_coraza_requests_total",
+                           "arremon_module_coraza_matches_total",
+                           "arremon_module_coraza_blocked_total"]),
     ):
-        res = https_request(ports[key], "GET", "/__minnow_metrics")
+        res = https_request(ports[key], "GET", "/__arremon_metrics")
         txt = res["text"]
         ok = res["status"] == 200 and all(n in txt for n in names)
         ok_blocked = any(n.endswith("blocked_total") and re.search(re.escape(n) + r"\{[^}]*\}\s+[1-9]", txt) for n in names)

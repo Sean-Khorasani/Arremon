@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive Minnow performance benchmark suite.
+"""Comprehensive Arremon performance benchmark suite.
 
 Measures static HTTP/1.1 keep-alive throughput/latency across concurrency
 levels, connection churn, large-file streaming, API-gateway auth overhead,
@@ -8,7 +8,7 @@ binary size / idle RSS / TLS / QUIC metrics. Supports JSON snapshots and
 before/after comparison so each major change can be measured consistently.
 
 Usage:
-  python3 test/perf_suite.py ./minnow [--requests N] [--rounds R]
+  python3 test/perf_suite.py ./arremon [--requests N] [--rounds R]
       [--json FILE] [--compare BEFORE.json] [--no-syscalls] [--no-probe]
 """
 import argparse
@@ -182,7 +182,7 @@ def signed_headers(method='GET', path='/', body=b''):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--requests', type=int, default=5000)
     ap.add_argument('--rounds', type=int, default=3)
     ap.add_argument('--json', default='')
@@ -196,9 +196,9 @@ def main():
         # allow relative to current directory when invoked from elsewhere
         ws = os.path.abspath(args.binary)
     if not os.path.isfile(ws):
-        print('missing minnow: ' + args.binary)
+        print('missing arremon: ' + args.binary)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-perf-')
+    tmp = tempfile.mkdtemp(prefix='arremon-perf-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'wb') as f:
@@ -208,7 +208,7 @@ def main():
     with open(os.path.join(root, 'large.bin'), 'wb') as f:
         f.write(os.urandom(1024 * 1024))
     with open(os.path.join(root, 'gzip.html'), 'wb') as f:
-        f.write((b'<p>compressible minnow benchmark payload</p>\n' * 100))
+        f.write((b'<p>compressible arremon benchmark payload</p>\n' * 100))
     conf = os.path.join(tmp, 'perf.conf')
     with open(conf, 'w') as f:
         f.write('''workers %d

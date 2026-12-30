@@ -1,9 +1,9 @@
 {
-  "name": "minnow-js-filter-example",
+  "name": "arremon-js-filter-example",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "jco componentize filter.js --wit ../../wit --world-name minnow-filter --out filter.wasm"
+    "build": "jco componentize filter.js --wit ../../wit --world-name arremon-filter --out filter.wasm"
   },
   "devDependencies": {
     "@bytecodealliance/componentize-js": "latest",

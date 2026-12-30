@@ -20,7 +20,7 @@ ENV = os.environ
 ENV["ACME_RENEW_INTERVAL"] = ENV.get("ACME_RENEW_INTERVAL", "60")
 EX = Path(ENV["EX_ROOT"])
 RT = Path(ENV["RUNTIME"])
-MINNOW = ENV["MINNOW_BIN"]
+ARREMON = ENV["ARREMON_BIN"]
 HSM_LIB = ENV["HSM_LIB"]
 HSM_PIN = ENV["HSM_PIN"]
 SOFTHSM2_CONF = ENV["SOFTHSM2_CONF"]
@@ -65,7 +65,7 @@ def runsh(script, timeout=180, env=None):
 
 
 def admin(sock, line, timeout=30):
-    cp = run([MINNOW, "--admin", sock] + line.split(), timeout=timeout)
+    cp = run([ARREMON, "--admin", sock] + line.split(), timeout=timeout)
     return (cp.stdout or "") + (cp.stderr or "")
 
 
@@ -264,7 +264,7 @@ def main():
     # cert public key matches HSM provider public_key (all 7 identities)
     # Use a temporary bootstrap admin server since webapp is not started yet.
     cp = runsh("scripts/bootstrap-server.sh start", timeout=60)
-    check("bootstrap admin Minnow starts for public-key/sign checks",
+    check("bootstrap admin Arremon starts for public-key/sign checks",
           cp.returncode == 0, (cp.stdout + cp.stderr)[-500:])
     if cp.returncode == 0:
         try:
@@ -468,12 +468,12 @@ def main():
           cp.returncode == 0 and "SOC alert summary" in cp.stdout and "1001" in cp.stdout, cp.stdout[:400])
 
     # WAF metrics
-    st, hdr, body, err = curl_req(9443, waf_host, "/__minnow_metrics", CA)
+    st, hdr, body, err = curl_req(9443, waf_host, "/__arremon_metrics", CA)
     check("WAF exposes Prometheus metrics (requests/alerts/blocked) and blocked count > 0",
-          st == 200 and "minnow_module_waf_requests_total" in body and
-          "minnow_module_waf_alerts_total" in body and
-          "minnow_module_waf_blocked_total" in body and
-          any(re.search(r'minnow_module_waf_blocked_total\{[^}]*\}\s+[1-9]', ln) for ln in body.splitlines()),
+          st == 200 and "arremon_module_waf_requests_total" in body and
+          "arremon_module_waf_alerts_total" in body and
+          "arremon_module_waf_blocked_total" in body and
+          any(re.search(r'arremon_module_waf_blocked_total\{[^}]*\}\s+[1-9]', ln) for ln in body.splitlines()),
           [ln for ln in body.splitlines() if "waf_" in ln][:8])
 
     # ---------------- ACME renewal (both HSM keys) --------------------------

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Optional installer for external Minnow QA tools (not required to build).
+# Optional installer for external Arremon QA tools (not required to build).
 # Installs Hypothesis (PyPI) and h2spec (Go) into user locations. Optional
 # Caddy/AFL++/Coverity remain opt-in if already present or installed manually.
 set -e

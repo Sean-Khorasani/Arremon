@@ -7,7 +7,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 csr=$1; out=$2; cn=$3; sans=$4
 [ -s "$DEMO_CA_CERT" ] && [ -s "$DEMO_CA_KEY" ] || sh "$HERE/init-ca.sh" >/dev/null
 mkdir -p "$(dirname "$out")"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/minnow-tpwaf-sign-XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/arremon-tpwaf-sign-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/ext.cnf" <<CNF
 basicConstraints = critical, CA:FALSE

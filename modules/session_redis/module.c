@@ -9,7 +9,7 @@
  *   host <name|ip>        default 127.0.0.1
  *   port <1..65535>       default 6379
  *   timeout_ms <50..30000> default 1000
- *   prefix <string>       key namespace prefix (default "minnow:sess:")
+ *   prefix <string>       key namespace prefix (default "arremon:sess:")
  *   username <name>       optional ACL username for AUTH
  *   password <secret>     optional AUTH password (never logged)
  *   tls 0|1               use TLS (default 0)
@@ -17,7 +17,7 @@
  *   tls_ca <path>         optional PEM CA bundle for TLS verification
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -691,7 +691,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
     snprintf(sr->host_name, sizeof(sr->host_name), "127.0.0.1");
     sr->port = 6379;
     sr->timeout_ms = 1000;
-    snprintf(sr->prefix, sizeof(sr->prefix), "minnow:sess:");
+    snprintf(sr->prefix, sizeof(sr->prefix), "arremon:sess:");
     sr->tls_verify = 1;
     memset(&ops, 0, sizeof(ops));
     ops.size = sizeof(ops);
@@ -717,7 +717,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.session_redis",
+    .id = "org.arremon.session_redis",
     .name = "session_redis",
     .version = "1.0.0",
     .description = "asynchronous Redis session store provider",

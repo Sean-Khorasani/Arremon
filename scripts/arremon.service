@@ -1,0 +1,12 @@
+[Unit]
+Description=Arremon web server
+After=network.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/arremon /etc/arremon/arremon.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

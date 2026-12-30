@@ -6,7 +6,7 @@ admin_listen ${ADMIN_SOCK}
 log_level info
 log_format json
 log_file ${ACCESS_LOG}
-module_dir ${MINNOW_MODULE_DIR}
+module_dir ${ARREMON_MODULE_DIR}
 
 module pkcs11 {
     library ${HSM_LIB}
@@ -22,6 +22,6 @@ server {
     tls_key ${KEY_URI}
     root ${APP_STATIC_DIR}
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

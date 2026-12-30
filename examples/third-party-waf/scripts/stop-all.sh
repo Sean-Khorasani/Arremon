@@ -1,13 +1,13 @@
 #!/bin/sh
-# Stop all WAF lab processes (Minnow listeners, bootstrap, backend).
+# Stop all WAF lab processes (Arremon listeners, bootstrap, backend).
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
 sh "$HERE/bootstrap-server.sh" stop >/dev/null 2>&1 || true
-if [ -x "$MINNOW_BIN" ]; then
+if [ -x "$ARREMON_BIN" ]; then
     for sock in "$APP_DIRECT_ADMIN" "$MODSEC_ACTIVE_ADMIN" "$MODSEC_DETECT_ADMIN" \
                 "$CORAZA_ACTIVE_ADMIN" "$CORAZA_DETECT_ADMIN"; do
-        [ -S "$sock" ] && "$MINNOW_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
+        [ -S "$sock" ] && "$ARREMON_BIN" --admin "$sock" quit >/dev/null 2>&1 || true
     done
 fi
 for name in app-direct modsec-active modsec-detect coraza-active coraza-detect backend; do

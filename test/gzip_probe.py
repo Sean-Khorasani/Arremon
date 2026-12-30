@@ -178,8 +178,8 @@ CURL_N = [0]
 def curl_req(port, path, accept_encoding=None, method='GET', data=None,
              mode='h2c', tls=False, extra=None, compressed=False):
     CURL_N[0] += 1
-    hp = '/tmp/minnow-gz-curl-%d.hdr' % CURL_N[0]
-    bp = '/tmp/minnow-gz-curl-%d.body' % CURL_N[0]
+    hp = '/tmp/arremon-gz-curl-%d.hdr' % CURL_N[0]
+    bp = '/tmp/arremon-gz-curl-%d.body' % CURL_N[0]
     for p in (hp, bp):
         try:
             os.unlink(p)
@@ -276,9 +276,9 @@ class UpHandler(http.server.BaseHTTPRequestHandler):
 
 def main():
     # Prepare static corpus & sidecars in ROOT.
-    TEXT_BODY = (b'<section class="doc"><h1>Minnow compression</h1>'
+    TEXT_BODY = (b'<section class="doc"><h1>Arremon compression</h1>'
                  b'<p>Fast zero-dependency gzip content negotiation.</p></section>\n' * 300)
-    TEXT_V2 = (b'<section class="doc-v2"><h2>Minnow updated compression</h2>'
+    TEXT_V2 = (b'<section class="doc-v2"><h2>Arremon updated compression</h2>'
                b'<p>Fresh gzip variant after revalidation.</p></section>\n' * 300)
     TINY_BODY = b'tiny file under gzip_min_size\n' * 2  # 64 bytes < 128
     PNG_BODY = os.urandom(8192)

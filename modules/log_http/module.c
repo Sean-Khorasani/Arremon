@@ -10,7 +10,7 @@
  *   header <Name: value>             extra request header (repeatable, max 4)
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -336,7 +336,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.log_http",
+    .id = "org.arremon.log_http",
     .name = "log_http",
     .version = "1.0.0",
     .description = "HTTP webhook log sink with bounded background queue",

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Stop the vulnerable webapp backend + Minnow TLS instance (and demo ACME CA).
+# Stop the vulnerable webapp backend + Arremon TLS instance (and demo ACME CA).
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/../scripts/env.sh"
-if [ -S "$WEBAPP_ADMIN" ] && [ -x "$MINNOW_BIN" ]; then
-    "$MINNOW_BIN" --admin "$WEBAPP_ADMIN" quit >/dev/null 2>&1 || true
+if [ -S "$WEBAPP_ADMIN" ] && [ -x "$ARREMON_BIN" ]; then
+    "$ARREMON_BIN" --admin "$WEBAPP_ADMIN" quit >/dev/null 2>&1 || true
 fi
 if [ -f "$RUNTIME/run/webapp.pid" ]; then
     pid=$(cat "$RUNTIME/run/webapp.pid" 2>/dev/null || true)

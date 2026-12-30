@@ -10,7 +10,7 @@
  *   delay_ms 250
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/ec.h>
@@ -305,7 +305,7 @@ static void mod_shutdown(mf_module *m) {
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.crypto", .name = "test_crypto", .version = "1.0.0",
+    .id = "org.arremon.test.crypto", .name = "test_crypto", .version = "1.0.0",
     .description = "test external crypto provider with configurable sign latency",
     .license = "MIT", .flags = 0, .init = mod_init,
     .shutdown = mod_shutdown, .configure = mod_configure

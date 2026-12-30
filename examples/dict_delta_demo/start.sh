@@ -5,17 +5,17 @@
 #   python3 examples/dict_delta_demo/probe.py
 #
 # Runtime assets, dictionary, sidecars and config live under
-# /tmp/minnow/dict_delta_demo — nothing generated is written into the repo.
+# /tmp/arremon/dict_delta_demo — nothing generated is written into the repo.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-RUN_DIR=/tmp/minnow/dict_delta_demo
+RUN_DIR=/tmp/arremon/dict_delta_demo
 SITE="$RUN_DIR/site"
 LOG="$RUN_DIR/server.log"
 HTTP_PORT=${DICT_DEMO_PORT:-8098}
 
-if [ ! -x "$ROOT/minnow" ]; then
-    echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+    echo "building arremon..."
     make -C "$ROOT" >/dev/null
 fi
 
@@ -39,7 +39,7 @@ PYEOF
 
 python3 "$HERE/make_sidecars.py" "$SITE/dict/app-v1.js" "$SITE/app/app-v2.js"
 
-cat > "$RUN_DIR/minnow.conf" <<EOF
+cat > "$RUN_DIR/arremon.conf" <<EOF
 workers 1
 admin_listen none
 log_level info
@@ -59,7 +59,7 @@ printf '<html><body><h1>RFC 9842 dictionary delta demo</h1><p>See probe.py</p></
 
 fuser -k "$HTTP_PORT"/tcp >/dev/null 2>&1 || true
 sleep 0.3
-setsid nohup "$ROOT/minnow" "$RUN_DIR/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$RUN_DIR/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do

@@ -1,13 +1,13 @@
-# Third-party WAF lab: ModSecurity + Coraza behind Minnow + SoftHSM
+# Third-party WAF lab: ModSecurity + Coraza behind Arremon + SoftHSM
 
-This example demonstrates how **Minnow offloads two real third-party open-source
+This example demonstrates how **Arremon offloads two real third-party open-source
 WAF engines through its native module ABI**, while keeping TLS/SSL termination
 and private keys on a **SoftHSM HSM**:
 
 - **ModSecurity v3.0.19** (`libmodsecurity.so.3`) + **OWASP CRS 4.32.0**
 - **OWASP Coraza v3.9.0** (`libcoraza.so`, the Go engine's C ABI) + **OWASP CRS 4.32.0**
 
-In front of a deliberately vulnerable, user-interactive web app, Minnow runs
+In front of a deliberately vulnerable, user-interactive web app, Arremon runs
 five HTTPS listeners:
 
 | Listener | URL | HSM token / CKA_ID | WAF policy |
@@ -26,7 +26,7 @@ same token with the **same CKA_ID**. No TLS private-key file exists on disk.
 
 ## WAF engine integration
 
-Minnow supports two CRS-native WAF engines through optional native modules:
+Arremon supports two CRS-native WAF engines through optional native modules:
 
 | Engine | Library | Integration |
 |---|---|---|
@@ -35,7 +35,7 @@ Minnow supports two CRS-native WAF engines through optional native modules:
 
 Both engines implement the same SecLang/OWASP CRS rule model in independent
 implementations (C++17 and Go). The modules load the engine at runtime, expose
-request/response inspection through Minnow's filter ABI and emit structured
+request/response inspection through Arremon's filter ABI and emit structured
 audit events and Prometheus metrics. Running both engines against the same CRS
 ruleset demonstrates rule portability and allows side-by-side comparison of
 blocking and logging behavior.
@@ -50,7 +50,7 @@ For implementation details and the rule coverage matrix, see
 Browser / curl ────────────────┬───────────────────────────────────────────┐
 / built-in web UI             │                                           │
                               ▼                                           ▼
-                 Minnow direct listener :10443              Minnow WAF listeners :10444..10447
+                 Arremon direct listener :10443              Arremon WAF listeners :10444..10447
                  (module pkcs11 + HSM key)                  (module pkcs11 + HSM key +
                               │                              module modsecurity OR coraza)
                               │                                           │
@@ -65,25 +65,25 @@ Browser / curl ────────────────┬────�
                               Vulnerable Python lab app + /lab/run test console
                                              │
                        JSONL access/audit logs + Prometheus metrics
-                       runtime/logs/*-{access,audit}.jsonl, /__minnow_metrics
+                       runtime/logs/*-{access,audit}.jsonl, /__arremon_metrics
 ```
 
-- **HSM TLS offload:** Minnow is built with the OpenSSL backend. `tls_key
+- **HSM TLS offload:** Arremon is built with the OpenSSL backend. `tls_key
   pkcs11:token=<token>;id=<id>` resolves through the generic `pkcs11` crypto
-  provider; TLS handshakes sign outside the event loop via Minnow's external
+  provider; TLS handshakes sign outside the event loop via Arremon's external
   key handshake offload (memory BIO worker pool by default). The three WAF
-  engines never see private keys — Minnow decrypts TLS and hands decrypted
+  engines never see private keys — Arremon decrypts TLS and hands decrypted
   HTTP requests/responses to the WAF modules through the filter ABI.
 - **ModSecurity module:** `modules/modsecurity` loads
   `libmodsecurity3` at runtime, loads `runtime/waf/modsec-{block,detect}.conf` (engine
   config + CRS + custom rules), inspects request headers/body and buffered
   response headers/body, emits `modsecurity_match` + `modsecurity` audit
-  events and `minnow_module_modsecurity_*` metrics.
+  events and `arremon_module_modsecurity_*` metrics.
 - **Coraza module:** `modules/coraza` loads `libcoraza` at runtime, loads
   `runtime/waf/coraza-{block,detect}.conf`, registers matched-rule callbacks,
   inspects request/response phases, emits `coraza_match` + `coraza` audit
   events, `X-WAF-Engine: Coraza` / `X-WAF-Rule: <id>` on blocks, and
-  `minnow_module_coraza_*` metrics.
+  `arremon_module_coraza_*` metrics.
 - **Rules:** full unmodified OWASP CRS 4.32.0 (`waf/rules/coreruleset/`) plus
   a small lab rule layer `waf/conf/custom-rules.conf` (response DLP 900100,
   SSTI 900101, SSRF 900102, CRLF 900103, scanner alert 900104). Engine
@@ -91,8 +91,8 @@ Browser / curl ────────────────┬────�
 - **TLS/HSM credentials:** five separate tokens (`app-direct-ec`,
   `waf-modsec-active-ec`, `waf-modsec-detect-ec`, `waf-coraza-active-ec`,
   `waf-coraza-detect-ec`) in `runtime/tokens/`, initialized from the bundled
-  token store. Keygen uses Minnow's admin
-  `crypto keygen pkcs11 ... EC-P256`; CSRs are signed by Minnow's PKCS#11
+  token store. Keygen uses Arremon's admin
+  `crypto keygen pkcs11 ... EC-P256`; CSRs are signed by Arremon's PKCS#11
   provider via `crypto sign-hex pkcs11 ... ECDSA-RAW`; the local ECDSA P-384
   demo CA signs them; `pkcs11-tool` imports each X.509 cert into the token
   with the same `CKA_ID`.
@@ -100,7 +100,7 @@ Browser / curl ────────────────┬────�
 ## Prerequisites
 
 - Linux x86_64, Python 3, `curl`, `pkcs11-tool`, system `openssl` CLI and
-  development headers for Minnow's OpenSSL backend.
+  development headers for Arremon's OpenSSL backend.
 - The shared SoftHSM runtime from [`../pkcs11-hsm/hsm`](../pkcs11-hsm/hsm)
   (already in this repository; override `HSM_SHARED_DIR` if moved).
 - For building the third-party libraries from source on first run (build
@@ -111,17 +111,17 @@ Browser / curl ────────────────┬────�
     download pinned sources (`yajl 2.1.0`, `ModSecurity v3.0.19`,
     `libcoraza v1.9.0`) and Go modules.
 - OpenSSL 4.1.1 prefix at `$HOME/.local/openssl-4.1.1` by default (override
-  `MINNOW_OPENSSL_PREFIX` for another OpenSSL; a system OpenSSL ≥ 3 build also
+  `ARREMON_OPENSSL_PREFIX` for another OpenSSL; a system OpenSSL ≥ 3 build also
   works for the external HSM EC keys).
 - Loopback ports free: `9200`, `10443`–`10447`, `18092`; admin sockets under
-  `/tmp/minnow-tpwaf/`.
+  `/tmp/arremon-tpwaf/`.
 
 ## Quick start
 
 ```sh
 cd examples/third-party-waf
 
-# 1) Build/find libmodsecurity + libcoraza, build Minnow (OpenSSL backend +
+# 1) Build/find libmodsecurity + libcoraza, build Arremon (OpenSSL backend +
 #    modules), copy/init SoftHSM tokens, create 5 HSM keys, CSR -> demo CA ->
 #    X.509 import into HSM, render runtime configs.
 sh scripts/setup.sh
@@ -221,11 +221,11 @@ before running scripts, e.g. `CORAZA_ACTIVE_TLS_PORT=11445 sh scripts/start.sh`.
 | `WAF_BUILD_CACHE`, `WAF_PREFIX`, `WAF_MODSECURITY_LIB`, `WAF_CORAZA_LIB` | `local/third-party-waf/...` | Third-party build cache / library overrides |
 | `BUILD_WAF_LIBS` | `auto` | `auto` builds missing libs; `never` requires prebuilt libs |
 | `WAF_MODSECURITY_VERSION`, `WAF_CORAZA_VERSION`, `WAF_YAJL_VERSION` | `v3.0.19`, `v1.9.0`, `2.1.0` | Pinned upstream builds |
-| `MINNOW_OPENSSL_PREFIX`, `MINNOW_BIN`, `MINNOW_MODULE_DIR` | `$HOME/.local/openssl-4.1.1`, `runtime/bin/minnow`, `build/modules` | Minnow build/runtime overrides |
+| `ARREMON_OPENSSL_PREFIX`, `ARREMON_BIN`, `ARREMON_MODULE_DIR` | `$HOME/.local/openssl-4.1.1`, `runtime/bin/arremon`, `build/modules` | Arremon build/runtime overrides |
 | `APP_BACKEND_PORT`, `APP_DIRECT_TLS_PORT`, `MODSEC_ACTIVE_TLS_PORT`, `CORAZA_ACTIVE_TLS_PORT`, `MODSEC_DETECT_TLS_PORT`, `CORAZA_DETECT_TLS_PORT` | `9200`, `10443`–`10447` | Backend and five TLS listeners |
 | `BOOTSTRAP_HTTP_PORT` | `18092` | Short-lived admin PKCS#11 helper server |
-| `SOCKET_DIR`, `*_ADMIN` | `/tmp/minnow-tpwaf/*.sock` | Unix admin sockets (must be on local fs, not WSL `/mnt`) |
-| `WAF_ALLOW_PATHS` | `/lab/ /static/ /__minnow_health /__minnow_metrics` | Console/static prefixes skipped by WAF |
+| `SOCKET_DIR`, `*_ADMIN` | `/tmp/arremon-tpwaf/*.sock` | Unix admin sockets (must be on local fs, not WSL `/mnt`) |
+| `WAF_ALLOW_PATHS` | `/lab/ /static/ /__arremon_health /__arremon_metrics` | Console/static prefixes skipped by WAF |
 
 WAF policy is in the two module blocks rendered from
 `waf/conf/waf-proxy.conf.in` and `waf/conf/modsec-rules.conf.in` /
@@ -244,7 +244,7 @@ pkcs11-tool --module "$HSM_LIB" --token-label waf-coraza-active-ec \
   --login --pin "$HSM_PIN" -O
 
 # 2) HSM public key matches the served certificate
-"$MINNOW_BIN" --admin "$CORAZA_ACTIVE_ADMIN" \
+"$ARREMON_BIN" --admin "$CORAZA_ACTIVE_ADMIN" \
   crypto public-key pkcs11 "$CORAZA_ACTIVE_URI"
 "$DEMO_OPENSSL" x509 -in "$CORAZA_ACTIVE_CERT" -pubkey -noout | \
   "$DEMO_OPENSSL" pkey -pubin -outform DER | xxd -p -c 200
@@ -263,9 +263,9 @@ curl -i --noproxy '*' --cacert "$DEMO_CA_CERT" \
 # 4) SOC logs + Prometheus metrics
 python3 scripts/soc-summary.py runtime/logs/*-audit.jsonl
 curl -sS --noproxy '*' --cacert "$DEMO_CA_CERT" \
-  https://localhost:10445/__minnow_metrics | grep minnow_module_coraza
+  https://localhost:10445/__arremon_metrics | grep arremon_module_coraza
 curl -sS --noproxy '*' --cacert "$DEMO_CA_CERT" \
-  https://localhost:10444/__minnow_metrics | grep minnow_module_modsecurity
+  https://localhost:10444/__arremon_metrics | grep arremon_module_modsecurity
 
 # 5) Built-in console API through active Coraza
 curl -sS --noproxy '*' --cacert "$DEMO_CA_CERT" \
@@ -275,10 +275,10 @@ curl -sS --noproxy '*' --cacert "$DEMO_CA_CERT" \
 ## Logging: where to find what
 
 All generated logs live under `runtime/logs/` (reset on `RESET_TOKENS=1`
-setup). Minnow uses three distinct outputs per listener plus the Python app
+setup). Arremon uses three distinct outputs per listener plus the Python app
 log:
 
-| Component | Minnow access + module log | Startup/stdout log | Structured SOC audit log |
+| Component | Arremon access + module log | Startup/stdout log | Structured SOC audit log |
 |---|---|---|---|
 | Direct web app (`:10443`) | `runtime/logs/app-direct-access.jsonl` | `runtime/logs/app-direct-stdout.log` | — (no WAF) |
 | ModSecurity active (`:10444`) | `runtime/logs/modsec-active-access.jsonl` | `runtime/logs/modsec-active-stdout.log` | `runtime/logs/modsec-active-audit.jsonl` |
@@ -286,23 +286,23 @@ log:
 | Coraza active (`:10445`) | `runtime/logs/coraza-active-access.jsonl` | `runtime/logs/coraza-active-stdout.log` | `runtime/logs/coraza-active-audit.jsonl` |
 | Coraza detect-only (`:10447`) | `runtime/logs/coraza-detect-access.jsonl` | `runtime/logs/coraza-detect-stdout.log` | `runtime/logs/coraza-detect-audit.jsonl` |
 | Vulnerable Python backend (`:9200`) | — | `runtime/logs/backend.log` | — |
-| Setup helper/build logs | — | `bootstrap.log`, `build-minnow.log`, `build-modules.log` | — |
+| Setup helper/build logs | — | `bootstrap.log`, `build-arremon.log`, `build-modules.log` | — |
 
 What each file contains:
 
-- **`*-access.jsonl`** — Minnow's configured `log_file` for that instance:
+- **`*-access.jsonl`** — Arremon's configured `log_file` for that instance:
   JSON access records (`req_id`, `client`, `method`, `target`, `proto`,
   `status`, `bytes`, `latency_ms`, `ua`, …) interleaved with plain-text
-  Minnow module log lines from `host->log`, such as
+  Arremon module log lines from `host->log`, such as
   `module: modsecurity: match`, `module: modsecurity: intervention`,
   `module: coraza: match id=... severity=... phase=... msg=...`,
   `module: coraza: request blocked` and the startup preamble.
-- **`*-stdout.log`** — process stdout/stderr for the Minnow process: TLS
+- **`*-stdout.log`** — process stdout/stderr for the Arremon process: TLS
   backend/version line, module load diagnostics (e.g. `module: coraza:
   loaded libcoraza ... rules=692 mode=block`), and startup/fatal errors.
   Normal per-request and module-match logging goes to `log_file`, not
   stdout.
-- **`*-audit.jsonl`** — structured SOC JSONL emitted through Minnow's
+- **`*-audit.jsonl`** — structured SOC JSONL emitted through Arremon's
   `audit_log` / `host->audit_event` by the WAF modules:
   - `modsecurity_match` / `coraza_match` for every matched `log` rule
     (`id=... severity=... phase=... msg=...`);
@@ -314,10 +314,10 @@ What each file contains:
   per-request access log (`127.0.0.1 - "GET /... HTTP/1.1" 200 -`).
 - **Third-party WAF engine logs** — there are no separate ModSecurity or
   Coraza log files (the rendered rule configs set `SecAuditEngine Off`).
-  Both engines are loaded as Minnow modules and their matches/blocks are
+  Both engines are loaded as Arremon modules and their matches/blocks are
   surfaced through the module log lines in `*-access.jsonl`, the structured
-  events in `*-audit.jsonl`, and Prometheus metrics on `/__minnow_metrics`
-  (`minnow_module_modsecurity_*` / `minnow_module_coraza_*`).
+  events in `*-audit.jsonl`, and Prometheus metrics on `/__arremon_metrics`
+  (`arremon_module_modsecurity_*` / `arremon_module_coraza_*`).
 
 Useful commands:
 
@@ -337,9 +337,9 @@ python3 scripts/soc-summary.py runtime/logs/*-audit.jsonl
 
 # Prometheus counters per active WAF listener
 curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
-  https://localhost:10444/__minnow_metrics | grep minnow_module_modsecurity
+  https://localhost:10444/__arremon_metrics | grep arremon_module_modsecurity
 curl -sS --noproxy '*' --cacert runtime/demo-ca/demo-ca.crt \
-  https://localhost:10445/__minnow_metrics | grep minnow_module_coraza
+  https://localhost:10445/__arremon_metrics | grep arremon_module_coraza
 ```
 
 ## Automatic end-to-end probe
@@ -400,8 +400,8 @@ verifies pinned SHA-256 tarballs, builds **yajl 2.1.0**, installs
   matched rules. XML bodies that CRS's body-processor rule rejects return
   HTTP 400 rather than 403 but are still blocked with the engine's block
   body.
-- `libcoraza` is a Go c-shared library; Minnow keeps it loaded for worker
+- `libcoraza` is a Go c-shared library; Arremon keeps it loaded for worker
   lifetime (Go runtime is not safely unloadable). Module configs are
-  per-process; all WAF listeners are separate Minnow instances here.
+  per-process; all WAF listeners are separate Arremon instances here.
 - Tolerate certificate warnings in a browser by importing
   `runtime/demo-ca/demo-ca.crt` as a trusted CA (or use `curl --cacert`).

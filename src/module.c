@@ -1,8 +1,8 @@
-/* Minnow module kernel: loader, versioned ABI host API, config compilation,
+/* Arremon module kernel: loader, versioned ABI host API, config compilation,
  * request/response hooks, codecs, external crypto providers and hot reload.
  *
  * This file is core code (not a module). Public module ABI lives in
- * include/minnow headers; modules include only those headers.
+ * include/arremon headers; modules include only those headers.
  */
 #define _GNU_SOURCE
 #include "module_sys.h"
@@ -14,7 +14,7 @@
 #include "ed25519.h"
 #include "tls_api.h"
 #include "runtime.h"
-#include <minnow/module.h>
+#include <arremon/module.h>
 
 #include <dirent.h>
 #include <dlfcn.h>
@@ -1539,7 +1539,7 @@ static mf_status host_http1_request(const char *method, const char *url,
     if (!port[0]) snprintf(port, sizeof(port), https ? "443" : "80");
     if (body_len && body) {
         buffer_printf(&req, "%s %s HTTP/1.1\r\nHost: %.*s\r\n"
-                           "Connection: close\r\nUser-Agent: minnow-module\r\n",
+                           "Connection: close\r\nUser-Agent: arremon-module\r\n",
                       method, path, (int)(auth_end - auth), auth);
         for (i = 0; i < nheaders; i++) {
             if (headers && headers[i] && headers[i][0])
@@ -1549,7 +1549,7 @@ static mf_status host_http1_request(const char *method, const char *url,
         buffer_append(&req, body, body_len);
     } else {
         buffer_printf(&req, "%s %s HTTP/1.1\r\nHost: %.*s\r\n"
-                           "Connection: close\r\nUser-Agent: minnow-module\r\n",
+                           "Connection: close\r\nUser-Agent: arremon-module\r\n",
                       method, path, (int)(auth_end - auth), auth);
         for (i = 0; i < nheaders; i++) {
             if (headers && headers[i] && headers[i][0])
@@ -2688,11 +2688,11 @@ static int resolve_module_path(const Config *cfg, const char *name,
         }
         if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "build/modules");
         if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "modules");
-        if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "/usr/lib/minnow/modules");
+        if (nd < MF_MAX_MODULE_DIRS + 8) snprintf(dirs[nd++], sizeof(dirs[0]), "/usr/lib/arremon/modules");
         for (d = 0; d < nd; d++) {
             for (v = 0; v < nv; v++) {
                 char p[MF_PATH_LEN * 2];
-                snprintf(p, sizeof(p), "%s/libminnow_mod_%s.so", dirs[d], variants[v]);
+                snprintf(p, sizeof(p), "%s/libarremon_mod_%s.so", dirs[d], variants[v]);
                 if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
                 snprintf(p, sizeof(p), "%s/%s.so", dirs[d], variants[v]);
                 if (file_exists_regular(p)) { snprintf(out, cap, "%s", p); return 0; }
@@ -2900,7 +2900,7 @@ static int verify_manifest_signature(const Config *cfg, const char *key_id,
         }
     }
     tried = 1;
-    if (verify_with_trust_dir("/etc/minnow/trusted-keys.d", key_id, sig,
+    if (verify_with_trust_dir("/etc/arremon/trusted-keys.d", key_id, sig,
                               payload, plen))
         return 0;
     snprintf(err, errlen,
@@ -2999,7 +2999,7 @@ static int copy_module_binary(const char *src, const char *sha_hex,
     int sfd, dfd;
     char buf[65536];
     ssize_t n;
-    snprintf(dir, sizeof(dir), "/tmp/minnow-modules-%u", (unsigned)getuid());
+    snprintf(dir, sizeof(dir), "/tmp/arremon-modules-%u", (unsigned)getuid());
     if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
     snprintf(dst, sizeof(dst), "%s/%s.so", dir, sha_hex);
     if (file_exists_regular(dst)) { snprintf(out, cap, "%s", dst); return 0; }
@@ -4859,7 +4859,7 @@ static void infer_module_name(const char *path, char *name, size_t cap) {
     const char *base = strrchr(path, '/');
     size_t n;
     base = base ? base + 1 : path;
-    if (!strncmp(base, "libminnow_mod_", 14)) base += 14;
+    if (!strncmp(base, "libarremon_mod_", 14)) base += 14;
     snprintf(name, cap, "%s", base);
     n = strlen(name);
     if (n > 3 && !strcmp(name + n - 3, ".so")) name[n - 3] = 0;

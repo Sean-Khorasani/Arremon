@@ -1,6 +1,6 @@
 # tls_demo — HTTPS + SNI on `:8443`
 
-A single `Minnow` process serving a static site over HTTPS
+A single `Arremon` process serving a static site over HTTPS
 with two SNI virtual hosts listening on `127.0.0.1:8443`:
 
 | Host | Certificate | Minimum version | Notes |
@@ -46,7 +46,7 @@ echo | openssl s_client -connect 127.0.0.1:8443 -servername alpha.local -alpn h2
 ```
 
 Stop it by port: `fuser -k 8443/tcp`. Logs are in
-`/tmp/minnow/tls_demo.log`.
+`/tmp/arremon/tls_demo.log`.
 
 ## Backends
 

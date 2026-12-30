@@ -8,7 +8,7 @@
  *   header_value <value>  value for header_name
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -185,7 +185,7 @@ static void mod_shutdown(mf_module *m) { free(m); }
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.async", .name = "test_async", .version = "1.0.0",
+    .id = "org.arremon.test.async", .name = "test_async", .version = "1.0.0",
     .description = "test async pause/resume fixture module", .license = "MIT",
     .flags = 0, .init = mod_init, .shutdown = mod_shutdown, .configure = NULL
 };

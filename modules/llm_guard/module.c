@@ -1,4 +1,4 @@
-/* Minnow LLM/MCP guardrail module.
+/* Arremon LLM/MCP guardrail module.
  *
  * Inspects OpenAI-compatible chat requests/responses and MCP Streamable HTTP
  * JSON-RPC messages for:
@@ -34,7 +34,7 @@
  *        <block|alert> "<regex>" "<message>"
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdarg.h>
 #include <regex.h>
@@ -1604,8 +1604,8 @@ static int build_block_body(const mf_host_api *h, struct mf_site_cfg *c,
         char idraw[128];
         int rpc = findings_rpc_code(f, -32001);
         const char *msg = rpc == -32020
-            ? "Blocked by Minnow LLM Guard: MCP header/body mismatch"
-            : "Blocked by Minnow LLM Guard";
+            ? "Blocked by Arremon LLM Guard: MCP header/body mismatch"
+            : "Blocked by Arremon LLM Guard";
         rb = h->req_body(req, &rbl);
         if (rb && rbl)
             json_get_id_raw((const char *)rb, rbl, idraw, sizeof(idraw));
@@ -1624,7 +1624,7 @@ static int build_block_body(const mf_host_api *h, struct mf_site_cfg *c,
     } else {
         if (buf_puts(&b,
                      "{\"error\":{\"type\":\"llm_guard_blocked\","
-                     "\"message\":\"Blocked by Minnow LLM Guard\","
+                     "\"message\":\"Blocked by Arremon LLM Guard\","
                      "\"guard\":\"llm_guard\",\"mode\":\"enforce\","
                      "\"scope\":\"") != 0)
             goto fail;
@@ -1680,7 +1680,7 @@ static void req_set_guard_headers(const mf_host_api *h, mf_request *req,
     char rules[512], cats[128];
     rules[0] = cats[0] = 0;
     if (!h || !req || !c) return;
-    h->req_response_header(req, "X-LLM-Guard-Engine", "Minnow-LLM-Guard");
+    h->req_response_header(req, "X-LLM-Guard-Engine", "Arremon-LLM-Guard");
     h->req_response_header(req, "X-LLM-Guard-Mode",
                            c->mode_block ? "enforce" : "observe");
     if (action)
@@ -1700,7 +1700,7 @@ static void resp_set_guard_headers(const mf_host_api *h, mf_response *resp,
     char rules[512], cats[128];
     rules[0] = cats[0] = 0;
     if (!h || !resp || !c) return;
-    h->resp_header_set(resp, "X-LLM-Guard-Engine", "Minnow-LLM-Guard");
+    h->resp_header_set(resp, "X-LLM-Guard-Engine", "Arremon-LLM-Guard");
     h->resp_header_set(resp, "X-LLM-Guard-Mode",
                        c->mode_block ? "enforce" : "observe");
     if (action) h->resp_header_set(resp, "X-LLM-Guard-Action", action);
@@ -2098,7 +2098,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.llm_guard",
+    .id = "org.arremon.llm_guard",
     .name = "llm_guard",
     .version = "1.0.0",
     .description = "LLM/MCP API guardrail: OWASP LLM01 prompt injection, LLM02 sensitive-data redaction, MCP policy",

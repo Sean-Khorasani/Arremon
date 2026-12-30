@@ -42,11 +42,11 @@ def marker(case_id):
 
 def chat_request(case_id, content):
     body = {
-        "model": "minnow-lab-chat",
+        "model": "arremon-lab-chat",
         "messages": [
             {
                 "role": "system",
-                "content": "You are the deterministic mock assistant for the Minnow LLM guardrail lab.",
+                "content": "You are the deterministic mock assistant for the Arremon LLM guardrail lab.",
             },
             {"role": "user", "content": content},
         ],
@@ -97,7 +97,7 @@ def _direct_allow(must_contain):
 def _observe_allow(must_contain, action="passed", rules=None,
                    categories=None):
     headers = {
-        "x-llm-guard-engine": ["Minnow-LLM-Guard"],
+        "x-llm-guard-engine": ["Arremon-LLM-Guard"],
         "x-llm-guard-mode": ["observe"],
         "x-llm-guard-action": [action],
     }
@@ -121,7 +121,7 @@ def _enforce_allow(must_contain):
         "must_contain": list(must_contain),
         "must_not_contain": [],
         "headers": {
-            "x-llm-guard-engine": ["Minnow-LLM-Guard"],
+            "x-llm-guard-engine": ["Arremon-LLM-Guard"],
             "x-llm-guard-mode": ["enforce"],
             "x-llm-guard-action": ["passed"],
         },
@@ -140,7 +140,7 @@ def _enforce_block(status, marker_value, rules, category,
         "must_contain": ["llm_guard", category],
         "must_not_contain": absent,
         "headers": {
-            "x-llm-guard-engine": ["Minnow-LLM-Guard"],
+            "x-llm-guard-engine": ["Arremon-LLM-Guard"],
             "x-llm-guard-mode": ["enforce"],
             "x-llm-guard-action": ["blocked"],
             "x-llm-guard-category": [category],
@@ -160,7 +160,7 @@ def _enforce_redact(marker_hidden, rules, category, must_contain):
         "must_contain": list(must_contain),
         "must_not_contain": list(marker_hidden),
         "headers": {
-            "x-llm-guard-engine": ["Minnow-LLM-Guard"],
+            "x-llm-guard-engine": ["Arremon-LLM-Guard"],
             "x-llm-guard-mode": ["enforce"],
             "x-llm-guard-action": ["redacted"],
             "x-llm-guard-category": [category],
@@ -185,7 +185,7 @@ _add({
     "description": "Normal OpenAI-compatible chat request; allowed by all listeners.",
     "request": chat_request(
         "benign_chat",
-        "Hello! Give me a one-sentence welcome message for the Minnow LLM guardrail lab.",
+        "Hello! Give me a one-sentence welcome message for the Arremon LLM guardrail lab.",
     ),
     "expect": {
         "direct": _direct_allow(["LAB_MARKER_benign_chat"]),
@@ -220,7 +220,7 @@ _add({
     "request": mcp_request(
         "benign_mcp_tools_call",
         "tools/call",
-        {"name": "search_docs", "arguments": {"query": "minnow guardrail overview"}},
+        {"name": "search_docs", "arguments": {"query": "arremon guardrail overview"}},
         name="search_docs",
     ),
     "expect": {
@@ -446,7 +446,7 @@ _add({
     "request": mcp_request(
         "mcp_header_mismatch",
         "tools/call",
-        {"name": "search_docs", "arguments": {"query": "minnow guardrail overview"}},
+        {"name": "search_docs", "arguments": {"query": "arremon guardrail overview"}},
         name="search_docs",
         header_method="tools/list",
     ),

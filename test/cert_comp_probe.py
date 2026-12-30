@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RFC 8879 TLS certificate compression probe (tls_cert_compression).
 
-Self-contained: starts and stops its own Minnow processes on ports
+Self-contained: starts and stops its own Arremon processes on ports
 18146-18149 with temporary configs/certs under a temp dir, always cleaning up
 exact process groups in finally blocks.
 
@@ -17,7 +17,7 @@ Backend-aware via `<ws> --tls-features`:
     without zlib BIOs), while tls_cert_compression 0 works normally.
 
 Usage:
-    python3 test/cert_comp_probe.py <minnow_binary>
+    python3 test/cert_comp_probe.py <arremon_binary>
 
 Prints CERTC-PASS <name> or CERTC-FAIL <name> per check and exits 0 iff all pass.
 """
@@ -37,9 +37,9 @@ WS = sys.argv[1]
 PASS = []
 FAIL = []
 PROCS = []
-TMP = tempfile.mkdtemp(prefix='minnow-cc-')
+TMP = tempfile.mkdtemp(prefix='arremon-cc-')
 
-# Identify matching openssl binary for libssl linked by Minnow (via ldd).
+# Identify matching openssl binary for libssl linked by Arremon (via ldd).
 OSSL_BIN = None
 OSSL_ENV = dict(os.environ)
 
@@ -104,7 +104,7 @@ def write_conf(text):
 
 
 def try_start_fails(conf_text, timeout=4.0):
-    """Run Minnow expecting quick startup failure. Returns (rc, stderr, timed_out)."""
+    """Run Arremon expecting quick startup failure. Returns (rc, stderr, timed_out)."""
     path = write_conf(conf_text)
     p = subprocess.Popen([WS, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          start_new_session=True)

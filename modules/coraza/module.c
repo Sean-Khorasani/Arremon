@@ -4,7 +4,7 @@
  * Coraza Go engine) at runtime with dlopen(). Rules are loaded from a
  * ModSecurity SecLang-compatible rules file in each worker during config
  * compile; request headers/body and buffered response headers/body are
- * inspected through the public Minnow filter ABI.
+ * inspected through the public Arremon filter ABI.
  *
  * Config (global module block):
  *   library <path>        optional libcoraza path (default searches
@@ -24,7 +24,7 @@
  * not safely unloadable).
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dlfcn.h>
 #include <limits.h>
 #include <stdio.h>
@@ -753,7 +753,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.coraza",
+    .id = "org.arremon.coraza",
     .name = "coraza",
     .version = "1.0.0",
     .description = "optional native libcoraza (OWASP Coraza) dlopen bridge",

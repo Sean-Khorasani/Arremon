@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Broad Minnow benchmark matrix and multi-server comparison.
+"""Broad Arremon benchmark matrix and multi-server comparison.
 
 Unlike a single best-case throughput number, this matrix exercises:
   - keep-alive concurrency sweep (c=1/20/100/200) and connection churn;
@@ -14,7 +14,7 @@ Unlike a single best-case throughput number, this matrix exercises:
 
 Requires `ab` for the matrix; nginx/Caddy/wrk sections skip cleanly when the
 binary is absent. Usage:
-  python3 test/bench_matrix.py ./minnow [--requests N] [--rounds R]
+  python3 test/bench_matrix.py ./arremon [--requests N] [--rounds R]
       [--workers-sweep 1,2] [--wrk-duration D] [--json FILE] [--quick]
 """
 import argparse
@@ -111,7 +111,7 @@ def make_root(root):
     idx = b'x' * 1024
     medium = bytes(((i * 17 + 3) & 255) for i in range(64 * 1024))
     large = bytes(((i * 29 + 7) & 255) for i in range(1024 * 1024))
-    gz_body = (b'<p>compressible minnow benchmark payload</p>\n' * 100)
+    gz_body = (b'<p>compressible arremon benchmark payload</p>\n' * 100)
     pre = (b'precompressed sidecar payload line\n' * 200)
     with open(os.path.join(root, 'index.html'), 'wb') as f:
         f.write(idx)
@@ -128,7 +128,7 @@ def make_root(root):
     return idx
 
 
-def make_minnow_conf(path, root, ports, workers=1, tls=True):
+def make_arremon_conf(path, root, ports, workers=1, tls=True):
     p_plain, p_gw, p_sign, p_tls = ports
     conf = '''workers %d
 max_connections 4096
@@ -170,8 +170,8 @@ server {
         f.write(conf)
 
 
-def start_minnow(ws, conf, ports, tmp, tag, tls_port=None):
-    logp = os.path.join(tmp, 'minnow-%s.log' % tag)
+def start_arremon(ws, conf, ports, tmp, tag, tls_port=None):
+    logp = os.path.join(tmp, 'arremon-%s.log' % tag)
     log = open(logp, 'wb')
     proc = subprocess.Popen([ws, conf], stdout=log, stderr=log,
                             start_new_session=True)
@@ -186,7 +186,7 @@ def start_minnow(ws, conf, ports, tmp, tag, tls_port=None):
         tail = open(logp, errors='replace').read()[-300:]
         stop_proc(proc, list(ports) + ([tls_port] if tls_port else []))
         log.close()
-        raise RuntimeError('minnow failed to start: ' + tail)
+        raise RuntimeError('arremon failed to start: ' + tail)
     return proc, log
 
 
@@ -388,12 +388,12 @@ def _ab(url, path, c, n, keepalive=True, headers=None):
     return run_ab(url + path, n, c, keepalive=keepalive, headers=headers)
 
 
-def bench_minnow(ws, root, tmp, args, idx_body):
+def bench_arremon(ws, root, tmp, args, idx_body):
     ports = (18250, 18251, 18252, 18253)
     use_tls = not args.no_tls
     conf = os.path.join(tmp, 'combo.conf')
-    make_minnow_conf(conf, root, ports, workers=1, tls=use_tls)
-    proc, log = start_minnow(ws, conf, ports[:3], tmp, 'combo',
+    make_arremon_conf(conf, root, ports, workers=1, tls=use_tls)
+    proc, log = start_arremon(ws, conf, ports[:3], tmp, 'combo',
                              tls_port=ports[3] if use_tls else None)
     results = {}
     try:
@@ -582,11 +582,11 @@ end
             wports = (18254 + wi * 4, 18255 + wi * 4, 18256 + wi * 4,
                       18257 + wi * 4)
             wconf = os.path.join(tmp, 'workers%d.conf' % workers)
-            make_minnow_conf(wconf, root, wports, workers=workers,
+            make_arremon_conf(wconf, root, wports, workers=workers,
                              tls=False)
             proc = log = None
             try:
-                proc, log = start_minnow(ws, wconf, wports[:3], tmp,
+                proc, log = start_arremon(ws, wconf, wports[:3], tmp,
                                          'w%d' % workers)
                 try:
                     _ab('http://127.0.0.1:%d' % wports[0], '/', 20, 2000,
@@ -677,21 +677,21 @@ def find_caddy():
 
 
 def run_compare(ws, root, tmp, args):
-    ports = {'minnow': 18270, 'nginx': 18271, 'caddy': 18272}
+    ports = {'arremon': 18270, 'nginx': 18271, 'caddy': 18272}
     procs = {}
     logs = {}
     results = {}
     try:
-        mconf = os.path.join(tmp, 'compare-minnow.conf')
-        make_minnow_conf(mconf, root, (ports['minnow'], 18273, 18274, 18275),
+        mconf = os.path.join(tmp, 'compare-arremon.conf')
+        make_arremon_conf(mconf, root, (ports['arremon'], 18273, 18274, 18275),
                          workers=1, tls=False)
-        logp = os.path.join(tmp, 'compare-minnow.log')
-        logs['minnow'] = open(logp, 'wb')
-        procs['minnow'] = subprocess.Popen(
-            [ws, mconf], stdout=logs['minnow'], stderr=logs['minnow'],
+        logp = os.path.join(tmp, 'compare-arremon.log')
+        logs['arremon'] = open(logp, 'wb')
+        procs['arremon'] = subprocess.Popen(
+            [ws, mconf], stdout=logs['arremon'], stderr=logs['arremon'],
             start_new_session=True)
-        if not wait_port(ports['minnow'], procs['minnow']):
-            raise RuntimeError('minnow failed to start: ' +
+        if not wait_port(ports['arremon'], procs['arremon']):
+            raise RuntimeError('arremon failed to start: ' +
                                open(logp, errors='replace').read()[-200:])
         nginx = find_nginx()
         if nginx:
@@ -773,13 +773,13 @@ def run_compare(ws, root, tmp, args):
                     results[sc][server] = {'error': str(e)[:200]}
                     bad('compare-%s-%s' % (sc, server), str(e)[:160])
             line = '%-20s' % sc
-            m = results[sc].get('minnow', {})
+            m = results[sc].get('arremon', {})
             if 'rps' in m:
-                line += ' minnow=%.0f' % m['rps']
+                line += ' arremon=%.0f' % m['rps']
                 for server in ('nginx', 'caddy'):
                     r = results[sc].get(server)
                     if r and 'rps' in r:
-                        line += ' %s=%.0f (minnow %.2fx)' % (
+                        line += ' %s=%.0f (arremon %.2fx)' % (
                             server, r['rps'], m['rps'] / r['rps'])
             if 'error' not in m:
                 ok('compare-' + sc, line)
@@ -796,7 +796,7 @@ def run_compare(ws, root, tmp, args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--requests', type=int, default=15000)
     ap.add_argument('--rounds', type=int, default=3)
     ap.add_argument('--compare-rounds', type=int, default=2)
@@ -815,12 +815,12 @@ def main():
         args.wrk_duration = min(args.wrk_duration, 1.0)
     ws = os.path.abspath(args.binary)
     if not os.path.isfile(ws):
-        print('missing minnow: ' + args.binary)
+        print('missing arremon: ' + args.binary)
         return 2
     if not shutil.which('ab'):
         print('MATRIX-SKIP ab is not installed')
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-matrix-')
+    tmp = tempfile.mkdtemp(prefix='arremon-matrix-')
     root = os.path.join(tmp, 'root')
     idx_body = make_root(root)
     out = {
@@ -833,7 +833,7 @@ def main():
         'rounds': args.rounds,
     }
     try:
-        out['minnow'] = bench_minnow(ws, root, tmp, args, idx_body)
+        out['arremon'] = bench_arremon(ws, root, tmp, args, idx_body)
         if not args.no_compare:
             out['compare'] = run_compare(ws, root, tmp, args)
     except Exception as e:

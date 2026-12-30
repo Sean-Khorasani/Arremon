@@ -7,8 +7,8 @@
 #   name=<module name>\nsha256=<binary sha256 hex>\n
 # and is stored in the sibling .manifest as:
 #   sig=ed25519:<base64>\nkey_id=<key_id>\n
-# Minnow verifies it against trust keys in module_trust_dir,
-# $MF_MODULE_TRUST_DIR or /etc/minnow/trusted-keys.d.
+# Arremon verifies it against trust keys in module_trust_dir,
+# $MF_MODULE_TRUST_DIR or /etc/arremon/trusted-keys.d.
 set -eu
 
 if [ "$#" -ne 3 ]; then

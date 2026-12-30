@@ -1,5 +1,5 @@
 #!/bin/sh
-# Render runtime Minnow configs and endpoint metadata for the lab.
+# Render runtime Arremon configs and endpoint metadata for the lab.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"

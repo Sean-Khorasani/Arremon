@@ -1,7 +1,7 @@
 #!/bin/bash
-# ACME (Let's Encrypt) provisioning helper for Minnow.
+# ACME (Let's Encrypt) provisioning helper for Arremon.
 # Usage: bash scripts/acme_provision.sh <domain> <webroot> <config> <admin_sock>
-# Requires: certbot, minnow running with acme_challenge_dir set to <webroot>.
+# Requires: certbot, arremon running with acme_challenge_dir set to <webroot>.
 set -euo pipefail
 DOMAIN=${1:?domain}
 WEBROOT=${2:?webroot}

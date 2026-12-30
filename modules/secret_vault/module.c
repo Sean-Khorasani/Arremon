@@ -13,7 +13,7 @@
  *   timeout_ms <50..10000>          default 2000
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -295,7 +295,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.secret_vault",
+    .id = "org.arremon.secret_vault",
     .name = "secret_vault",
     .version = "1.0.0",
     .description = "Vault KV secret provider (vault:<path>#<field>)",

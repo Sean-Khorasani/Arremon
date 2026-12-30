@@ -4,24 +4,24 @@ Demonstrates version-upgrade delta compression between a cached JavaScript
 bundle (`v1`, used as the dictionary) and a new release (`v2`):
 
 1. Client fetches `GET /dict/app-v1.js` (or discovers it via the `Link` header
-   on `/app/app-v2.js`). Minnow serves it with:
+   on `/app/app-v2.js`). Arremon serves it with:
    - `Use-As-Dictionary: match="/app/*.js", id="demo-bundle-v1"`
    - `Cache-Control: public, max-age=31536000` (fresh per RFC 9842 §2.2.1 / §3)
 2. Later the client requests `GET /app/app-v2.js` with:
    - `Accept-Encoding: dcz, gzip` (or `dcb`)
    - `Available-Dictionary: :<base64(SHA-256(v1))>:` (Structured Field Byte Sequence)
    - `Dictionary-ID: "demo-bundle-v1"` (echoed because `id` was advertised)
-3. Minnow matches `<file>.dcz` / `<file>.dcb` on disk, checks that:
+3. Arremon matches `<file>.dcz` / `<file>.dcb` on disk, checks that:
    - the target URL matches the rule's `match` glob,
    - `Dictionary-ID` equals `demo-bundle-v1`,
    - the sidecar's fixed magic and embedded 32-byte SHA-256 equal the client's
      `Available-Dictionary` digest.
-   Only then does Minnow stream the sidecar with `Content-Encoding: dcz` (or `dcb`),
+   Only then does Arremon stream the sidecar with `Content-Encoding: dcz` (or `dcb`),
    the original `Content-Type: text/javascript; charset=utf-8`, and
    `Vary: Accept-Encoding, Available-Dictionary, Dictionary-ID`.
 
 If any check fails (unknown hash, missing/mismatched `Dictionary-ID`, q-value `0`,
-malformed header, no matching URL rule) Minnow **never** sends a mismatched delta:
+malformed header, no matching URL rule) Arremon **never** sends a mismatched delta:
 it falls back to another negotiated coding or identity (or `406` if the client
 forbids `identity`). `Dictionary-ID` alone is never trusted without the
 `Available-Dictionary` hash match (RFC 9842 §2.1.3).
@@ -32,7 +32,7 @@ copy back into byte-identical `v2`.
 
 ## Run
 
-Build Minnow first (`make` with any supported backend — serving dictionary
+Build Arremon first (`make` with any supported backend — serving dictionary
 sidecars has no TLS backend or external library requirement):
 
 ```sh
@@ -41,7 +41,7 @@ python3 examples/dict_delta_demo/probe.py
 ```
 
 `start.sh` writes everything (dictionary, `app-v2.js`, `.dcz` and `.dcb` sidecars,
-config and logs) under `/tmp/minnow/dict_delta_demo/`.
+config and logs) under `/tmp/arremon/dict_delta_demo/`.
 
 ## Generating sidecars for your own bundles
 
@@ -54,9 +54,9 @@ python3 examples/dict_delta_demo/make_sidecars.py old-release/app.js new-release
 
 Sidecar formats on disk are the exact RFC 9842 wire payloads (36-byte `\xffDCB`
 header or 40-byte Zstandard skippable header `5e 2a 4d 18 20 00 00 00` with the
-32-byte SHA-256 of the raw dictionary, followed by the compressed stream). Minnow
+32-byte SHA-256 of the raw dictionary, followed by the compressed stream). Arremon
 serves them byte-for-byte and does not link `libzstd` or `libbrotli` into the
-`minnow` binary. For `dcz` you can also compress with Zstandard's
+`arremon` binary. For `dcz` you can also compress with Zstandard's
 `zstd --patch-from=<dict> <target> -o body.zst` and prepend the 40-byte header.
 
 ## Config directive

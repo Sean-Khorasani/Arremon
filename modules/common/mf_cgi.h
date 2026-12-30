@@ -2,8 +2,8 @@
  * (SCGI/uWSGI/AJP): dynamic byte buffer, request-header iterator and
  * CGI-headers-to-HTTP/1.1 response conversion. Uses only libc + public
  * module headers. */
-#ifndef MINNOW_MF_CGI_H
-#define MINNOW_MF_CGI_H
+#ifndef ARREMON_MF_CGI_H
+#define ARREMON_MF_CGI_H
 #include <ctype.h>
 #include <stdarg.h>
 #include <stddef.h>

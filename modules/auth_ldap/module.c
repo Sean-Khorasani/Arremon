@@ -2,7 +2,7 @@
  * verified against LDAP: service bind -> search -> user bind -> groups).
  * Uses libldap via dlopen (no core link dependency). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -250,7 +250,7 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
     }
     if (!auth_ok || !group_ok) {
         char chal[192];
-        snprintf(chal, sizeof(chal), "Basic realm=\"%s\"", "Minnow LDAP");
+        snprintf(chal, sizeof(chal), "Basic realm=\"%s\"", "Arremon LDAP");
         l->host->req_response_header(req, "WWW-Authenticate", chal);
         l->host->req_respond(req, 401, "text/plain; charset=utf-8", "Unauthorized\n", 13);
         return MF_FLOW_DENY;
@@ -290,7 +290,7 @@ static void mod_shutdown(mf_module *m) {
 }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.auth_ldap", .name = "auth_ldap", .version = "1.0.0",
+    .id = "org.arremon.auth_ldap", .name = "auth_ldap", .version = "1.0.0",
     .description = "LDAP/Active Directory HTTP Basic authentication",
     .license = "Apache-2.0", .init = mod_init, .shutdown = mod_shutdown
 };

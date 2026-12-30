@@ -1,8 +1,8 @@
 #!/bin/sh
-# Start the vulnerable web app (Python backend) behind Minnow TLS.
+# Start the vulnerable web app (Python backend) behind Arremon TLS.
 # TLS private keys stay in SoftHSM tokens:
 #   :8443 manual CSR -> demo CA ECDSA cert (HSM key)
-#   :8444 ACME-issued ECDSA cert (HSM key, auto-renewed by Minnow ACME module)
+#   :8444 ACME-issued ECDSA cert (HSM key, auto-renewed by Arremon ACME module)
 #   :8445 manual CSR -> demo CA ML-DSA-65 cert (HSM key, TLS 1.3)
 #   :8446 ACME-issued ML-DSA-65 cert (HSM key, TLS 1.3, auto-renewed)
 set -eu
@@ -10,7 +10,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/../scripts/env.sh"
 sh "$HERE/../scripts/render-conf.sh" >/dev/null
 . "$RUNTIME/conf/pkcs11.env"
-[ -x "$MINNOW_BIN" ] || sh "$HERE/../scripts/build-minnow.sh"
+[ -x "$ARREMON_BIN" ] || sh "$HERE/../scripts/build-arremon.sh"
 for p in WEB_MANUAL_EC WEB_ACME_EC WEB_MANUAL_MLDSA WEB_ACME_MLDSA; do
     eval "cert=\${${p}_CERT}"
     if [ ! -s "$cert" ]; then
@@ -22,10 +22,10 @@ done
 sh "$HERE/../scripts/render-conf.sh" >/dev/null
 mkdir -p "$SOCKET_DIR" 2>/dev/null || true; mkdir -p "$RUNTIME/run" "$RUNTIME/logs" "$RUNTIME/admin"
 
-# Stop an older Minnow instance before any ACME HTTP-01 challenge listener is
+# Stop an older Arremon instance before any ACME HTTP-01 challenge listener is
 # started (the one-shot bootstrap needs port ${ACME_CHALLENGE_PORT}).
-if [ -S "$WEBAPP_ADMIN" ] && [ -x "$MINNOW_BIN" ]; then
-    "$MINNOW_BIN" --admin "$WEBAPP_ADMIN" quit >/dev/null 2>&1 || true
+if [ -S "$WEBAPP_ADMIN" ] && [ -x "$ARREMON_BIN" ]; then
+    "$ARREMON_BIN" --admin "$WEBAPP_ADMIN" quit >/dev/null 2>&1 || true
     i=0
     while [ "$i" -lt 30 ]; do
         [ -S "$WEBAPP_ADMIN" ] || break
@@ -61,7 +61,7 @@ sh "$EX_ROOT/demo-ca/acme/start.sh"
 sh "$HERE/../scripts/acme-bootstrap.sh" >/dev/null
 
 rm -f "$WEBAPP_ADMIN"
-setsid nohup "$MINNOW_BIN" "$RUNTIME/conf/webapp.conf" \
+setsid nohup "$ARREMON_BIN" "$RUNTIME/conf/webapp.conf" \
     >"$RUNTIME/logs/webapp-stdout.log" 2>&1 </dev/null &
 pid=$!
 echo "$pid" > "$RUNTIME/run/webapp.pid"
@@ -70,14 +70,14 @@ ok=0
 while [ "$i" -lt 100 ]; do
     if curl -fsS --max-time 1 --cacert "$DEMO_CA_CERT" \
         --resolve "$WEB_MANUAL_EC_DOMAIN:$WEB_TLS_PORT_MANUAL_EC:127.0.0.1" \
-        "https://$WEB_MANUAL_EC_DOMAIN:$WEB_TLS_PORT_MANUAL_EC/__minnow_health" >/dev/null 2>&1; then
+        "https://$WEB_MANUAL_EC_DOMAIN:$WEB_TLS_PORT_MANUAL_EC/__arremon_health" >/dev/null 2>&1; then
         ok=1; break
     fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
     i=$((i + 1)); sleep 0.1
 done
 if [ "$ok" != "1" ]; then
-    echo "webapp Minnow failed to start (see $RUNTIME/logs/webapp.log and webapp-stdout.log)" >&2
+    echo "webapp Arremon failed to start (see $RUNTIME/logs/webapp.log and webapp-stdout.log)" >&2
     tail -30 "$RUNTIME/logs/webapp.log" >&2 2>/dev/null || true
     tail -20 "$RUNTIME/logs/webapp-stdout.log" >&2 || true
     kill "$pid" 2>/dev/null || true
@@ -91,6 +91,6 @@ echo "  manual ML-DSA in HSM: https://$WEB_MANUAL_MLDSA_DOMAIN:$WEB_TLS_PORT_MAN
 echo "  ACME ML-DSA in HSM  : https://$WEB_ACME_MLDSA_DOMAIN:$WEB_TLS_PORT_ACME_MLDSA/ (cert $WEB_ACME_MLDSA_CERT, key $WEB_ACME_MLDSA_URI)"
 echo "  plain HTTP redirect : http://127.0.0.1:$WEBAPP_HTTP_PORT/"
 echo "  backend (vuln)      : http://127.0.0.1:$WEBAPP_BACKEND_PORT/ (lab only)"
-echo "  admin               : $MINNOW_BIN --admin $WEBAPP_ADMIN status 0"
+echo "  admin               : $ARREMON_BIN --admin $WEBAPP_ADMIN status 0"
 echo "  logs                : $RUNTIME/logs/webapp.log"
 echo "  stop                : sh $HERE/stop.sh"

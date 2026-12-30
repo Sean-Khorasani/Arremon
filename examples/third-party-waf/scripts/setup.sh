@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time setup for the third-party WAF lab:
-#   SoftHSM tokens -> build/find ModSecurity+Coraza libs -> Minnow OpenSSL build
+#   SoftHSM tokens -> build/find ModSecurity+Coraza libs -> Arremon OpenSSL build
 #   -> render configs -> demo CA -> HSM keys -> HSM-signed CSR/cert/import.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -8,7 +8,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$RUNTIME/logs"
 sh "$HERE/init-hsm.sh"
 sh "$HERE/build-third-party-waf.sh"
-sh "$HERE/build-minnow.sh"
+sh "$HERE/build-arremon.sh"
 sh "$HERE/render-conf.sh"
 sh "$HERE/init-ca.sh"
 sh "$HERE/keygen.sh"

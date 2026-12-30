@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Memory-leak check for Minnow using Valgrind.
+"""Memory-leak check for Arremon using Valgrind.
 
 Runs the server under Valgrind, exercises static serving, gateway auth/rate
 limit/signing/transform paths and header parsing errors, then gracefully stops
 it and checks every Valgrind log for definite/indirect leaks and memory errors.
 
-Usage: python3 test/leak_probe.py [minnow_binary]
+Usage: python3 test/leak_probe.py [arremon_binary]
 """
 import hashlib
 import hmac
@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 VALGRIND = os.environ.get('VALGRIND') or shutil.which('valgrind') or ''
 if not VALGRIND:
     print('LEAK-SKIP valgrind is not installed')
@@ -71,9 +71,9 @@ def sign(method, target, ts, body, keyid='vg-signer', secret='vg-secret'):
 
 def main():
     if not os.path.isfile(WS):
-        print('missing minnow: ' + WS)
+        print('missing arremon: ' + WS)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-leak-')
+    tmp = tempfile.mkdtemp(prefix='arremon-leak-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'wb') as f:

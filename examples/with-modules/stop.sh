@@ -1,10 +1,10 @@
 #!/bin/sh
-# Stop the with-modules Minnow example gracefully.
+# Stop the with-modules Arremon example gracefully.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-ADMIN=/tmp/minnow-with-modules-admin.sock
-BIN="${MINNOW_BIN:-$ROOT/minnow}"
+ADMIN=/tmp/arremon-with-modules-admin.sock
+BIN="${ARREMON_BIN:-$ROOT/arremon}"
 if [ -S "$ADMIN" ] && [ -x "$BIN" ]; then
     "$BIN" --admin "$ADMIN" quit >/dev/null 2>&1 || true
 fi

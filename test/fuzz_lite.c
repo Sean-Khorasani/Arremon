@@ -1,4 +1,4 @@
-/* Deterministic fuzz-lite harness for Minnow's hand-rolled parsers.
+/* Deterministic fuzz-lite harness for Arremon's hand-rolled parsers.
  *
  * Runs random and seed-mutated inputs through HTTP/1, HPACK, HTTP/2, QPACK,
  * HTTP/3, QUIC and recovery codecs. Build with `make fuzz` (ASan/UBSan when

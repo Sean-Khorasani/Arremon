@@ -1,8 +1,8 @@
-# Testing Minnow
+# Testing Arremon
 
-Minnow includes unit, integration, protocol, module, example and release
+Arremon includes unit, integration, protocol, module, example and release
 verification suites. Tests start their own temporary server instances and use
-loopback ports; stop any other Minnow or example servers before running them.
+loopback ports; stop any other Arremon or example servers before running them.
 
 ## Test commands
 
@@ -17,8 +17,8 @@ loopback ports; stop any other Minnow or example servers before running them.
 | `make test-pq`, `make test-dsa` | ML-KEM and ML-DSA known-answer tests against NIST ACVP vectors | C compiler |
 | `sh test/static_analysis.sh` | Clang Static Analyzer gate over core and modules | Clang |
 | `sh test/asan_probe.sh` | ASan/UBSan build and live request probe | GCC and OpenSSL headers |
-| `python3 test/examples_probe.py ./minnow` | Smoke tests for standalone and modular examples | Python 3, `curl`, `fuser` |
-| `sh test/run_qa.sh ./minnow` | Extended QA runner (see below) | Tools for each stage; unavailable stages are skipped |
+| `python3 test/examples_probe.py ./arremon` | Smoke tests for standalone and modular examples | Python 3, `curl`, `fuser` |
+| `sh test/run_qa.sh ./arremon` | Extended QA runner (see below) | Tools for each stage; unavailable stages are skipped |
 | `make check` | Build, `make test`, static analysis and ASan probe | Combined prerequisites |
 | `make release` | Stripped release binaries, example bundles, packages and checksums | Build and packaging tools |
 
@@ -50,9 +50,9 @@ failure.
 
 | Command | Scope |
 |---|---|
-| `python3 test/module_probe.py ./minnow` | Module ABI, manifests/signatures, lifecycle and reload transactions, filter phases, async/timeout behavior, WAF and third-party WAF bridges, auth modules, PKCS#11/SoftHSM and external-key TLS, handshake offload, kTLS, HTTP/2 module client, shared memory/metrics/trace/audit APIs, codecs, regex, WebAssembly hosts and ACME module |
-| `python3 test/session_features_probe.py ./minnow` | Access controls, error pages, keep-alive limits, route rate limits/mirror, admin token, log rotation, shutdown grace, config hardening, framing validation and HTTP/2 server push |
-| `python3 test/endpoint_probe.py` | Built-in health and Prometheus metrics endpoints, including `minnow_build_info` |
+| `python3 test/module_probe.py ./arremon` | Module ABI, manifests/signatures, lifecycle and reload transactions, filter phases, async/timeout behavior, WAF and third-party WAF bridges, auth modules, PKCS#11/SoftHSM and external-key TLS, handshake offload, kTLS, HTTP/2 module client, shared memory/metrics/trace/audit APIs, codecs, regex, WebAssembly hosts and ACME module |
+| `python3 test/session_features_probe.py ./arremon` | Access controls, error pages, keep-alive limits, route rate limits/mirror, admin token, log rotation, shutdown grace, config hardening, framing validation and HTTP/2 server push |
+| `python3 test/endpoint_probe.py` | Built-in health and Prometheus metrics endpoints, including `arremon_build_info` |
 | `python3 test/h2_probe.py` | Wire-level HTTP/2 multiplexing, flow control and abuse handling |
 | `python3 test/http_semantics_probe.py` | HTTP preconditions and ranges over HTTP/1.1, h2c and h2 TLS |
 | `python3 test/tls_probe.py`, `test/tls_reload_probe.py` | SNI, ALPN, resumption and live certificate/key/OCSP reload |
@@ -78,9 +78,9 @@ verification probes:
 
 ```sh
 # Standalone and modular examples
-python3 test/examples_probe.py ./minnow
+python3 test/examples_probe.py ./arremon
 
-# Embedded Minnow WAF lab (browser matrix backend and active/passive modes)
+# Embedded Arremon WAF lab (browser matrix backend and active/passive modes)
 sh examples/embedded-waf/scripts/start.sh
 sh examples/embedded-waf/scripts/stop-all.sh
 
@@ -128,7 +128,7 @@ traversal safety, response framing and HMAC signing against a live server.
 ## QA runner
 
 ```sh
-sh test/run_qa.sh ./minnow
+sh test/run_qa.sh ./arremon
 ```
 
 The QA runner executes, in order:
@@ -171,7 +171,7 @@ on failure. Relevant environment variables:
 ## ACME and PKI simulation
 
 `bash test/acme_probe.sh` starts the vendored Pebble CA, an optional ML-DSA
-CA, Minnow challenge and TLS serving instances, and an ACME client under
+CA, Arremon challenge and TLS serving instances, and an ACME client under
 `test/acme-client`. It verifies issuance, renewal, negative cases, certificate
 reload and post-quantum serving. See [`ACME.md`](ACME.md) for prerequisites,
 ports and direct client usage.
@@ -184,7 +184,7 @@ builds full and minimal `.deb`/`.rpm` packages when `dpkg-deb`/`rpmbuild` are
 available, produces zip archives and writes checksums:
 
 ```sh
-RELEASE_DIR=/tmp/minnow-release scripts/build_releases.sh
+RELEASE_DIR=/tmp/arremon-release scripts/build_releases.sh
 ```
 
 Covered release checks include:
@@ -202,9 +202,9 @@ Package scripts can also run independently:
 
 ```sh
 bash scripts/build_deb.sh mbedtls 0.8
-MINNOW_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.8
+ARREMON_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.8
 bash scripts/build_rpm.sh mbedtls 0.8
-MINNOW_VARIANT=minimal bash scripts/build_rpm.sh mbedtls 0.8
+ARREMON_VARIANT=minimal bash scripts/build_rpm.sh mbedtls 0.8
 ```
 
 Both default to the version in `src/common.h` when no version argument is

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dependency vulnerability scan for Minnow's vendored/system/runtime deps.
+"""Dependency vulnerability scan for Arremon's vendored/system/runtime deps.
 
 Checks vendored mbedTLS version, detected OpenSSL version, and pinned Python
 requirements in examples/ against the OSV API (https://osv.dev). Offline mode

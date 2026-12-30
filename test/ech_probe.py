@@ -12,7 +12,7 @@ When the server backend advertises ech=1 (OpenSSL >= 4):
 Backends without ECH support (mbedTLS / OpenSSL < 4) must report ech=0 and
 reject tls_ech_* configs at startup.
 
-Usage: python3 test/ech_probe.py <minnow_binary>
+Usage: python3 test/ech_probe.py <arremon_binary>
 Prints ECH-PASS <name> / ECH-FAIL <name> lines; exits 0 iff all pass.
 """
 import os
@@ -34,7 +34,7 @@ HPKE_SRC = os.path.join(HERE, 'test_hpke.c')
 TCP_PORT = 18184
 TLS_PORT = 18185
 
-TMP = tempfile.mkdtemp(prefix='minnow-ech-')
+TMP = tempfile.mkdtemp(prefix='arremon-ech-')
 PASS = []
 FAIL = []
 PROCS = []

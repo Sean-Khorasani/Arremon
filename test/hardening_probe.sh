@@ -5,7 +5,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 2
-BIN=${1:-$ROOT/minnow}
+BIN=${1:-$ROOT/arremon}
 echo "== deterministic fuzz (ASan/UBSan) =="
 make -s test/fuzz_lite
 ./test/fuzz_lite "${FUZZ_ITERS:-5000}"

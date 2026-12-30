@@ -9,7 +9,7 @@ if [ ! -s "$DEMO_CA_CERT" ] || [ ! -s "$DEMO_CA_KEY" ]; then
     sh "$HERE/init-ca.sh"
 fi
 mkdir -p "$(dirname "$out")"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/minnow-hsm-sign-XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/arremon-hsm-sign-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/ext.cnf" <<CNF
 basicConstraints = critical, CA:FALSE

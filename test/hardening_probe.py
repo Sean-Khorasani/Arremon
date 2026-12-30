@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Hardening smoke: valgrind module load/unload/reload leak sanity.
 
-Runs a live minnow worker (master + fork workers) under valgrind, exercises
+Runs a live arremon worker (master + fork workers) under valgrind, exercises
 module load, config reload, module unload and requests, then checks every
 valgrind log for memory errors, definite leaks and nonzero error summaries.
 
-Usage: python3 test/hardening_probe.py ./minnow
+Usage: python3 test/hardening_probe.py ./arremon
 """
 import glob
 import http.client
@@ -77,21 +77,21 @@ def request(port, path='/'):
 
 def main():
     binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else
-                             os.path.join(ROOT, 'minnow'))
+                             os.path.join(ROOT, 'arremon'))
     mod_dir = os.path.join(ROOT, 'build', 'modules')
     valgrind = shutil.which('valgrind')
     if not valgrind:
         print('HARD-SKIP valgrind not installed')
         return 0
-    if not os.path.exists(os.path.join(mod_dir, 'libminnow_mod_test_headers.so')):
+    if not os.path.exists(os.path.join(mod_dir, 'libarremon_mod_test_headers.so')):
         print('HARD-FAIL modules not built (run make modules)', file=sys.stderr)
         return 1
-    tmp = tempfile.mkdtemp(prefix='minnow-hardening-')
+    tmp = tempfile.mkdtemp(prefix='arremon-hardening-')
     www = os.path.join(tmp, 'www')
     os.makedirs(www)
     with open(os.path.join(www, 'index.html'), 'w') as f:
         f.write('hardening probe\n')
-    wrapper = os.path.join(tmp, 'minnow-valgrind')
+    wrapper = os.path.join(tmp, 'arremon-valgrind')
     with open(wrapper, 'w') as f:
         f.write('#!/bin/sh\n')
         f.write('exec %s --leak-check=full --show-leak-kinds=definite '
@@ -102,7 +102,7 @@ def main():
     os.chmod(wrapper, 0o755)
     port = free_port()
     sock = os.path.join(tmp, 'admin.sock')
-    conf = os.path.join(tmp, 'minnow.conf')
+    conf = os.path.join(tmp, 'arremon.conf')
     log = os.path.join(tmp, 'server.log')
     with open(conf, 'w') as f:
         f.write('''workers 1
@@ -134,7 +134,7 @@ server {
         up = wait_port(port, proc, 20)
         check('valgrind server started', up, open(log).read()[-300:] if not up else '')
         if up:
-            so = os.path.join(mod_dir, 'libminnow_mod_test_kv.so')
+            so = os.path.join(mod_dir, 'libarremon_mod_test_kv.so')
             r1 = admin_cmd(sock, 'module load ' + so)
             check('valgrind module load', r1.startswith('OK'), r1)
             st, _ = request(port)

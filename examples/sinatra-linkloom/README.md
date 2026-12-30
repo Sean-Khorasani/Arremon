@@ -2,12 +2,12 @@
 
 A **Ruby 3.2 + Sinatra 4** link shortener with a **SQLite** ledger behind it.
 Every `/r/<slug>` redirect records a visit row (timestamp, referer source,
-user agent) in one `BEGIN IMMEDIATE` transaction. `Minnow` is
+user agent) in one `BEGIN IMMEDIATE` transaction. `Arremon` is
 the front door on `:8087`: it serves the static dashboard and proxies both
 `/api/*` and `/r/*` to the Ruby app on `127.0.0.1:4003`.
 
 ```
-browser ──► Minnow :8087
+browser ──► Arremon :8087
               ├── /, /style.css, /app.js  → public/ (RAM cache)
               ├── /api/*                  → Sinatra (WEBrick) 127.0.0.1:4003
               └── /r/<slug>               → 302 + click/visit recorded
@@ -20,7 +20,7 @@ ws-chat, sse-dashboard), PHP-FPM/FastCGI (php-guestbook), C CGI via fcgiwrap
 ## Features
 
 - **Sinatra 4.2** on WEBrick, hand-pinned gems (`sinatra`, `rackup`,
-  `webrick`, `sqlite3`) installed into `/tmp/minnow/gems` on
+  `webrick`, `sqlite3`) installed into `/tmp/arremon/gems` on
   first run — nothing touches system gems.
 - **SQLite schema** with `PRAGMA foreign_keys = ON`, unique slugs
   (`COLLATE NOCASE`), `CHECK` constraints and a `visits` audit table
@@ -61,10 +61,10 @@ sh examples/sinatra-linkloom/start-frontend.sh  # C server front door on :8087
 # open http://127.0.0.1:8087/
 ```
 
-- Gems are installed into `/tmp/minnow/gems` on first run
+- Gems are installed into `/tmp/arremon/gems` on first run
   (override with `LINKLOOM_GEMDIR`). The SQLite database is created and
   seeded at `data/links.db` (override with `LINKLOOM_DB`).
-- Logs: `/tmp/minnow/sinatra-linkloom-backend.log` and
+- Logs: `/tmp/arremon/sinatra-linkloom-backend.log` and
   `sinatra-linkloom-frontend.log`.
 
 Stop the example:
@@ -78,9 +78,9 @@ fuser -k 8087/tcp 4003/tcp
 ```
 sinatra-linkloom/
 ├── app.rb                 # Sinatra app: schema, seed data, JSON API, /r/:slug
-├── minnow.conf         # C server :8087, proxy /api + /r/ → 127.0.0.1:4003
+├── arremon.conf         # C server :8087, proxy /api + /r/ → 127.0.0.1:4003
 ├── start-backend.sh       # WEBrick/Sinatra on 127.0.0.1:4003 (gems auto-installed)
-├── start-frontend.sh      # Minnow on :8087
+├── start-frontend.sh      # Arremon on :8087
 ├── public/
 │   ├── index.html         # Linkloom dashboard
 │   ├── style.css          # dark violet/rose design system

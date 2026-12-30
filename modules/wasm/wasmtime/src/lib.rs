@@ -1,5 +1,5 @@
 //! Optional wasmtime/WASI 0.3 Component Model and Proxy-Wasm host helper for
-//! Minnow's `wasm` native module. The C module dlopens this cdylib only when a
+//! Arremon's `wasm` native module. The C module dlopens this cdylib only when a
 //! component/Proxy-Wasm filter is configured, so core and default module
 //! builds never depend on wasmtime.
 

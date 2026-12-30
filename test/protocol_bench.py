@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""HTTP/2 and HTTP/3 throughput benchmark for Minnow.
+"""HTTP/2 and HTTP/3 throughput benchmark for Arremon.
 
-Starts Minnow with an h2c prior-knowledge listener, a TLS ALPN h2 listener and
+Starts Arremon with an h2c prior-knowledge listener, a TLS ALPN h2 listener and
 a QUIC/HTTP/3 listener over the same static root, then measures:
 
   - h2c and h2-over-TLS throughput with nghttp2's h2load (closed-loop);
@@ -10,9 +10,9 @@ a QUIC/HTTP/3 listener over the same static root, then measures:
   - optional nginx TLS HTTP/2 comparison when nginx supports `http2`.
 
 Usage:
-    python3 test/protocol_bench.py ./minnow [--rounds 3] [--json FILE]
+    python3 test/protocol_bench.py ./arremon [--rounds 3] [--json FILE]
 Prints PROTO-PASS lines and a JSON summary when requested. Missing optional
-tools are reported as PROTO-SKIP; Minnow-only measurements still pass.
+tools are reported as PROTO-SKIP; Arremon-only measurements still pass.
 """
 import argparse
 import glob
@@ -223,15 +223,15 @@ def median_run(vals):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('binary', nargs='?', default='./minnow')
+    ap.add_argument('binary', nargs='?', default='./arremon')
     ap.add_argument('--rounds', type=int, default=3)
     ap.add_argument('--json', default='')
     args = ap.parse_args()
     global TMP
-    TMP = tempfile.mkdtemp(prefix='minnow-protocol-bench-')
+    TMP = tempfile.mkdtemp(prefix='arremon-protocol-bench-')
     ws = os.path.abspath(args.binary)
     if not os.path.isfile(ws):
-        print('missing minnow binary: ' + args.binary)
+        print('missing arremon binary: ' + args.binary)
         return 2
     root = os.path.join(TMP, 'root')
     os.makedirs(root)
@@ -263,8 +263,8 @@ server {
     log_level silent
 }
 ''' % (h1_port, tls_port, quic_port, root, CERT, KEY))
-    results = {'minnow': {}, 'minnow_multi': {}}
-    proc = start_process([ws, conf], os.path.join(TMP, 'minnow.log'))
+    results = {'arremon': {}, 'arremon_multi': {}}
+    proc = start_process([ws, conf], os.path.join(TMP, 'arremon.log'))
     h2load = os.environ.get('H2LOAD') or shutil.which('h2load')
     if not h2load:
         cand = os.path.expanduser('~/.local/bin/h2load')
@@ -272,10 +272,10 @@ server {
             h2load = cand
     try:
         if not (wait_port(h1_port, proc) and wait_port(tls_port, proc)):
-            bad('minnow-start', open(os.path.join(TMP, 'minnow.log'),
+            bad('arremon-start', open(os.path.join(TMP, 'arremon.log'),
                                       errors='replace').read()[-240:])
             return 1
-        ok('minnow-start', 'h2c=%d tls=%d h3=%d' %
+        ok('arremon-start', 'h2c=%d tls=%d h3=%d' %
            (h1_port, tls_port, quic_port))
 
         if h2load:
@@ -298,7 +298,7 @@ server {
                 for _ in range(max(1, args.rounds)):
                     vals.append(run_h2load(h2load, url, n, c, m))
                 rps = median_run(vals)
-                results['minnow'][name] = rps
+                results['arremon'][name] = rps
                 ok(name, 'rps=%.0f rounds=%s' %
                    (rps, ','.join('%.0f' % v for v in vals)))
         else:
@@ -326,9 +326,9 @@ server {
                             r = run_h3_load(client, quic_port, total, conc, path)
                             vals.append(r['rps'])
                             mbps.append(r['mbps'])
-                        results['minnow'][name] = median_run(vals)
+                        results['arremon'][name] = median_run(vals)
                         if name != 'h3_1k_c8':
-                            results['minnow'][name + '_mbps'] = median_run(mbps)
+                            results['arremon'][name + '_mbps'] = median_run(mbps)
                         ok(name, 'rps=%.0f%s' %
                            (median_run(vals),
                             (' mbps=%.1f' % median_run(mbps))
@@ -357,10 +357,10 @@ server {
 }
 ''' % (mh_port, mt_port, mq_port, root, CERT, KEY))
                     mproc = start_process([ws, mconf],
-                                          os.path.join(TMP, 'minnow_multi.log'))
+                                          os.path.join(TMP, 'arremon_multi.log'))
                     mproc_ok = wait_port(mh_port, mproc)
                     if mproc_ok:
-                        ok('minnow-multi-start', 'workers=4 quic=%d' % mq_port)
+                        ok('arremon-multi-start', 'workers=4 quic=%d' % mq_port)
                         for name, clients, total, conc, path in (
                                 ('h3_multi_1k_c8', 8, 20000, 8, '/index.html'),
                                 ('h3_multi_64k_c8', 8, 2000, 8, '/medium.bin'),
@@ -372,16 +372,16 @@ server {
                                                       total, conc, path)
                                 vals.append(r['rps'])
                                 mbps.append(r['mbps'])
-                            results['minnow_multi'][name] = median_run(vals)
+                            results['arremon_multi'][name] = median_run(vals)
                             if name != 'h3_multi_1k_c8':
-                                results['minnow_multi'][name + '_mbps'] = \
+                                results['arremon_multi'][name + '_mbps'] = \
                                     median_run(mbps)
                             ok(name, 'clients=%d rps=%.0f%s' %
                                (clients, median_run(vals),
                                 (' mbps=%.1f' % median_run(mbps))
                                 if name != 'h3_multi_1k_c8' else ''))
                     else:
-                        skip('minnow-multi-start', '4-worker server failed')
+                        skip('arremon-multi-start', '4-worker server failed')
 
         # Optional nginx TLS HTTP/2 comparison.
         nginx = os.environ.get('NGINX') or shutil.which('nginx')
@@ -439,9 +439,9 @@ http {
                         med = median_run(vals)
                         results[key] = med
                         mkey = key.replace('nginx_', '')
-                        ratio = (results['minnow'][mkey] / med
-                                 if mkey in results['minnow'] and med else 0)
-                        ok(key, 'rps=%.0f minnow_ratio=%.2fx' % (med, ratio))
+                        ratio = (results['arremon'][mkey] / med
+                                 if mkey in results['arremon'] and med else 0)
+                        ok(key, 'rps=%.0f arremon_ratio=%.2fx' % (med, ratio))
                 else:
                     skip('nginx-h2-tls-compare', 'nginx h2 TLS did not start')
             except Exception as e:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate a PEM/DER CSR using a Minnow PKCS#11 provider key.
+"""Generate a PEM/DER CSR using a Arremon PKCS#11 provider key.
 
-Calls the running Minnow admin socket:
+Calls the running Arremon admin socket:
   crypto public-key pkcs11 <uri>
   crypto sign-hex pkcs11 <uri> <ECDSA-RAW|ML-DSA-xx> <hex-data>
 so the private key never leaves the SoftHSM token. Supports EC P-256/P-384 and

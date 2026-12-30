@@ -1,7 +1,7 @@
-# Minnow WAF reverse proxy (`waf-proxy/`)
+# Arremon WAF reverse proxy (`waf-proxy/`)
 
 Reverse proxy between a browser and [`../webapp/`](../webapp/README.md) using
-Minnow's `waf` module in two operating modes, with its own SoftHSM-resident
+Arremon's `waf` module in two operating modes, with its own SoftHSM-resident
 TLS key pairs on separate tokens:
 
 | Mode | URL / port | HSM identity (token / CKA_ID / alg) | Behavior |
@@ -23,8 +23,8 @@ sh waf-proxy/start.sh passive    # passive only
 sh waf-proxy/stop.sh all         # or: active|passive
 ```
 
-Admin sockets: `/tmp/minnow-hsm/waf-active.sock`,
-`/tmp/minnow-hsm/waf-passive.sock`. Logs:
+Admin sockets: `/tmp/arremon-hsm/waf-active.sock`,
+`/tmp/arremon-hsm/waf-passive.sock`. Logs:
 
 - `runtime/logs/waf-active-access.jsonl` / `waf-active-alerts.jsonl`
 - `runtime/logs/waf-passive-access.jsonl` / `waf-passive-alerts.jsonl`
@@ -33,20 +33,20 @@ The rules live in [`rules.conf`](rules.conf) (15 rules: SQLi, auth bypass,
 XSS, traversal/LFI, command injection, SSRF, JNDI/Log4Shell, SSTI, XXE,
 response secret DLP, CRLF injection, request-body debug marker; some are
 alert-only: scanner UA 1007, response traceback 1012, debug endpoint probe
-1014). The config template is [`minnow.conf.in`](minnow.conf.in); rendered
+1014). The config template is [`arremon.conf.in`](arremon.conf.in); rendered
 configs are `runtime/conf/waf-active.conf` and `waf-passive.conf`.
 
 Blocking in active mode returns `403 Forbidden`,
 `Content-Type: application/json`,
-`X-WAF-Engine: Minnow-WAF/1.1`,
+`X-WAF-Engine: Arremon-WAF/1.1`,
 `X-WAF-Policy: pkcs11-hsm-lab-block`,
 `X-WAF-Mode: block`, `X-WAF-Rule: <rule-id>`, and the configurable JSON deny
 body. Passive mode returns the real upstream response (including vulnerable
 data) while recording `waf_alert` audit events.
 
-SOC audit JSONL and Prometheus metrics (`/__minnow_metrics` on each WAF
-instance: `minnow_module_waf_requests_total`,
-`minnow_module_waf_alerts_total`, `minnow_module_waf_blocked_total`) are emitted through the module host APIs.
+SOC audit JSONL and Prometheus metrics (`/__arremon_metrics` on each WAF
+instance: `arremon_module_waf_requests_total`,
+`arremon_module_waf_alerts_total`, `arremon_module_waf_blocked_total`) are emitted through the module host APIs.
 
 ## Quick checks
 

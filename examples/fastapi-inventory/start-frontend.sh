@@ -1,22 +1,22 @@
 #!/bin/sh
-# Start the FastAPI inventory frontend/front door: Minnow on
+# Start the FastAPI inventory frontend/front door: Arremon on
 # :8086 serving public/ and reverse-proxying /api to FastAPI (:4002).
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/fastapi-inventory-frontend.log"
 mkdir -p "$LOGDIR"
 
-if [ ! -x "$ROOT/minnow" ]; then
-  echo "building minnow..."
+if [ ! -x "$ROOT/arremon" ]; then
+  echo "building arremon..."
   make -C "$ROOT" >/dev/null
 fi
 
 fuser -k 8086/tcp 2>/dev/null || true
 sleep 0.3
 
-setsid nohup "$ROOT/minnow" "$HERE/minnow.conf" >"$LOG" 2>&1 </dev/null &
+setsid nohup "$ROOT/arremon" "$HERE/arremon.conf" >"$LOG" 2>&1 </dev/null &
 
 i=0
 while [ "$i" -lt 40 ]; do

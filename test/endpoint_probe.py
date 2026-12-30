@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Built-in health and Prometheus metrics endpoint probe.
 
-Usage: python3 test/endpoint_probe.py <minnow_binary>
+Usage: python3 test/endpoint_probe.py <arremon_binary>
 """
 import json
 import os
@@ -17,7 +17,7 @@ WS = sys.argv[1]
 PASS = []
 FAIL = []
 PROCS = []
-TMP = tempfile.mkdtemp(prefix='minnow-endpoint-')
+TMP = tempfile.mkdtemp(prefix='arremon-endpoint-')
 SEQ = [0]
 
 
@@ -255,7 +255,7 @@ def main():
             hdrs = parse_headers(head)
             numeric = {}
             for ln in body.splitlines():
-                if ln.startswith('minnow_requests_total{'):
+                if ln.startswith('arremon_requests_total{'):
                     try:
                         numeric['req'] = int(ln.rsplit(' ', 1)[1])
                     except Exception:
@@ -263,10 +263,10 @@ def main():
             check('metrics-get-prometheus-text',
                   status == 200 and
                   'text/plain' in hdrs.get('content-type', '') and
-                  '# TYPE minnow_requests_total counter' in body and
-                  'minnow_build_info{version="0.8"} 1' in body and
-                  'minnow_site_state{site="0",server_name=""} 0' in body and
-                  'minnow_workers 2' in body and 'minnow_up 1' in body,
+                  '# TYPE arremon_requests_total counter' in body and
+                  'arremon_build_info{version="0.8"} 1' in body and
+                  'arremon_site_state{site="0",server_name=""} 0' in body and
+                  'arremon_workers 2' in body and 'arremon_up 1' in body,
                   raw[:300])
             check('metrics-counts-completed-request',
                   numeric.get('req', 0) >= 3, numeric)
@@ -279,7 +279,7 @@ def main():
             _, body2, _ = split_resp(http(port, path='/metrics'))
             req2 = -1
             for ln in body2.splitlines():
-                if ln.startswith('minnow_requests_total{'):
+                if ln.startswith('arremon_requests_total{'):
                     try:
                         req2 = int(ln.rsplit(' ', 1)[1])
                     except Exception:
@@ -302,7 +302,7 @@ def main():
                   reply.startswith('OK') and rst == 503 and
                   rhj == {'status': 'unavailable', 'state': 'paused'} and
                   nst == 503 and mst == 200 and
-                  'minnow_site_state{site="0",server_name=""} 1' in mb,
+                  'arremon_site_state{site="0",server_name=""} 1' in mb,
                   (reply, rh[:160], nst, mst))
             admin_cmd(sock, 'resume 0')
             _, _, rst2 = split_resp(http(port, path='/healthz'))
@@ -316,7 +316,7 @@ def main():
             check('h2-health-and-metrics-endpoints',
                   h2_st == 200 and '"state":"running"' in h2_body and
                   h2st == 200 and
-                  '# TYPE minnow_requests_total counter' in h2mb,
+                  '# TYPE arremon_requests_total counter' in h2mb,
                   (h2h[:160], h2m[:160]))
         finally:
             stop_proc(proc)

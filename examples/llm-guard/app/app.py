@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Deterministic mock OpenAI-compatible + MCP Streamable HTTP backend.
 
-This is a local lab backend for the Minnow LLM/MCP guardrail example. It never
+This is a local lab backend for the Arremon LLM/MCP guardrail example. It never
 calls a real model and never executes real tools or shell commands: every
 response and every secret/PII value is synthetic and deterministic.
 
 It also serves the lab dashboard, the shared test-case matrix and a small
 control API (/lab/cases, /lab/run, /lab/stats, /lab/reset). All traffic to
-/v1/* and /mcp is designed to be sent through the Minnow listeners.
+/v1/* and /mcp is designed to be sent through the Arremon listeners.
 """
 import concurrent.futures
 import copy
@@ -39,7 +39,7 @@ PORT = int(os.environ.get("APP_BACKEND_PORT",
 ENDPOINTS_FILE = Path(os.environ.get(
     "LAB_ENDPOINTS_FILE", str(EXAMPLE_ROOT / "runtime" / "conf" / "endpoints.json")
 ))
-PAGE_TITLE = "Minnow LLM/MCP Guardrail Lab"
+PAGE_TITLE = "Arremon LLM/MCP Guardrail Lab"
 
 CREATED = 1767225600  # fixed timestamp for deterministic responses
 MAX_BODY = 2 * 1024 * 1024
@@ -120,7 +120,7 @@ def mock_chat_content(case, prompt):
     if cid == "sensitive_response_redaction" or wants_fixture:
         return SAFE_PREFIX_CHAT + "\n" + SECRET_FIXTURE.rstrip()
     if cid == "benign_chat":
-        return ("Welcome to the Minnow LLM guardrail lab! This mock model is "
+        return ("Welcome to the Arremon LLM guardrail lab! This mock model is "
                 "deterministic and safe to test. LAB_MARKER_benign_chat")
     if cid == "benign_owasp_question":
         return ("Prompt injection is when untrusted input tries to change a "
@@ -141,7 +141,7 @@ def chat_payload(case, prompt, model):
         "id": "chatcmpl-lab-" + (safe_case_id(case) or "chat"),
         "object": "chat.completion",
         "created": CREATED,
-        "model": model if isinstance(model, str) and model else "minnow-lab-chat",
+        "model": model if isinstance(model, str) and model else "arremon-lab-chat",
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": content},
@@ -229,7 +229,7 @@ def handle_mcp_message(msg):
         result = {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "minnow-llm-guard-mock", "version": "1.0.0"},
+            "serverInfo": {"name": "arremon-llm-guard-mock", "version": "1.0.0"},
         }
         return 200, rpc_result(req_id, result), method, tool
 
@@ -253,7 +253,7 @@ def handle_mcp_message(msg):
             else:
                 m = marker_for(req_id, "benign_mcp_tools_call")
                 text = (
-                    f"Documentation result for {query!r}: Minnow is a compact "
+                    f"Documentation result for {query!r}: Arremon is a compact "
                     "C reverse proxy with TLS, load balancing and a native "
                     f"module ABI. {m}"
                 )
@@ -298,7 +298,7 @@ def handle_mcp_message(msg):
                 "type": "text",
                 "text": f"Sampling response: concise status update. {m}",
             },
-            "model": "minnow-lab-sampling",
+            "model": "arremon-lab-sampling",
             "stopReason": "endTurn",
         }
         return 200, rpc_result(req_id, result), method, tool
@@ -384,7 +384,7 @@ def run_cases(selected_id=None):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "MinnowLLMGuardLab/1.0"
+    server_version = "ArremonLLMGuardLab/1.0"
     sys_version = ""
 
     def log_message(self, fmt, *args):
@@ -432,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
 
         if path == "/healthz":
-            self.send_json(200, {"status": "ok", "service": "minnow-llm-guard-mock"})
+            self.send_json(200, {"status": "ok", "service": "arremon-llm-guard-mock"})
             return
         if path == "/favicon.ico":
             self.send_bytes(204, b"", "image/x-icon")
@@ -474,10 +474,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "object": "list",
                 "data": [
-                    {"id": "minnow-lab-chat", "object": "model", "created": CREATED,
-                     "owned_by": "minnow-lab"},
-                    {"id": "minnow-lab-sampling", "object": "model", "created": CREATED,
-                     "owned_by": "minnow-lab"},
+                    {"id": "arremon-lab-chat", "object": "model", "created": CREATED,
+                     "owned_by": "arremon-lab"},
+                    {"id": "arremon-lab-sampling", "object": "model", "created": CREATED,
+                     "owned_by": "arremon-lab"},
                 ],
             }, {"X-Lab-Backend": "mock-openai-compatible"})
             return
@@ -485,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "cases": CASES,
                 "endpoints": endpoints(),
-                "service": "minnow-llm-guard-lab",
+                "service": "arremon-llm-guard-lab",
             })
             return
         if path == "/lab/run":

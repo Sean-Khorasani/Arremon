@@ -1,6 +1,6 @@
 /* Test fixture for host secret_resolve (file:/env:/module providers). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,7 +91,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out,
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.secret", .name = "test_secret", .version = "1.0.0",
+    .id = "org.arremon.test.secret", .name = "test_secret", .version = "1.0.0",
     .description = "secret resolver fixture", .license = "MIT", .flags = 0,
     .init = mod_init, .shutdown = mod_shutdown, .configure = NULL
 };

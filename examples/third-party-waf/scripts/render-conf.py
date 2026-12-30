@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render Minnow/H sm configs and third-party WAF rule configs from config.env."""
+"""Render Arremon/H sm configs and third-party WAF rule configs from config.env."""
 import os
 import re
 import shlex
@@ -131,11 +131,11 @@ for engine, tpl, engine_conf in [
             out = out.replace(k, v)
         (waf_conf_dir / f"{engine}-{mode_name}.conf").write_text(out)
 
-# --- Minnow configurations -------------------------------------------------
+# --- Arremon configurations -------------------------------------------------
 common_extra = {
     "APP_BACKEND": f"{vals.get('APP_BIND', '127.0.0.1')}:{vals['APP_BACKEND_PORT']}",
     "APP_STATIC_DIR": str(Path(vals["APP_STATIC_DIR"])),
-    "MINNOW_MODULE_DIR": str(Path(vals["MINNOW_MODULE_DIR"])),
+    "ARREMON_MODULE_DIR": str(Path(vals["ARREMON_MODULE_DIR"])),
     "HSM_LIB": vals["HSM_LIB"],
     "HSM_PIN": vals["HSM_PIN"],
     "WAF_WORKERS": vals.get("WAF_WORKERS", "1"),

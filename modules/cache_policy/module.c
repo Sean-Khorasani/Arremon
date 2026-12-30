@@ -10,7 +10,7 @@
  *           }   (no directives; global-only)
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +241,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.cache_policy",
+    .id = "org.arremon.cache_policy",
     .name = "cache_policy",
     .version = "1.0.0",
     .description = "response cache policies (respect Cache-Control/Set-Cookie/Vary)",

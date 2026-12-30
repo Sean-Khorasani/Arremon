@@ -3,7 +3,7 @@
  * Guest modules are WebAssembly 1.0 MVP-subset binaries (i32/i64, structured
  * control flow, linear memory, function imports; see wasm_exec.h) with no
  * ambient filesystem, network or environment access. They interact with
- * Minnow only through imports in the `minnow` module namespace, each gated by
+ * Arremon only through imports in the `arremon` module namespace, each gated by
  * an explicit capability in the `allow` config directive and bounded by fuel,
  * memory and per-call size limits.
  *
@@ -20,7 +20,7 @@
  *                              response_headers response_body kv time respond
  *                              (additive across global/site; default none) */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -121,7 +121,7 @@ static const ImportSpec import_specs[] = {
 
 static const ImportSpec *find_import_spec(const char *module, const char *name) {
     size_t i;
-    if (!module || !name || strcmp(module, "minnow") != 0) return NULL;
+    if (!module || !name || strcmp(module, "arremon") != 0) return NULL;
     for (i = 0; i < sizeof(import_specs) / sizeof(import_specs[0]); i++)
         if (!strcmp(import_specs[i].name, name)) return &import_specs[i];
     return NULL;
@@ -1257,7 +1257,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.wasm",
+    .id = "org.arremon.wasm",
     .name = "wasm",
     .version = "0.2.0",
     .description = "sandboxed WebAssembly filter host (MVP interpreter + optional wasmtime components/Proxy-Wasm)",

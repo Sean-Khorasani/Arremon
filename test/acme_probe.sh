@@ -1,19 +1,19 @@
 #!/bin/bash
-# End-to-end ACME simulation probe: local CA (Pebble) + Minnow challenge
+# End-to-end ACME simulation probe: local CA (Pebble) + Arremon challenge
 # serving, covering classical and post-quantum (ML-DSA) certificate kinds.
 #
 # Phases:
 #   1. classical CA (Pebble, ECDSA): ec256/ec384/ec521/rsa2048/rsa4096
-#      issuance over HTTP-01 served from Minnow's acme_challenge_dir webroot,
+#      issuance over HTTP-01 served from Arremon's acme_challenge_dir webroot,
 #      chains verified against the CA root.
 #   2. negative: Ed25519 CSR rejected by the CA (badCSR); forbidden
 #      (blocklisted) domain rejected (rejectedIdentifier).
 #   3. renewal: two ECDSA issuances produce different serials.
-#   4. serve: Minnow serves the issued cert over TLS; replacing cert+key
+#   4. serve: Arremon serves the issued cert over TLS; replacing cert+key
 #      triggers mtime-based auto-reload and the acme_renew_hook.
 #   5. PQ CA (Pebble built with Go 1.27, keyAlgorithm=mldsa): mldsa44/65/87
 #      issuance, chains verified against the ML-DSA root.
-#   6. PQ serve: Minnow (OpenSSL backend) serves the ML-DSA cert via
+#   6. PQ serve: Arremon (OpenSSL backend) serves the ML-DSA cert via
 #      tls_cert_pq (PQ clients get the ML-DSA cert, classical clients fall
 #      back to the ECDSA cert); the mbedTLS build rejects PQ config.
 #
@@ -100,25 +100,25 @@ if command -v go >/dev/null 2>&1; then
     fi
 fi
 
-# OpenSSL-backend Minnow (needed for ML-DSA serving; OpenSSL >= 3.5 required)
+# OpenSSL-backend Arremon (needed for ML-DSA serving; OpenSSL >= 3.5 required)
 OSL_PREFIX="${OPENSSL_PREFIX:-$HOME/.local/openssl-4.1.1}"
-MINNOW_OSL="$LOCAL_DIR/minnow-openssl"
+ARREMON_OSL="$LOCAL_DIR/arremon-openssl"
 HAVE_OSL=0
-if [ -x "$OSL_PREFIX/bin/openssl" ] && [ -x "$ROOT/minnow" ]; then
-    if [ ! -x "$MINNOW_OSL" ] || \
+if [ -x "$OSL_PREFIX/bin/openssl" ] && [ -x "$ROOT/arremon" ]; then
+    if [ ! -x "$ARREMON_OSL" ] || \
        find "$ROOT/src" -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
-            -newer "$MINNOW_OSL" 2>/dev/null | grep -q .; then
-        make TLS_BACKEND=openssl OPENSSL_PREFIX="$OSL_PREFIX" TARGET="$MINNOW_OSL" \
+            -newer "$ARREMON_OSL" 2>/dev/null | grep -q .; then
+        make TLS_BACKEND=openssl OPENSSL_PREFIX="$OSL_PREFIX" TARGET="$ARREMON_OSL" \
             >/dev/null 2>&1 && HAVE_OSL=1 || skip "openssl-backend build failed; PQ serve skipped"
     else
         HAVE_OSL=1
     fi
-    [ "$HAVE_OSL" = "1" ] && pass "minnow openssl backend available"
+    [ "$HAVE_OSL" = "1" ] && pass "arremon openssl backend available"
 fi
 
 [ -x "$CLIENT_BIN" ] || { echo "ACME-PROBE: pass=$PASSES fail=$FAILS (no client)"; exit 1; }
 
-# acme.test must resolve to loopback for the CA's VA to reach Minnow.
+# acme.test must resolve to loopback for the CA's VA to reach Arremon.
 grep -q "acme.test" /etc/hosts 2>/dev/null || \
     echo 'bikhilsho' | sudo -S -p '' bash -c 'echo "127.0.0.1 acme.test" >> /etc/hosts' 2>/dev/null
 DOMAIN="acme.test"
@@ -148,7 +148,7 @@ fi
 
 # ------------------------------------------------------- challenge server
 mkdir -p "$TMP/challenge" "$TMP/webroot"
-cat > "$TMP/minnow.conf" <<EOF
+cat > "$TMP/arremon.conf" <<EOF
 admin_listen $TMP/admin.sock
 listen 127.0.0.1:5002
 workers 1
@@ -156,8 +156,8 @@ root $TMP/webroot
 index index.html
 acme_challenge_dir $TMP/challenge
 EOF
-start_bg "$TMP/minnow.log" "$ROOT/minnow" "$TMP/minnow.conf"
-wait_port 127.0.0.1:5002 10 || fail "minnow challenge server did not start"
+start_bg "$TMP/arremon.log" "$ROOT/arremon" "$TMP/arremon.conf"
+wait_port 127.0.0.1:5002 10 || fail "arremon challenge server did not start"
 
 issue() { # issue <keytype> <ca-dir-url> <root-url> <cert-out> <serial-var-file>
     local kt="$1" ca="$2" root="$3" out="$4" tag="$5"
@@ -237,7 +237,7 @@ tls_cert $TMP/cert-renew1.pem
 tls_key $TMP/cert-renew1.key
 acme_renew_hook "touch $TMP/reload-fired"
 EOF
-start_bg "$TMP/serve.log" "$ROOT/minnow" "$TMP/serve.conf"
+start_bg "$TMP/serve.log" "$ROOT/arremon" "$TMP/serve.conf"
 wait_port 127.0.0.1:8443 10 || fail "serve instance did not start"
 
 served_serial() {
@@ -330,7 +330,7 @@ tls_key $TMP/cert-renew1.key
 tls_cert_pq $TMP/cert-mldsa65-pq.pem
 tls_key_pq $TMP/cert-mldsa65-pq.key
 EOF
-    start_bg "$TMP/pq-serve.log" "$MINNOW_OSL" "$TMP/pq-serve.conf"
+    start_bg "$TMP/pq-serve.log" "$ARREMON_OSL" "$TMP/pq-serve.conf"
     wait_port 127.0.0.1:9443 10 || fail "pq serve instance did not start"
     if [ -x "$OSL_BIN" ]; then
         pq_text=$(ossl s_client -connect 127.0.0.1:9443 -servername "$DOMAIN" 2>/dev/null | \
@@ -353,7 +353,7 @@ EOF
         fail "classical client could not connect to PQ site: $fp_cls"
     fi
     # mbedTLS build must reject PQ config cleanly.
-    if timeout 5 "$ROOT/minnow" "$TMP/pq-serve.conf" 2>"$TMP/mtls-pq.err"; then
+    if timeout 5 "$ROOT/arremon" "$TMP/pq-serve.conf" 2>"$TMP/mtls-pq.err"; then
         fail "mbedTLS build accepted tls_cert_pq (should reject)"
     else
         if grep -q "not supported by mbedTLS" "$TMP/mtls-pq.err"; then

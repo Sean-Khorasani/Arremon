@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Live TLS certificate/key/OCSP reload probe.
 
-Starts a two-worker Minnow with a TLS site, verifies the served certificate,
+Starts a two-worker Arremon with a TLS site, verifies the served certificate,
 reloads the config pointing at a different certificate/key pair, verifies new
 connections use the new cert while an existing TLS keep-alive connection keeps
 working, and checks that an invalid TLS reload is rejected without changing
 the running certificate.
 
-Usage: python3 test/tls_reload_probe.py [minnow_binary]
+Usage: python3 test/tls_reload_probe.py [arremon_binary]
 """
 import os
 import signal
@@ -19,7 +19,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './minnow')
+WS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './arremon')
 CERT_ALPHA = os.path.join(ROOT, 'test', 'tls', 'alpha.crt')
 KEY_ALPHA = os.path.join(ROOT, 'test', 'tls', 'alpha.key')
 CERT_BETA = os.path.join(ROOT, 'test', 'tls', 'beta.crt')
@@ -100,9 +100,9 @@ log_level silent
 
 def main():
     if not os.path.isfile(WS):
-        print('missing minnow: ' + WS)
+        print('missing arremon: ' + WS)
         return 2
-    tmp = tempfile.mkdtemp(prefix='minnow-tlsreload-')
+    tmp = tempfile.mkdtemp(prefix='arremon-tlsreload-')
     root = os.path.join(tmp, 'root')
     os.makedirs(root)
     with open(os.path.join(root, 'index.html'), 'w') as f:

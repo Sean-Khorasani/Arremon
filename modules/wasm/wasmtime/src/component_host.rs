@@ -1,4 +1,4 @@
-//! WASI 0.3 / Component Model host implementation for `minnow:filter@1.0.0`.
+//! WASI 0.3 / Component Model host implementation for `arremon:filter@1.0.0`.
 //! Components are compiled/cached as `.cwasm`, instantiated into a bounded
 //! per-site pool, and invoked through async component exports. Request hooks
 //! run on the host worker pool via the C module's paused-request snapshot, so
@@ -23,7 +23,7 @@ use crate::{
 
 bindgen!({
     path: "../../../sdk/wit",
-    world: "minnow-filter",
+    world: "arremon-filter",
     imports: { default: async },
     exports: { default: async },
 });
@@ -51,7 +51,7 @@ impl HasData for HostData {
     type Data<'a> = &'a mut HostState;
 }
 
-impl minnow::filter::host::HostWithStore<HostState> for HostData {
+impl arremon::filter::host::HostWithStore<HostState> for HostData {
     async fn wait_ms(accessor: &Accessor<HostState, Self>, ms: u32) {
         let allowed = accessor.with(|mut view| view.get().caps & MW_CAP_ASYNC != 0);
         if allowed && ms > 0 {
@@ -148,8 +148,8 @@ impl HostState {
     }
 }
 
-impl minnow::filter::host::Host for HostState {
-    async fn log(&mut self, level: minnow::filter::host::LogLevel, msg: String) {
+impl arremon::filter::host::Host for HostState {
+    async fn log(&mut self, level: arremon::filter::host::LogLevel, msg: String) {
         if self.caps & MW_CAP_LOG == 0 {
             return;
         }
@@ -157,10 +157,10 @@ impl minnow::filter::host::Host for HostState {
         let Some(cb) = h.log else { return; };
         let Some(cmsg) = Self::cstring(&msg) else { return; };
         let lvl = match level {
-            minnow::filter::host::LogLevel::Error => 0,
-            minnow::filter::host::LogLevel::Warn => 1,
-            minnow::filter::host::LogLevel::Info => 2,
-            minnow::filter::host::LogLevel::Debug => 3,
+            arremon::filter::host::LogLevel::Error => 0,
+            arremon::filter::host::LogLevel::Warn => 1,
+            arremon::filter::host::LogLevel::Info => 2,
+            arremon::filter::host::LogLevel::Debug => 3,
         };
         unsafe { cb(h.user, lvl, cmsg.as_ptr()) };
     }
@@ -486,7 +486,7 @@ impl minnow::filter::host::Host for HostState {
 }
 
 pub struct ComponentModule {
-    pub pre: MinnowFilterPre<HostState>,
+    pub pre: ArremonFilterPre<HostState>,
     pub timeout_ms: u32,
     pub max_pages: u32,
     pub hooks: u32,
@@ -568,13 +568,13 @@ pub fn load_component(
         .map_err(|e| format!("WASI p2 link failed: {e}"))?;
     wasmtime_wasi::p3::add_to_linker(&mut linker)
         .map_err(|e| format!("WASI p3 link failed: {e}"))?;
-    minnow::filter::host::add_to_linker::<HostState, HostData>(&mut linker, |s| s)
-        .map_err(|e| format!("minnow host link failed: {e}"))?;
+    arremon::filter::host::add_to_linker::<HostState, HostData>(&mut linker, |s| s)
+        .map_err(|e| format!("arremon host link failed: {e}"))?;
     let instance_pre = linker
         .instantiate_pre(&component)
         .map_err(|e| format!("component import validation failed for '{path}': {e}"))?;
-    let pre = MinnowFilterPre::new(instance_pre)
-        .map_err(|e| format!("component does not implement minnow:filter@1.0.0: {e}"))?;
+    let pre = ArremonFilterPre::new(instance_pre)
+        .map_err(|e| format!("component does not implement arremon:filter@1.0.0: {e}"))?;
     Ok(ComponentModule {
         pre,
         timeout_ms: timeout_ms.max(1),
@@ -586,7 +586,7 @@ pub fn load_component(
 
 struct ComponentSlot {
     store: Store<HostState>,
-    guest: MinnowFilter,
+    guest: ArremonFilter,
 }
 
 struct PoolState {
@@ -596,7 +596,7 @@ struct PoolState {
 
 pub struct ComponentPool {
     rt: Arc<RuntimeInner>,
-    pre: MinnowFilterPre<HostState>,
+    pre: ArremonFilterPre<HostState>,
     timeout_ms: u32,
     max_pages: u32,
     fuel: u64,
@@ -714,7 +714,7 @@ impl ComponentPool {
         let timeout = Duration::from_millis(self.timeout_ms as u64);
         let res = self.rt.block_on(async move {
             let fut = async {
-                let guest = slot.guest.minnow_filter_api().clone();
+                let guest = slot.guest.arremon_filter_api().clone();
                 let r = slot
                     .store
                     .run_concurrent(async |acc| {
@@ -749,7 +749,7 @@ impl ComponentPool {
         let timeout = Duration::from_millis(self.timeout_ms as u64);
         let res = self.rt.block_on(async move {
             let fut = async {
-                let guest = slot.guest.minnow_filter_api().clone();
+                let guest = slot.guest.arremon_filter_api().clone();
                 let r = slot
                     .store
                     .run_concurrent(async |acc| {
@@ -780,7 +780,7 @@ impl ComponentPool {
         let timeout = Duration::from_millis(self.timeout_ms as u64);
         let res = self.rt.block_on(async move {
             let fut = async {
-                let guest = slot.guest.minnow_filter_api().clone();
+                let guest = slot.guest.arremon_filter_api().clone();
                 let r = slot
                     .store
                     .run_concurrent(async |acc| {
@@ -815,7 +815,7 @@ impl ComponentPool {
         let timeout = Duration::from_millis(self.timeout_ms as u64);
         let res = self.rt.block_on(async move {
             let fut = async {
-                let guest = slot.guest.minnow_filter_api().clone();
+                let guest = slot.guest.arremon_filter_api().clone();
                 let r = slot
                     .store
                     .run_concurrent(async |acc| {
@@ -852,7 +852,7 @@ impl ComponentPool {
         let timeout = Duration::from_millis(self.timeout_ms as u64);
         let res = self.rt.block_on(async move {
             let fut = async {
-                let guest = slot.guest.minnow_filter_api().clone();
+                let guest = slot.guest.arremon_filter_api().clone();
                 let status = status.clamp(0, u16::MAX as i32) as u16;
                 let r = slot
                     .store
@@ -931,17 +931,17 @@ impl ComponentPool {
     }
 }
 
-fn map_flow(flow: exports::minnow::filter::api::Flow) -> u32 {
+fn map_flow(flow: exports::arremon::filter::api::Flow) -> u32 {
     match flow {
-        exports::minnow::filter::api::Flow::ContinueFlow => crate::MW_FLOW_CONTINUE,
-        exports::minnow::filter::api::Flow::Modified => crate::MW_FLOW_MODIFIED,
-        exports::minnow::filter::api::Flow::Deny => crate::MW_FLOW_DENY,
-        exports::minnow::filter::api::Flow::Error => crate::MW_FLOW_ERROR,
+        exports::arremon::filter::api::Flow::ContinueFlow => crate::MW_FLOW_CONTINUE,
+        exports::arremon::filter::api::Flow::Modified => crate::MW_FLOW_MODIFIED,
+        exports::arremon::filter::api::Flow::Deny => crate::MW_FLOW_DENY,
+        exports::arremon::filter::api::Flow::Error => crate::MW_FLOW_ERROR,
     }
 }
 
 fn chunk_result(
-    dec: exports::minnow::filter::api::ChunkDecision,
+    dec: exports::arremon::filter::api::ChunkDecision,
 ) -> Result<(i32, u32, Option<Vec<u8>>), String> {
     let flow = map_flow(dec.flow);
     Ok((0, flow, dec.data))

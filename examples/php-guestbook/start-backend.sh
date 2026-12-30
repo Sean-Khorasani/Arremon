@@ -3,7 +3,7 @@
 # using the pool config beside this script.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/php-fpm-stderr.log"
 PHP_FPM=${PHP_FPM:-php-fpm8.3}
 mkdir -p "$LOGDIR" "$LOGDIR/php-sessions"

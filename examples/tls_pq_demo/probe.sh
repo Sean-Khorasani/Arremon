@@ -3,7 +3,7 @@
 # 127.0.0.1:8444 (HTTPS SNI virtual hosts, certificate algorithms, dual
 # classical/ML-DSA selection, and hybrid/raw ML-KEM key-exchange groups).
 #
-#   sh probe.sh            # classical config (minnow.conf)
+#   sh probe.sh            # classical config (arremon.conf)
 #   sh probe.sh pq         # + ML-DSA-44/65/87 dual-cert vhosts
 #
 # Needs curl plus an OpenSSL CLI; ML-KEM/ML-DSA checks use an OpenSSL >= 3.5
@@ -102,7 +102,7 @@ case "$HDR" in *"Location: https://127.0.0.1:$HTTPS_PORT"*)
 for host in ecdsa.local ec384.local rsa.local rsa3072.local; do
     body=$(curl -sk -m 3 --resolve "$host:$HTTPS_PORT:127.0.0.1" \
         "https://$host:$HTTPS_PORT/" || true)
-    case "$body" in *"Minnow TLS"*) ok "GET https://$host:$HTTPS_PORT/ serves page" ;;
+    case "$body" in *"Arremon TLS"*) ok "GET https://$host:$HTTPS_PORT/ serves page" ;;
                     *) bad "GET https://$host:$HTTPS_PORT/ serves page" ;; esac
 done
 
@@ -122,7 +122,7 @@ check_true "ecdsa.local presents ECDSA P-256 cert (TLS 1.3)" \
 body=$(curl -skf -m 3 --tls-max 1.2 --resolve "ecdsa.local:$HTTPS_PORT:127.0.0.1" \
     "https://ecdsa.local:$HTTPS_PORT/" || true)
 check_true "ecdsa.local accepts TLS 1.2" \
-    "$(case "$body" in *"Minnow TLS"*) echo 1 ;; *) echo 0 ;; esac)"
+    "$(case "$body" in *"Arremon TLS"*) echo 1 ;; *) echo 0 ;; esac)"
 
 probe_tls ec384.local -tls1_3
 check_true "ec384.local presents ECDSA P-384 cert (TLS 1.3)" \
@@ -176,7 +176,7 @@ if [ "$MODE" = pq ]; then
         host=$1; sig=$2; label=$3; csig=$4; cmarker=$5; t12sig=$6
         body=$(curl -sk -m 3 --resolve "$host:$HTTPS_PORT:127.0.0.1" \
             "https://$host:$HTTPS_PORT/" || true)
-        case "$body" in *"Minnow TLS"*) ok "GET https://$host:$HTTPS_PORT/ serves page" ;;
+        case "$body" in *"Arremon TLS"*) ok "GET https://$host:$HTTPS_PORT/ serves page" ;;
                         *) bad "GET https://$host:$HTTPS_PORT/ serves page" ;; esac
         probe_tls "$host" -tls1_3 -sigalgs "$sig"
         check_true "$host selects $label cert for -sigalgs $sig" \

@@ -1,14 +1,14 @@
 # PKCS#11 / SoftHSM TLS Web App and WAF Reverse Proxy
 
 Two coupled local labs built on the **bundled SoftHSM 2.7.0 PQC runtime**
-and Minnow's generic PKCS#11 crypto provider:
+and Arremon's generic PKCS#11 crypto provider:
 
 1. **`webapp/`** — an intentionally vulnerable Python web application served
-   by Minnow over four TLS listeners whose ECDSA and ML-DSA-65 private keys
+   by Arremon over four TLS listeners whose ECDSA and ML-DSA-65 private keys
    live in **different SoftHSM tokens/slots**. Certificates are obtained both
    through a **manual CSR → demo CA → X.509 HSM import** flow and through
    **ACME HTTP-01 issuance/auto-renewal** from a local Pebble demo CA.
-2. **`waf-proxy/`** — a Minnow reverse proxy acting as a commercial-style L7
+2. **`waf-proxy/`** — a Arremon reverse proxy acting as a commercial-style L7
    WAF between a browser and the first app. The WAF has its own HSM-resident
    TLS key pairs (ECDSA for active/passive proxies, ML-DSA-65 for the active
    proxy's TLS 1.3 listener) and ships 15 structured rules with severities,
@@ -19,7 +19,7 @@ and Minnow's generic PKCS#11 crypto provider:
 Everything is configurable from [`config.env`](config.env): SoftHSM token
 labels/slots, CKA IDs/labels, key algorithms, certificate/CSR paths, domains,
 ports, demo CA/ACME endpoints, renewal interval, admin socket directory and
-the Minnow/OpenSSL build prefixes.
+the Arremon/OpenSSL build prefixes.
 
 > **Lab only.** The web app deliberately contains SQL injection, auth bypass,
 > reflected XSS, path traversal, command injection, SSRF and unsafe template
@@ -42,20 +42,20 @@ examples/pkcs11-hsm/
 ├── scripts/
 │   ├── setup.sh               # one-shot end-to-end setup
 │   ├── init-hsm.sh            # reset bundled token store + init 7 tokens
-│   ├── keygen.sh              # Minnow PKCS#11 keygen for all 7 identities
-│   ├── make-csr.py            # CSR built/signed through Minnow admin socket
+│   ├── keygen.sh              # Arremon PKCS#11 keygen for all 7 identities
+│   ├── make-csr.py            # CSR built/signed through Arremon admin socket
 │   ├── manual-issue.sh        # CSR -> demo CA -> HSM X.509 object
 │   ├── import-cert.sh         # CKO_CERTIFICATE import with same CKA_ID
 │   ├── acme-bootstrap.sh      # initial ACME issuance + HSM import
 │   ├── acme-post-renew.sh     # acme_renew_hook: re-import renewed certs
 │   ├── render-conf.sh/.py     # renders runtime/conf/*.conf from config.env
 │   ├── hsm-info.sh, pkcs11_slots.py
-│   ├── build-minnow.sh        # OpenSSL-backend Minnow in runtime/bin/minnow
-│   ├── bootstrap-server.sh    # short-lived admin-only Minnow for key/CSR ops
+│   ├── build-arremon.sh        # OpenSSL-backend Arremon in runtime/bin/arremon
+│   ├── bootstrap-server.sh    # short-lived admin-only Arremon for key/CSR ops
 │   ├── soc-summary.py         # aggregates WAF SOC alert JSONL logs
 │   ├── probe.sh / probe.py    # end-to-end verification
 │   └── stop-all.sh
-├── webapp/                    # vulnerable app + Minnow TLS front (4 listeners)
+├── webapp/                    # vulnerable app + Arremon TLS front (4 listeners)
 ├── waf-proxy/                 # WAF proxy configs, start/stop, 15 rules
 └── runtime/                   # generated state (git-ignored): tokens, certs, logs
 ```
@@ -68,8 +68,8 @@ examples/pkcs11-hsm/
   checks. `scripts/env.sh` auto-detects common OpenSSL installations under
   `$HOME/.local`, `/usr/local` and the system `PATH`; override with
   `DEMO_OPENSSL=...` when needed.
-- **OpenSSL ≥ 3.5 development files** for Minnow's OpenSSL backend. Set
-  `MINNOW_OPENSSL_PREFIX` to the OpenSSL installation to use. ML-DSA TLS
+- **OpenSSL ≥ 3.5 development files** for Arremon's OpenSSL backend. Set
+  `ARREMON_OPENSSL_PREFIX` to the OpenSSL installation to use. ML-DSA TLS
   listeners require OpenSSL with ML-DSA support; classical paths also work
   with system OpenSSL 3.x.
 - **Go** for the bundled Pebble ACME CA. The build requests
@@ -84,7 +84,7 @@ examples/pkcs11-hsm/
 ```sh
 cd examples/pkcs11-hsm
 
-# 1) Reset tokens from the bundled store, build Minnow (OpenSSL backend)
+# 1) Reset tokens from the bundled store, build Arremon (OpenSSL backend)
 #    + modules, render configs, create demo CA, generate all 7 HSM key pairs,
 #    issue 5 manual certs and import X.509 objects, bootstrap 2 ACME certs.
 sh scripts/setup.sh
@@ -136,7 +136,7 @@ summary line, and exits nonzero if any check fails.
 | `WAF_MLDSA` | `waf-mldsa` | `13` | ML-DSA-65 | Active WAF ML-DSA TLS `:9445` | `waf-mldsa.crt` / `waf-mldsa.hsm.test` |
 
 All tokens use user PIN `1234` and SO PIN `5678` by default. Key generation
-uses Minnow's admin commands through the `pkcs11` module
+uses Arremon's admin commands through the `pkcs11` module
 (`crypto keygen pkcs11 pkcs11:token=<token>;id=<id>;<label> <alg>`), so private
 keys never leave the SoftHSM token. The matching X.509 certificates are
 written back into the token as `CKO_CERTIFICATE` objects with the **same
@@ -172,11 +172,11 @@ from `hsm/` when `RESET_TOKENS=1` (the default).
 `sh scripts/setup.sh` runs this for the five manual identities:
 
 1. **Key pair in HSM.** `scripts/keygen.sh` starts a short-lived admin-only
-   Minnow (`scripts/bootstrap-server.sh`), loads the `pkcs11` module and runs
+   Arremon (`scripts/bootstrap-server.sh`), loads the `pkcs11` module and runs
    `crypto keygen pkcs11 <uri>;label=<label> <alg>` (e.g. `EC-P256` or
    `ML-DSA-65`). It verifies the public key is readable with
    `crypto public-key`.
-2. **Minnow-signed CSR.** `scripts/make-csr.py` asks the same admin socket
+2. **Arremon-signed CSR.** `scripts/make-csr.py` asks the same admin socket
    for `crypto public-key pkcs11 <uri>` and signs the DER `CertificationRequestInfo`
    via `crypto sign-hex pkcs11 <uri> ECDSA-RAW|ML-DSA-65 <hex-tbs>`.
    It encodes CN + DNS/IP SANs and writes `runtime/csr/<name>.csr.{der,pem}`.
@@ -199,7 +199,7 @@ pkcs11-tool --module hsm/runtime/lib/softhsm/libsofthsm2.so \
   --token-label web-manual-ec --login --pin 1234 -O
 ```
 
-The Minnow TLS listeners use `tls_key pkcs11:token=...;id=...` with
+The Arremon TLS listeners use `tls_key pkcs11:token=...;id=...` with
 `tls_cert runtime/certs/<name>.crt`. For ML-DSA certificates, core's OpenSSL
 backend uses the built-in `tls_hsm_mldsa.c` provider to route TLS 1.3
 signature operations through the generic
@@ -214,7 +214,7 @@ root under `runtime/acme-ca/`, publishing the current root PEM to
 `runtime/certs/acme-issued-root.sha256`). Pebble validates HTTP-01 challenges
 against port `ACME_CHALLENGE_PORT` (`15002` default).
 
-- `scripts/acme-bootstrap.sh` starts Pebble, runs a one-shot Minnow config
+- `scripts/acme-bootstrap.sh` starts Pebble, runs a one-shot Arremon config
   (`runtime/conf/acme-bootstrap.conf`) with **two independent `module acme`
   blocks**:
   - `web-acme-ec` — domain `acme.test`, key `pkcs11:token=web-acme-ec;id=02`,
@@ -224,7 +224,7 @@ against port `ACME_CHALLENGE_PORT` (`15002` default).
   It then calls `scripts/acme-post-renew.sh`, which imports the issued
   certificate chains into the matching SoftHSM tokens as X.509 objects with
   the same CKA_IDs.
-- The regular webapp config (`webapp/minnow.conf`) keeps both `module acme`
+- The regular webapp config (`webapp/arremon.conf`) keeps both `module acme`
   jobs running with `renew_interval_s ${ACME_RENEW_INTERVAL}` (default 20 s).
   When a certificate file is rewritten, core's mtime watcher reloads the TLS
   context without downtime and runs `acme_renew_hook`, which re-imports the
@@ -243,7 +243,7 @@ challenge race between the two concurrent HSM jobs.
 ## Web app TLS listeners and vulnerable endpoints
 
 `webapp/start.sh` starts the Python backend on `127.0.0.1:9100` (stdlib
-`http.server` + SQLite) and Minnow on:
+`http.server` + SQLite) and Arremon on:
 
 | URL | Certificate/key | Verification |
 |---|---|---|
@@ -254,7 +254,7 @@ challenge race between the two concurrent HSM jobs.
 
 Plain HTTP on `127.0.0.1:8480` redirects to `https://app.hsm.test:8443/`, and
 `127.0.0.1:15002` serves the ACME HTTP-01 webroot. Admin socket:
-`/tmp/minnow-hsm/webapp.sock`. Stop with `sh webapp/stop.sh` (also stops the
+`/tmp/arremon-hsm/webapp.sock`. Stop with `sh webapp/stop.sh` (also stops the
 demo ACME CA).
 
 Intentional vulnerabilities (see [`webapp/app.py`](webapp/app.py)):
@@ -273,7 +273,7 @@ Intentional vulnerabilities (see [`webapp/app.py`](webapp/app.py)):
 
 ## WAF reverse proxy (`waf-proxy/`)
 
-`waf-proxy/start.sh [active|passive|all]` starts up to two Minnow instances
+`waf-proxy/start.sh [active|passive|all]` starts up to two Arremon instances
 in front of `https://127.0.0.1:8443` (upstream TLS verified against the demo
 CA with `proxy_tls_verify 1` / `proxy_tls_ca`). Each instance uses its own
 SoftHSM token/key for TLS: active ECDSA on `:9443`, passive ECDSA on `:9444`,
@@ -282,10 +282,10 @@ and active ML-DSA-65 on `:9445`. Upstream request `Host`/scheme is handled by
 
 - Active: `runtime/logs/waf-active-access.jsonl`,
   `runtime/logs/waf-active-alerts.jsonl`, admin
-  `/tmp/minnow-hsm/waf-active.sock`.
+  `/tmp/arremon-hsm/waf-active.sock`.
 - Passive: `runtime/logs/waf-passive-access.jsonl`,
   `runtime/logs/waf-passive-alerts.jsonl`, admin
-  `/tmp/minnow-hsm/waf-passive.sock`.
+  `/tmp/arremon-hsm/waf-passive.sock`.
 
 `waf-proxy/rules.conf` defines 15 rules with the structured syntax:
 
@@ -319,16 +319,16 @@ Behavior:
 - **Active (`mode block`)**: `action=block` rules return `403 Forbidden` with
   configurable JSON `deny_body`
   (`{"error":"blocked_by_waf",...}`), `Content-Type: application/json`,
-  `X-WAF-Engine: Minnow-WAF/1.1`, `X-WAF-Policy: pkcs11-hsm-lab-block`,
+  `X-WAF-Engine: Arremon-WAF/1.1`, `X-WAF-Policy: pkcs11-hsm-lab-block`,
   `X-WAF-Mode: block`, `X-WAF-Rule: <id>`; `action=alert` rules (1007, 1012,
   1014) still pass through while logging/auditing/alerting. All benign
   responses carry `X-WAF-Engine` / `X-WAF-Mode` headers.
-- Audit events are emitted through Minnow's `audit_log` JSONL sink and
+- Audit events are emitted through Arremon's `audit_log` JSONL sink and
   include fields such as `module`, `event` (`waf_alert` / `waf_block`),
   `detail` (`id=... severity=... phase=... rule_action=... enforcement=...`) and `waf_blocked_response` audit events for blocked requests, `method`, `path`,
-  `client_ip`. Prometheus counters on `/__minnow_metrics` include
-  `minnow_module_waf_requests_total`, `minnow_module_waf_alerts_total`,
-  `minnow_module_waf_blocked_total`.
+  `client_ip`. Prometheus counters on `/__arremon_metrics` include
+  `arremon_module_waf_requests_total`, `arremon_module_waf_alerts_total`,
+  `arremon_module_waf_blocked_total`.
 
 Try it:
 
@@ -366,13 +366,13 @@ After changing configuration, rerun `sh scripts/setup.sh` (or
 
 | Variable(s) | Default | Meaning |
 |---|---|---|
-| `HSM_PIN`, `HSM_SO_PIN` | `1234`, `5678` | SoftHSM user/SO PINs used by `init-hsm.sh`, `pkcs11-tool` and Minnow |
+| `HSM_PIN`, `HSM_SO_PIN` | `1234`, `5678` | SoftHSM user/SO PINs used by `init-hsm.sh`, `pkcs11-tool` and Arremon |
 | `PKCS11_SLOT_MODE` | `token` | `token` = URI `pkcs11:token=<label>;id=<id>`; `slot` = `pkcs11:slot=<index>;id=<id>` |
 | `*_TOKEN`, `*_SLOT`, `*_ID`, `*_LABEL`, `*_ALG`, `*_CERT`, `*_DOMAIN` | see table above | Per-identity token/slot override, CKA_ID, key label, algorithm (`EC-P256`, `EC-P384`, `EC-P521`, `RSA-2048/3072/4096`, `ML-DSA-44/65/87`), cert file and domain |
 | `RESET_TOKENS` | `1` | Recreate `runtime/tokens` and initialize the example tokens |
 | `DEMO_OPENSSL` | auto-detected ≥3.5 | OpenSSL CLI with ML-DSA for demo CA/CSR checks |
-| `MINNOW_OPENSSL_PREFIX` | `$HOME/.local/openssl-4.1.1` (override) | OpenSSL prefix used to build `runtime/bin/minnow` |
-| `MINNOW_MODULE_DIR` | `<repo>/build/modules` | Minnow module shared libraries |
+| `ARREMON_OPENSSL_PREFIX` | `$HOME/.local/openssl-4.1.1` (override) | OpenSSL prefix used to build `runtime/bin/arremon` |
+| `ARREMON_MODULE_DIR` | `<repo>/build/modules` | Arremon module shared libraries |
 | `ACME_DOMAIN`, `ACME_CA_LISTEN`, `ACME_CA_MANAGEMENT`, `ACME_CA_TLS_PORT`, `ACME_CA_DIRECTORY` | `acme.test`, `127.0.0.1:14020`, `127.0.0.1:15020`, `15003`, `https://127.0.0.1:14020/dir` | Pebble demo CA listener/management/directory |
 | `ACME_CHALLENGE_PORT` | `15002` | HTTP-01 challenge responder port Pebble validates |
 | `ACME_RENEW_INTERVAL` | `20` | Seconds between ACME renewal attempts in the running webapp |
@@ -381,11 +381,11 @@ After changing configuration, rerun `sh scripts/setup.sh` (or
 | `WEB_TLS_PORT_MANUAL_EC`, `WEB_TLS_PORT_ACME_EC`, `WEB_TLS_PORT_MANUAL_MLDSA`, `WEB_TLS_PORT_ACME_MLDSA` | `8443`, `8444`, `8445`, `8446` | Webapp TLS listeners |
 | `WAF_ACTIVE_TLS_PORT`, `WAF_PASSIVE_TLS_PORT`, `WAF_MLDSA_TLS_PORT` | `9443`, `9444`, `9445` | WAF TLS listeners |
 | `BOOTSTRAP_HTTP_PORT` | `18090` | Helper admin server HTTP port |
-| `SOCKET_DIR`, `WEBAPP_ADMIN`, `WAF_ACTIVE_ADMIN`, `WAF_PASSIVE_ADMIN`, `BOOTSTRAP_ADMIN`, `ACME_BOOTSTRAP_ADMIN` | `/tmp/minnow-hsm/*.sock` | Unix admin sockets (kept under `/tmp`; some mounts reject `bind(2)`) |
+| `SOCKET_DIR`, `WEBAPP_ADMIN`, `WAF_ACTIVE_ADMIN`, `WAF_PASSIVE_ADMIN`, `BOOTSTRAP_ADMIN`, `ACME_BOOTSTRAP_ADMIN` | `/tmp/arremon-hsm/*.sock` | Unix admin sockets (kept under `/tmp`; some mounts reject `bind(2)`) |
 
 WAF rules, severity/action/response body/headers live in
 [`waf-proxy/rules.conf`](waf-proxy/rules.conf) and
-[`waf-proxy/minnow.conf.in`](waf-proxy/minnow.conf.in).
+[`waf-proxy/arremon.conf.in`](waf-proxy/arremon.conf.in).
 
 ## Automated verification
 
@@ -423,23 +423,23 @@ Useful manual inspection commands:
 sh scripts/hsm-info.sh
 pkcs11-tool --module "$HSM_LIB" --token-label web-acme-mldsa --login --pin "$HSM_PIN" -O
 "$DEMO_OPENSSL" x509 -in runtime/certs/web-acme-mldsa.crt -noout -serial -issuer -subject -ext subjectAltName
-"$MINNOW_BIN" --admin "$WEBAPP_ADMIN" list
-"$MINNOW_BIN" --admin "$WEBAPP_ADMIN" crypto public-key pkcs11 "$WEB_MANUAL_MLDSA_URI"
-"$MINNOW_BIN" --admin "$WEBAPP_ADMIN" reload
-ps -ef | grep -E 'minnow|pebble|webapp/app.py' | grep -v grep
+"$ARREMON_BIN" --admin "$WEBAPP_ADMIN" list
+"$ARREMON_BIN" --admin "$WEBAPP_ADMIN" crypto public-key pkcs11 "$WEB_MANUAL_MLDSA_URI"
+"$ARREMON_BIN" --admin "$WEBAPP_ADMIN" reload
+ps -ef | grep -E 'arremon|pebble|webapp/app.py' | grep -v grep
 ```
 
 ## Troubleshooting
 
 - **`bind` failed for a Unix socket on a network/WSL mount** — WSL/DrvFs
-  mount restrictions; keep `SOCKET_DIR=/tmp/minnow-hsm` (default) or another
+  mount restrictions; keep `SOCKET_DIR=/tmp/arremon-hsm` (default) or another
   local filesystem.
 - **Port already in use** — stop other examples (`examples/tls_demo`,
   `tls_pq_demo`, `microservices_gateway`, `http2_demo` share 8443–8446) or
   override the `*_TLS_PORT` variables in `config.env`; `scripts/stop-all.sh`
   stops this example's processes only.
 - **`demo-ca: OpenSSL >= 3.5 CLI with ML-DSA support not found`** — install
-  OpenSSL 4.x (or 3.5+) and point `DEMO_OPENSSL` / `MINNOW_OPENSSL_PREFIX` at
+  OpenSSL 4.x (or 3.5+) and point `DEMO_OPENSSL` / `ARREMON_OPENSSL_PREFIX` at
   it.
 - **Pebble build fails** — ensure Go is installed and `GOTOOLCHAIN=go1.27.0`
   can be downloaded, or provide a prebuilt ML-DSA-capable Pebble binary in the

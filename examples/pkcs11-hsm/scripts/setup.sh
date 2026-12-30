@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time setup for the PKCS#11/SoftHSM examples:
-#   copy/reset tokens -> build Minnow (OpenSSL backend) + modules -> render
+#   copy/reset tokens -> build Arremon (OpenSSL backend) + modules -> render
 #   configs -> create demo CA -> generate HSM keys -> manual CSR/CA/X.509 ->
 #   ACME bootstrap issuance/X.509.
 set -eu
@@ -8,7 +8,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$HERE/env.sh"
 mkdir -p "$RUNTIME/logs"
 sh "$HERE/init-hsm.sh"
-sh "$HERE/build-minnow.sh"
+sh "$HERE/build-arremon.sh"
 sh "$HERE/render-conf.sh"
 sh "$EX_ROOT/demo-ca/init-ca.sh"
 sh "$HERE/keygen.sh"

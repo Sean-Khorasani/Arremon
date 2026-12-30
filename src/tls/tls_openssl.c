@@ -1116,7 +1116,7 @@ static EVP_PKEY *load_external_rsa_pkey(X509 *x509, const char *uri,
         return NULL;
     }
     RSA_free(src);
-    meth = RSA_meth_new("minnow-external-rsa", RSA_METHOD_FLAG_NO_CHECK);
+    meth = RSA_meth_new("arremon-external-rsa", RSA_METHOD_FLAG_NO_CHECK);
     if (!meth ||
         RSA_meth_set_priv_enc(meth, ext_rsa_priv_enc) != 1 ||
         RSA_meth_set_priv_dec(meth, ext_rsa_priv_dec) != 1) {

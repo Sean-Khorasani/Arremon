@@ -17,8 +17,8 @@ module llm_guard {
     protect_path /mcp
     allow_path /lab/
     allow_path /static/
-    allow_path /__minnow_health
-    allow_path /__minnow_metrics
+    allow_path /__arremon_health
+    allow_path /__arremon_metrics
     max_scan 1048576
     redact_mask "[REDACTED]"
     mcp_validate_headers on
@@ -34,6 +34,6 @@ server {
     listen ${APP_BIND}:${GUARD_ENFORCE_PORT}
     server_name localhost
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

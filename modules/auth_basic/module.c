@@ -1,6 +1,6 @@
 /* HTTP Basic authentication module (static users or SHA-256 hashes). */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,7 +155,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.auth_basic", .name = "auth_basic", .version = "1.0.0",
+    .id = "org.arremon.auth_basic", .name = "auth_basic", .version = "1.0.0",
     .description = "HTTP Basic authentication", .license = "MIT", .init = mod_init,
     .shutdown = mod_shutdown
 };

@@ -13,8 +13,8 @@ module waf {
     preset off
     allow_path /lab/
     allow_path /static/
-    allow_path /__minnow_health
-    allow_path /__minnow_metrics
+    allow_path /__arremon_health
+    allow_path /__arremon_metrics
     max_scan 1048576
 ${RULES}
 }
@@ -24,6 +24,6 @@ server {
     server_name localhost
     root ${APP_STATIC_DIR}
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

@@ -274,8 +274,8 @@ CURL_N = [0]
 
 def curl_h2(url, headers, tls=False):
     CURL_N[0] += 1
-    hp = '/tmp/minnow-dict-h-%d.txt' % CURL_N[0]
-    bp = '/tmp/minnow-dict-b-%d.bin' % CURL_N[0]
+    hp = '/tmp/arremon-dict-h-%d.txt' % CURL_N[0]
+    bp = '/tmp/arremon-dict-b-%d.bin' % CURL_N[0]
     for p in (hp, bp):
         if os.path.exists(p):
             os.unlink(p)

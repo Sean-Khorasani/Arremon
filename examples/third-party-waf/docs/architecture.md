@@ -1,7 +1,7 @@
 # Third-Party WAF Integration Architecture
 
 This document describes how the `examples/third-party-waf` lab embeds
-ModSecurity and OWASP Coraza as Minnow modules with HSM-backed TLS. For the
+ModSecurity and OWASP Coraza as Arremon modules with HSM-backed TLS. For the
 operational walkthrough, UI and test console see [`../README.md`](../README.md).
 
 ## Components
@@ -12,7 +12,7 @@ operational walkthrough, UI and test console see [`../README.md`](../README.md).
 | OWASP Coraza | v3.9.0 (`libcoraza.so`, C ABI) | `modules/coraza` `dlopen` bridge |
 | OWASP Core Rule Set | v4.32.0 | Loaded by both engines; unmodified CRS plus lab custom rules |
 | SoftHSM / PKCS#11 | SoftHSM 2.7.0 PQC runtime (OpenSSL 3.5) | Bundled runtime, tokens and tools |
-| Minnow | OpenSSL backend | TLS termination, HSM external keys, module host and proxy |
+| Arremon | OpenSSL backend | TLS termination, HSM external keys, module host and proxy |
 | Lab application | Python standard library + SQLite | Deliberately vulnerable test application and `/lab/run` console |
 
 ## Data path
@@ -21,7 +21,7 @@ operational walkthrough, UI and test console see [`../README.md`](../README.md).
 Browser / curl / built-in UI
         │  HTTPS (local demo CA; TLS 1.2/1.3; HSM private keys)
         ▼
-Minnow listeners (one process per policy)
+Arremon listeners (one process per policy)
   ├─ :10443 direct app         (HSM key, no WAF)
   ├─ :10444 ModSecurity active (block + audit)
   ├─ :10446 ModSecurity detect (log/audit only)
@@ -32,16 +32,16 @@ Minnow listeners (one process per policy)
 Vulnerable Python lab app + /lab/run test console
         │
         ├─ JSONL access and audit logs (runtime/logs/*.jsonl)
-        └─ Prometheus metrics (/__minnow_metrics)
+        └─ Prometheus metrics (/__arremon_metrics)
 ```
 
 ### TLS and HSM offload
 
-- Minnow is built with the OpenSSL backend.
+- Arremon is built with the OpenSSL backend.
 - Each listener uses
   `tls_key pkcs11:token=<token>;id=<id>` resolved through the generic
   `pkcs11` crypto provider.
-- TLS handshakes use Minnow's external-key handshake offload (memory BIO
+- TLS handshakes use Arremon's external-key handshake offload (memory BIO
   worker pool), so HSM signatures do not block the event loop.
 - The WAF engines inspect decrypted HTTP requests and responses through the
   module filter ABI. Private keys never enter engine processes or module
@@ -53,12 +53,12 @@ Vulnerable Python lab app + /lab/run test console
   rendered ModSecurity configuration and CRS/custom rules per worker, and
   processes request headers/body and buffered response headers/body. It emits
   `modsecurity_match` and `modsecurity` audit events plus
-  `minnow_module_modsecurity_*` metrics.
+  `arremon_module_modsecurity_*` metrics.
 - `modules/coraza` loads `libcoraza.so` at runtime, loads the rendered Coraza
   configuration and rules, invokes matched-rule callbacks and processes
   request/response phases. It emits `coraza_match` and `coraza` audit events,
   `X-WAF-Engine: Coraza` / `X-WAF-Rule: <id>` headers on interventions, and
-  `minnow_module_coraza_*` metrics.
+  `arremon_module_coraza_*` metrics.
 - Both engines run in `block` mode for active listeners and `detect` mode for
   logging-only listeners. `allow_path` excludes the console/static/health/
   metrics paths from inspection while attack requests are still evaluated.
@@ -78,7 +78,7 @@ certificates with the same `CKA_ID`:
 | Coraza active | `waf-coraza-active-ec` | 23 |
 | Coraza detect | `waf-coraza-detect-ec` | 24 |
 
-Keys are generated through Minnow's PKCS#11 provider. CSRs are signed inside
+Keys are generated through Arremon's PKCS#11 provider. CSRs are signed inside
 the token, issued by the local demo CA, and imported back into the same token
 as `CKO_CERTIFICATE` objects. No TLS private-key file is written to disk.
 
@@ -123,7 +123,7 @@ events. Benign requests pass through all listeners.
 - **Audit logs:** `*-audit.jsonl` contains structured `modsecurity`,
   `modsecurity_match`, `coraza` and `coraza_match` events with timestamp,
   module, event, detail, client, method and path.
-- **Metrics:** Prometheus counters on `/__minnow_metrics` report request,
+- **Metrics:** Prometheus counters on `/__arremon_metrics` report request,
   match, intervention and blocked totals for each engine.
 - **SOC summary:** `scripts/soc-summary.py` aggregates audit JSONL events by
   module, rule, action and severity.
@@ -131,7 +131,7 @@ events. Benign requests pass through all listeners.
 ## Limitations
 
 - Request and response body inspection is bounded by the engine body limits
-  and Minnow's buffering rules. Long-lived/streaming responses are not
+  and Arremon's buffering rules. Long-lived/streaming responses are not
   full-body inspected by these engines.
 - ModSecurity and Coraza differ in phase evaluation details; for example,
   ModSecurity stops later rules in a phase after a disruptive action while

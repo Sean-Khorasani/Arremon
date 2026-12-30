@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tiny dependency-free microservice for the Minnow gateway demo.
+"""Tiny dependency-free microservice for the Arremon gateway demo.
 
 Usage: service.py <service-name> <port> <version>
 
-Serves JSON under /api/* so the Minnow front door can proxy to it.
+Serves JSON under /api/* so the Arremon front door can proxy to it.
 """
 import json
 import sys

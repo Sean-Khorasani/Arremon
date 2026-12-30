@@ -4,7 +4,7 @@
 WARNING: This lab app deliberately contains SQLi, reflected/stored XSS, path
 traversal, command injection, SSRF, XXE, SSTI/eval, upload/webshell, CRLF
 header injection and response data leakage. Bind it to localhost only.
-The Minnow reverse proxy in front routes it through ModSecurity and Coraza.
+The Arremon reverse proxy in front routes it through ModSecurity and Coraza.
 """
 import base64
 import concurrent.futures
@@ -275,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             for key, meta in endpoints().items():
                 scheme = meta.get("scheme", "https")
                 links.append(f'<a class="ep-link" href="{scheme}://localhost:{meta["port"]}/" target="_blank" rel="noopener">{html.escape(meta["label"])} ↗</a>')
-            page_title = os.environ.get("LAB_PAGE_TITLE", "WAF Lab · ModSecurity vs OWASP Coraza behind Minnow + HSM")
+            page_title = os.environ.get("LAB_PAGE_TITLE", "WAF Lab · ModSecurity vs OWASP Coraza behind Arremon + HSM")
             heading = os.environ.get("LAB_HEADING", "Third-Party WAF Lab")
             lead = os.environ.get("LAB_LEAD",
                 "A deliberately vulnerable app protected by two independent open-source WAF engines — "

@@ -13,7 +13,7 @@ quic_tls=0 and fail closed: the probe then verifies that capability flag and
 that the binary still starts a quic_listen site (transport Retry/VN paths are
 covered by quic_udp_probe.py).
 
-Usage: python3 test/quic_tls_probe.py <minnow_binary>
+Usage: python3 test/quic_tls_probe.py <arremon_binary>
 Prints QTLS-PASS <name> / QTLS-FAIL <name> lines; exits 0 iff all pass.
 """
 import os
@@ -34,7 +34,7 @@ KEY = os.path.join(ROOT_DIR, 'test', 'tls', 'alpha.key')
 TCP_PORT = 18170
 UDP_PORT = 18171
 
-TMP = tempfile.mkdtemp(prefix='minnow-quic-tls-')
+TMP = tempfile.mkdtemp(prefix='arremon-quic-tls-')
 PASS = []
 FAIL = []
 PROCS = []

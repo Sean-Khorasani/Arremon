@@ -4,7 +4,7 @@
  * Route:  upstream scgi /app /path/to/scgi.sock  (or host:port)
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -263,7 +263,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.scgi",
+    .id = "org.arremon.scgi",
     .name = "scgi",
     .version = "1.0.0",
     .description = "SCGI upstream protocol provider",

@@ -3,12 +3,12 @@
 #include <stddef.h>
 
 /* Built-in ACME (RFC 8555) HTTP-01 client, OpenSSL backend only.
- * Usage: minnow --acme-issue <directory-url> <domain> <challenge-webroot>
+ * Usage: arremon --acme-issue <directory-url> <domain> <challenge-webroot>
  *                 <cert-out> <key-out> [account-key.pem]
  * Returns 0 when a certificate was written, non-zero on failure. */
 
 /* Optional external certificate-key callbacks (e.g. PKCS#11 HSM via the
- * generic Minnow crypto-provider host API). When key_ops is supplied, the
+ * generic Arremon crypto-provider host API). When key_ops is supplied, the
  * ACME client obtains the CSR public key and signs the CSR through these
  * callbacks and does not generate or write a software private key file. */
 typedef struct {

@@ -484,7 +484,7 @@ static void test_request_response_basic(void) {
         { ":scheme", 7, "https", 5, 0 },
         { ":authority", 10, "alpha.local", 11, 0 },
         { ":path", 5, "/index.html", 11, 0 },
-        { "user-agent", 10, "minnow-test", 11, 0 },
+        { "user-agent", 10, "arremon-test", 11, 0 },
     };
     Buffer req = {0};
     SentChunk *chunk = NULL;

@@ -1,4 +1,4 @@
-# Generated runtime state (tokens, certs, logs, built Minnow/libs, uploads)
+# Generated runtime state (tokens, certs, logs, built Arremon/libs, uploads)
 /runtime/
 # Python bytecode caches
 __pycache__/

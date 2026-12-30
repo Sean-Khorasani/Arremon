@@ -11,7 +11,7 @@
  * module — no coupling to PKCS#11 or TLS providers.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <openssl/bn.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
@@ -432,8 +432,8 @@ static mf_status compile_cfg(mf_module *m, const mf_site_info *site,
     snprintf(c->login_path, sizeof(c->login_path), "/oauth2/login");
     snprintf(c->callback_path, sizeof(c->callback_path), "/oauth2/callback");
     snprintf(c->logout_path, sizeof(c->logout_path), "/oauth2/logout");
-    snprintf(c->session_cookie, sizeof(c->session_cookie), "minnow_session");
-    snprintf(c->state_cookie, sizeof(c->state_cookie), "minnow_oidc_state");
+    snprintf(c->session_cookie, sizeof(c->session_cookie), "arremon_session");
+    snprintf(c->state_cookie, sizeof(c->state_cookie), "arremon_oidc_state");
     snprintf(c->default_redirect, sizeof(c->default_redirect), "/");
     c->session_ttl = 3600;
     if (g && gl) parse_block(g, gl, c, &e);
@@ -1616,7 +1616,7 @@ static mf_flow on_request(mf_module *m, mf_site_cfg *cfgp, mf_request *req) {
         if (hdr_json) free(hdr_json);
         if (pay_json) free(pay_json);
         ctx->host->log(MF_LOGLEVEL_WARN, "oidc: unauthorized request");
-        ctx->host->req_response_header(req, "WWW-Authenticate", "Bearer realm=\"minnow\"");
+        ctx->host->req_response_header(req, "WWW-Authenticate", "Bearer realm=\"arremon\"");
         ctx->host->req_respond(req, 401, "text/plain; charset=utf-8",
                                "Unauthorized\n", 13);
         return MF_FLOW_DENY;
@@ -1666,7 +1666,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.oidc", .name = "oidc", .version = "1.0.0",
+    .id = "org.arremon.oidc", .name = "oidc", .version = "1.0.0",
     .description = "OIDC/JWT bearer validation and browser Authorization Code + PKCE flow",
     .license = "Apache-2.0", .init = mod_init, .shutdown = mod_shutdown
 };

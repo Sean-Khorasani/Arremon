@@ -2,7 +2,7 @@
 """Operational hardening probe: user/group drop, chroot, pid_file, systemd
 notify readiness/reload/shutdown, and fail-closed validation.
 
-Usage: python3 test/ops_probe.py <minnow_binary>
+Usage: python3 test/ops_probe.py <arremon_binary>
 """
 import grp
 import os
@@ -19,7 +19,7 @@ WS = sys.argv[1]
 PASS = []
 FAIL = []
 PROCS = []
-TMP = tempfile.mkdtemp(prefix='minnow-ops-')
+TMP = tempfile.mkdtemp(prefix='arremon-ops-')
 SEQ = [0]
 IS_ROOT = (os.geteuid() == 0)
 

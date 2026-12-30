@@ -1,10 +1,10 @@
 /* Built-in ACME (RFC 8555) HTTP-01 client.
  *
- * Command: minnow --acme-issue <directory-url> <domain> <challenge-webroot>
+ * Command: arremon --acme-issue <directory-url> <domain> <challenge-webroot>
  *                         <cert-out> <key-out> [account-key.pem]
  *
  * Flow: directory discovery, account creation (ES256 JWS, JWK), order,
- * http-01 challenge (token written into the webroot served by Minnow's
+ * http-01 challenge (token written into the webroot served by Arremon's
  * acme_challenge_dir), authorization polling, CSR finalization and
  * certificate download. The account key is ECDSA P-256 and persisted in
  * [account-key.pem] (default <cert-out>.account.pem) for reuse.
@@ -23,7 +23,7 @@
 
 int acme_issue_ex(int argc, char **argv, const AcmeKeyOps *key_ops) {
     (void)argc; (void)argv; (void)key_ops;
-    fprintf(stderr, "minnow: --acme-issue needs an OpenSSL build "
+    fprintf(stderr, "arremon: --acme-issue needs an OpenSSL build "
                     "(make TLS_BACKEND=openssl)\n");
     return 2;
 }
@@ -243,7 +243,7 @@ static int acme_http(const char *url, const char *method, const char *body,
     }
     hn = snprintf(reqhdr, sizeof(reqhdr),
                   "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
-                  "User-Agent: minnow-acme/1\r\n",
+                  "User-Agent: arremon-acme/1\r\n",
                   method, path, authority);
     if (hn <= 0 || (size_t)hn >= sizeof(reqhdr)) goto done;
     if (content_type && content_type[0])
@@ -827,7 +827,7 @@ int acme_issue_ex(int argc, char **argv, const AcmeKeyOps *key_ops) {
     size_t csr_len = 0;
     int exit_code = 1;
     if (argc < 5) {
-        fprintf(stderr, "usage: minnow --acme-issue <directory-url> <domain> "
+        fprintf(stderr, "usage: arremon --acme-issue <directory-url> <domain> "
                         "<challenge-webroot> <cert-out> <key-out> "
                         "[account-key.pem]\n");
         return 2;

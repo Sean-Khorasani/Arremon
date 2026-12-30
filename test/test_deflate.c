@@ -361,7 +361,7 @@ int main(void) {
     {
         size_t n = 120000, k = 0;
         uint8_t *buf = (uint8_t *)malloc(n);
-        const char *frag = "<li class=\"entry\"><a href=\"/item/42\">Minnow dynamic Huffman</a></li>\n";
+        const char *frag = "<li class=\"entry\"><a href=\"/item/42\">Arremon dynamic Huffman</a></li>\n";
         size_t fl = strlen(frag);
         unsigned mask = 0;
         while (k + fl < n) {
@@ -535,7 +535,7 @@ int main(void) {
     b = failures;
     {
         Buffer a = {0}, b2 = {0}, prefix = {0};
-        const char *txt = "determinism and append semantics check payload for Minnow deflate";
+        const char *txt = "determinism and append semantics check payload for Arremon deflate";
         const char *pfx = "PREFIX-";
         buffer_puts(&prefix, pfx);
         buffer_puts(&a, pfx);

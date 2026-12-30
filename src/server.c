@@ -1,4 +1,4 @@
-/* Minnow: event-driven core.
+/* Arremon: event-driven core.
  *
  * One epoll loop per worker process. Connections are level-triggered; a tiny
  * deadline-sorted list drives epoll_wait's timeout so header/backend timeouts
@@ -1043,7 +1043,7 @@ static int gateway_apply_request(Conn *c, const char *raw, size_t raw_len) {
                                              (uint64_t)time(NULL), &res);
             if (shared) mf_ctl_gateway_unlock();
             if (bad) {
-                send_gateway_error(c, &res, "Minnow-Signature");
+                send_gateway_error(c, &res, "Arremon-Signature");
                 return -1;
             }
         }
@@ -2327,7 +2327,7 @@ static int serve_static(Conn *c) {
             }
             /* Multiple ranges: multipart/byteranges body (RFC 9110 §14.6.1). */
             {
-                const char *bnd = "MinnowByteRange7f3a91";
+                const char *bnd = "ArremonByteRange7f3a91";
                 Buffer mb = {0};
                 uint64_t total_data = 0;
                 int okb = 1;
@@ -2782,19 +2782,19 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
             if (now > boot) uptime_s = (now - boot) / 1000u;
             if (wc) workers = wc;
         }
-        buffer_puts(&body, "# HELP minnow_up Whether Minnow is serving.\n"
-                           "# TYPE minnow_up gauge\nminnow_up 1\n");
+        buffer_puts(&body, "# HELP arremon_up Whether Arremon is serving.\n"
+                           "# TYPE arremon_up gauge\narremon_up 1\n");
         buffer_printf(&body,
-                      "# HELP minnow_uptime_seconds Process uptime in seconds.\n"
-                      "# TYPE minnow_uptime_seconds gauge\n"
-                      "minnow_uptime_seconds %llu\n"
-                      "# HELP minnow_workers Active worker processes.\n"
-                      "# TYPE minnow_workers gauge\nminnow_workers %u\n"
-                      "# HELP minnow_build_info Build information.\n"
-                      "# TYPE minnow_build_info gauge\n"
-                      "minnow_build_info{version=\"" MF_VERSION "\"} 1\n"
-                      "# HELP minnow_requests_total Completed HTTP requests.\n"
-                      "# TYPE minnow_requests_total counter\n",
+                      "# HELP arremon_uptime_seconds Process uptime in seconds.\n"
+                      "# TYPE arremon_uptime_seconds gauge\n"
+                      "arremon_uptime_seconds %llu\n"
+                      "# HELP arremon_workers Active worker processes.\n"
+                      "# TYPE arremon_workers gauge\narremon_workers %u\n"
+                      "# HELP arremon_build_info Build information.\n"
+                      "# TYPE arremon_build_info gauge\n"
+                      "arremon_build_info{version=\"" MF_VERSION "\"} 1\n"
+                      "# HELP arremon_requests_total Completed HTTP requests.\n"
+                      "# TYPE arremon_requests_total counter\n",
                       (unsigned long long)uptime_s, workers);
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
@@ -2802,78 +2802,78 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_requests_total{");
+            buffer_puts(&body, "arremon_requests_total{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %llu\n", (unsigned long long)req);
         }
         buffer_puts(&body,
-                    "# HELP minnow_requests_4xx_total Completed 4xx responses.\n"
-                    "# TYPE minnow_requests_4xx_total counter\n");
+                    "# HELP arremon_requests_4xx_total Completed 4xx responses.\n"
+                    "# TYPE arremon_requests_4xx_total counter\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             uint64_t req, e4, e5, bytes;
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_requests_4xx_total{");
+            buffer_puts(&body, "arremon_requests_4xx_total{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %llu\n", (unsigned long long)e4);
         }
         buffer_puts(&body,
-                    "# HELP minnow_requests_5xx_total Completed 5xx responses.\n"
-                    "# TYPE minnow_requests_5xx_total counter\n");
+                    "# HELP arremon_requests_5xx_total Completed 5xx responses.\n"
+                    "# TYPE arremon_requests_5xx_total counter\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             uint64_t req, e4, e5, bytes;
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_requests_5xx_total{");
+            buffer_puts(&body, "arremon_requests_5xx_total{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %llu\n", (unsigned long long)e5);
         }
         buffer_puts(&body,
-                    "# HELP minnow_bytes_sent_total Response body bytes sent.\n"
-                    "# TYPE minnow_bytes_sent_total counter\n");
+                    "# HELP arremon_bytes_sent_total Response body bytes sent.\n"
+                    "# TYPE arremon_bytes_sent_total counter\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             uint64_t req, e4, e5, bytes;
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_bytes_sent_total{");
+            buffer_puts(&body, "arremon_bytes_sent_total{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %llu\n", (unsigned long long)bytes);
         }
         buffer_puts(&body,
-                    "# HELP minnow_active_connections Open connections per site.\n"
-                    "# TYPE minnow_active_connections gauge\n");
+                    "# HELP arremon_active_connections Open connections per site.\n"
+                    "# TYPE arremon_active_connections gauge\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             uint64_t req, e4, e5, bytes;
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_active_connections{");
+            buffer_puts(&body, "arremon_active_connections{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %u\n", active);
         }
         buffer_puts(&body,
-                    "# HELP minnow_site_state Site state: 0 running, 1 paused, 2 draining.\n"
-                    "# TYPE minnow_site_state gauge\n");
+                    "# HELP arremon_site_state Site state: 0 running, 1 paused, 2 draining.\n"
+                    "# TYPE arremon_site_state gauge\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             uint64_t req, e4, e5, bytes;
             uint32_t active;
             unsigned state;
             builtin_site_stats(i, &req, &e4, &e5, &bytes, &active, &state);
-            buffer_puts(&body, "minnow_site_state{");
+            buffer_puts(&body, "arremon_site_state{");
             metrics_site_labels(&body, i, site);
             buffer_printf(&body, "} %u\n", state);
         }
         buffer_puts(&body,
-                    "# HELP minnow_request_duration_seconds Request duration histogram.\n"
-                    "# TYPE minnow_request_duration_seconds histogram\n");
+                    "# HELP arremon_request_duration_seconds Request duration histogram.\n"
+                    "# TYPE arremon_request_duration_seconds histogram\n");
         {
             static const char *const le_bounds[MF_LAT_BUCKETS] = {
                 "0.001", "0.0025", "0.005", "0.01", "0.025", "0.05",
@@ -2888,24 +2888,24 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                         ? __atomic_load_n(&mf_ctl->sites[i].lat_buckets[bi],
                                           __ATOMIC_RELAXED) : 0;
                     cum += n;
-                    buffer_puts(&body, "minnow_request_duration_seconds_bucket{");
+                    buffer_puts(&body, "arremon_request_duration_seconds_bucket{");
                     metrics_site_labels(&body, i, site);
                     buffer_printf(&body, ",le=\"%s\"} %llu\n",
                                   le_bounds[bi], (unsigned long long)cum);
                 }
-                buffer_puts(&body, "minnow_request_duration_seconds_bucket{");
+                buffer_puts(&body, "arremon_request_duration_seconds_bucket{");
                 metrics_site_labels(&body, i, site);
                 buffer_printf(&body, ",le=\"+Inf\"} %llu\n",
                               (unsigned long long)(mf_ctl
                                   ? __atomic_load_n(&mf_ctl->sites[i].lat_count,
                                                     __ATOMIC_RELAXED) : 0));
-                buffer_puts(&body, "minnow_request_duration_seconds_sum{");
+                buffer_puts(&body, "arremon_request_duration_seconds_sum{");
                 metrics_site_labels(&body, i, site);
                 buffer_printf(&body, "} %.6f\n",
                               (double)(mf_ctl
                                   ? __atomic_load_n(&mf_ctl->sites[i].lat_sum_us,
                                                     __ATOMIC_RELAXED) : 0) / 1e6);
-                buffer_puts(&body, "minnow_request_duration_seconds_count{");
+                buffer_puts(&body, "arremon_request_duration_seconds_count{");
                 metrics_site_labels(&body, i, site);
                 buffer_printf(&body, "} %llu\n",
                               (unsigned long long)(mf_ctl
@@ -2914,8 +2914,8 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
             }
         }
         buffer_puts(&body,
-                    "# HELP minnow_route_requests_total Requests matched by route prefix.\n"
-                    "# TYPE minnow_route_requests_total counter\n");
+                    "# HELP arremon_route_requests_total Requests matched by route prefix.\n"
+                    "# TYPE arremon_route_requests_total counter\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             unsigned ri;
@@ -2923,7 +2923,7 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                 uint64_t n = mf_ctl
                     ? __atomic_load_n(&mf_ctl->sites[i].route_requests[ri],
                                       __ATOMIC_RELAXED) : 0;
-                buffer_puts(&body, "minnow_route_requests_total{");
+                buffer_puts(&body, "arremon_route_requests_total{");
                 metrics_site_labels(&body, i, site);
                 buffer_puts(&body, ",route=\"");
                 metrics_label_escape(&body, site->routes[ri].prefix);
@@ -2931,8 +2931,8 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
             }
         }
         buffer_puts(&body,
-                    "# HELP minnow_route_rate_limited_total Requests rejected by route_rate_limit (429).\n"
-                    "# TYPE minnow_route_rate_limited_total counter\n");
+                    "# HELP arremon_route_rate_limited_total Requests rejected by route_rate_limit (429).\n"
+                    "# TYPE arremon_route_rate_limited_total counter\n");
         for (i = 0; i < cfg.site_count; i++) {
             const Site *site = &cfg.sites[i];
             unsigned ri;
@@ -2940,7 +2940,7 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                 uint64_t n = mf_ctl
                     ? __atomic_load_n(&mf_ctl->sites[i].route_rate_limited[ri],
                                       __ATOMIC_RELAXED) : 0;
-                buffer_puts(&body, "minnow_route_rate_limited_total{");
+                buffer_puts(&body, "arremon_route_rate_limited_total{");
                 metrics_site_labels(&body, i, site);
                 buffer_puts(&body, ",route=\"");
                 metrics_label_escape(&body, site->routes[ri].prefix);
@@ -13841,13 +13841,13 @@ static void drop_worker_privileges(void) {
         if (g_drop_user_set && g_drop_user_name[0]) {
             if (worker_initgroups(g_drop_user_name,
                                   g_drop_group_set ? (gid_t)g_drop_gid : 0) != 0) {
-                fprintf(stderr, "minnow: worker initgroups %s: %s\n",
+                fprintf(stderr, "arremon: worker initgroups %s: %s\n",
                         g_drop_user_name, strerror(errno));
                 _exit(1);
             }
         } else if (g_drop_user_set || g_drop_group_set) {
             if (setgroups(0, NULL) != 0) {
-                fprintf(stderr, "minnow: worker setgroups: %s\n",
+                fprintf(stderr, "arremon: worker setgroups: %s\n",
                         strerror(errno));
                 _exit(1);
             }
@@ -13855,19 +13855,19 @@ static void drop_worker_privileges(void) {
     }
     if (g_chroot_dir[0]) {
         if (chroot(g_chroot_dir) != 0 || chdir("/") != 0) {
-            fprintf(stderr, "minnow: worker chroot %s: %s\n", g_chroot_dir,
+            fprintf(stderr, "arremon: worker chroot %s: %s\n", g_chroot_dir,
                     strerror(errno));
             _exit(1);
         }
     }
     if (geteuid() == 0) {
         if (g_drop_group_set && setgid((gid_t)g_drop_gid) != 0) {
-            fprintf(stderr, "minnow: worker setgid %lu: %s\n", g_drop_gid,
+            fprintf(stderr, "arremon: worker setgid %lu: %s\n", g_drop_gid,
                     strerror(errno));
             _exit(1);
         }
         if (g_drop_user_set && setuid((uid_t)g_drop_uid) != 0) {
-            fprintf(stderr, "minnow: worker setuid %lu: %s\n", g_drop_uid,
+            fprintf(stderr, "arremon: worker setuid %lu: %s\n", g_drop_uid,
                     strerror(errno));
             _exit(1);
         }
@@ -13971,7 +13971,7 @@ static int run_master(void) {
                        sizeof(listeners[i].local_addr));
     }
     if (cfg.pid_file[0] && write_pid_file(cfg.pid_file) != 0) {
-        fprintf(stderr, "minnow: pid_file %s: %s\n", cfg.pid_file,
+        fprintf(stderr, "arremon: pid_file %s: %s\n", cfg.pid_file,
                 strerror(errno));
         return 1;
     }
@@ -13984,7 +13984,7 @@ static int run_master(void) {
         fprintf(stderr, "failed to start any worker process\n");
         return 1;
     }
-    mf_notify("READY=1\nSTATUS=minnow ready");
+    mf_notify("READY=1\nSTATUS=arremon ready");
     while (!stopping) {
         mf_ctl_reload_coordinate();
         {
@@ -14073,7 +14073,7 @@ static int run_master(void) {
         }
     }
     /* Forward the stop signal to all workers and wait for a clean exit. */
-    mf_notify("STOPPING=1\nSTATUS=minnow stopping");
+    mf_notify("STOPPING=1\nSTATUS=arremon stopping");
     for (i = 0; i < nchildren; i++) kill(children[i], SIGTERM);
     {
         unsigned li;
@@ -14128,7 +14128,7 @@ static void worker_loop(void) {
     {
         char merr[512] = "";
         if (mf_modules_startup(&cfg, merr, sizeof(merr))) {
-            fprintf(stderr, "minnow: module startup failed: %s\n", merr);
+            fprintf(stderr, "arremon: module startup failed: %s\n", merr);
             _exit(1);
         }
     }
@@ -14889,16 +14889,16 @@ static void default_config_path(char *out, size_t cap) {
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
     char *slash;
     if (n <= 0) {
-        snprintf(out, cap, "minnow.conf");
+        snprintf(out, cap, "arremon.conf");
         return;
     }
     out[n] = 0;
     slash = strrchr(out, '/');
-    if (slash) snprintf(slash + 1, (size_t)(out + n - slash), "minnow.conf");
-    else snprintf(out, cap, "minnow.conf");
+    if (slash) snprintf(slash + 1, (size_t)(out + n - slash), "arremon.conf");
+    else snprintf(out, cap, "arremon.conf");
 }
 
-/* CLI control verbs (the `minnow list|pause|...` shell experience).
+/* CLI control verbs (the `arremon list|pause|...` shell experience).
  * Anything else that is not an existing readable file still falls through
  * to server mode, so a config file named like a verb keeps working. */
 static int is_admin_verb(const char *s) {
@@ -14979,20 +14979,20 @@ static int admin_client_mode(const char *prog, int argc, char **argv) {
 
 static const char *program_name(const char *arg0) {
     const char *slash;
-    if (!arg0 || !arg0[0]) return "minnow";
+    if (!arg0 || !arg0[0]) return "arremon";
     slash = strrchr(arg0, '/');
     return slash && slash[1] ? slash + 1 : arg0;
 }
 
 static void print_usage(FILE *out, const char *prog) {
     fprintf(out,
-        "Minnow web server\n"
+        "Arremon web server\n"
         "\n"
         "Usage:\n"
         "  %s [options] [config-file]\n"
         "  %s [options] --admin <socket> <command> [arg]\n"
         "\n"
-        "With no config file, Minnow reads minnow.conf in the current\n"
+        "With no config file, Arremon reads arremon.conf in the current\n"
         "directory, then looks beside the executable. Server control commands\n"
         "may also be invoked directly (for example: %s stats).\n"
         "\n"
@@ -15031,8 +15031,8 @@ static void print_usage(FILE *out, const char *prog) {
         "\n"
         "Examples:\n"
         "  %s\n"
-        "  %s /etc/minnow/minnow.conf\n"
-        "  %s --admin /run/minnow-admin.sock stats\n",
+        "  %s /etc/arremon/arremon.conf\n"
+        "  %s --admin /run/arremon-admin.sock stats\n",
         prog, prog, prog, prog, prog, prog);
 }
 
@@ -15064,9 +15064,9 @@ static void print_version(void) {
         ver = tcap->version;
     }
     if (name && ver && (!strchr(ver, ' ') || strncmp(ver, name, strlen(name)) != 0))
-        printf("minnow %s (TLS: %s %s)\n", MF_VERSION, name, ver);
+        printf("arremon %s (TLS: %s %s)\n", MF_VERSION, name, ver);
     else
-        printf("minnow %s (TLS: %s)\n", MF_VERSION, ver ? ver : "none");
+        printf("arremon %s (TLS: %s)\n", MF_VERSION, ver ? ver : "none");
     if (tctx) mf_tls_context_destroy(tctx);
 }
 
@@ -15838,8 +15838,8 @@ int main(int argc, char **argv) {
         }
     }
     if (!conf) {
-        if (access("minnow.conf", R_OK) == 0) {
-            conf = "minnow.conf";
+        if (access("arremon.conf", R_OK) == 0) {
+            conf = "arremon.conf";
         } else {
             default_config_path(conf_path, sizeof(conf_path));
             if (access(conf_path, R_OK) == 0) conf = conf_path;
@@ -15888,7 +15888,7 @@ int main(int argc, char **argv) {
         MfTlsContext *tctx = NULL;
         const MfTlsCapability *tcap = NULL;
         if (setup_tls_for(&cfg, &tctx, &tcap, 0)) {
-            fprintf(stderr, "minnow: configuration file %s test failed\n", conf);
+            fprintf(stderr, "arremon: configuration file %s test failed\n", conf);
             return 1;
         }
         if (tctx) mf_tls_context_destroy(tctx);
@@ -15896,7 +15896,7 @@ int main(int argc, char **argv) {
             dump_config(stdout, &cfg);
             return 0;
         }
-        printf("minnow: configuration file %s test is successful\n", conf);
+        printf("arremon: configuration file %s test is successful\n", conf);
         return 0;
     }
     if (!cfg.workers) {
@@ -15936,14 +15936,14 @@ int main(int argc, char **argv) {
         MfLogFormat fmt = (MfLogFormat)cfg.sites[0].log_format;
         mf_log_init(lvl, fmt, 1); /* to_stderr */
         if (cfg.log_file[0] && mf_log_set_file(cfg.log_file)) {
-            fprintf(stderr, "minnow: log_file %s: %s\n",
+            fprintf(stderr, "arremon: log_file %s: %s\n",
                     cfg.log_file, strerror(errno));
             return 1;
         }
         mf_log_set_rotate(cfg.log_rotate_size, cfg.log_rotate_count);
     }
 
-    mf_log(MF_LOG_INFO, "minnow/%s starting: workers=%u max_connections=%u",
+    mf_log(MF_LOG_INFO, "arremon/%s starting: workers=%u max_connections=%u",
            MF_VERSION, cfg.workers, cfg.max_connections);
 
     if (setup_tls_for(&cfg, &tls_ctx, &tls_cap, 1)) return 1;

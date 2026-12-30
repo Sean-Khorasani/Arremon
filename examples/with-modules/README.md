@@ -1,10 +1,10 @@
-# Minnow with a few modules
+# Arremon with a few modules
 
 This example adds three first-party modules to a static site — **without
 rebuilding the core binary** or running any backend:
 
 ```
-client ──► Minnow :8097 ──► static public/
+client ──► Arremon :8097 ──► static public/
              ├── auth_basic        : 401 unless logged in; /public is open
              ├── waf               : blocks /blocked (403)
              └── ratelimit_shared  : 10 protected requests / 60 s / IP (429)
@@ -12,7 +12,7 @@ client ──► Minnow :8097 ──► static public/
 
 Modules are native shared libraries under `build/modules/` loaded by each
 worker. The start script builds them if missing and exports
-`MF_MODULE_DIR="$ROOT/build/modules"`; if you launch `minnow` yourself from the
+`MF_MODULE_DIR="$ROOT/build/modules"`; if you launch `arremon` yourself from the
 repository root, add `module_dir build/modules` at the top of the config (or
 export `MF_MODULE_DIR`).
 
@@ -38,8 +38,8 @@ for i in $(seq 1 12); do
 done; echo                                              # ends with 429s
 
 # 5) Inspect loaded modules and live counters:
-./minnow --admin /tmp/minnow-with-modules-admin.sock module list
-./minnow --admin /tmp/minnow-with-modules-admin.sock status 0
+./arremon --admin /tmp/arremon-with-modules-admin.sock module list
+./arremon --admin /tmp/arremon-with-modules-admin.sock status 0
 curl -s -u alice:secret http://127.0.0.1:8097/metrics | grep ratelimit
 
 sh examples/with-modules/stop.sh
@@ -48,7 +48,7 @@ sh examples/with-modules/stop.sh
 The limiter and WAF also work with `workers 2`: `ratelimit_shared` stores its
 fixed-window counters in the shared-memory KV store, so the quota is global
 across workers rather than per worker. Logs go to
-`/tmp/minnow/with-modules.log`.
+`/tmp/arremon/with-modules.log`.
 
 ## Module configuration notes
 
@@ -68,7 +68,7 @@ can be removed independently; removing all blocks returns to the
 
 | File | Purpose |
 |---|---|
-| `minnow.conf` | Core + `auth_basic` + `waf` + `ratelimit_shared` config |
+| `arremon.conf` | Core + `auth_basic` + `waf` + `ratelimit_shared` config |
 | `public/index.html` | Protected landing page |
 | `public/public/index.html` | Public allow_path page |
 | `public/blocked/index.html` | Path matched by the WAF regex |

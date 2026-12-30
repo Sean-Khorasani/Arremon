@@ -9,7 +9,7 @@
  * Each request stores the resulting value (or "missing") in the request
  * header X-Kv-Value so a backend can echo it. */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,7 +148,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
 static void mod_shutdown(mf_module *m) { free(m); }
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.test.kv", .name = "test_kv", .version = "1.0.0",
+    .id = "org.arremon.test.kv", .name = "test_kv", .version = "1.0.0",
     .description = "test shared KV fixture module", .license = "MIT",
     .flags = 0, .init = mod_init, .shutdown = mod_shutdown, .configure = NULL
 };

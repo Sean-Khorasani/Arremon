@@ -1,7 +1,7 @@
-/* Minnow WAF module — inline L7 request/response inspection and rewriting.
+/* Arremon WAF module — inline L7 request/response inspection and rewriting.
  *
  * Works in reverse-proxy deployments (including TLS-terminating MITM mode:
- * Minnow terminates client TLS and connects to the real upstream over
+ * Arremon terminates client TLS and connects to the real upstream over
  * HTTPS) because core hooks expose both request and upstream response bodies
  * to this module before bytes are sent to the client.
  *
@@ -16,11 +16,11 @@
  *
  * Legacy directives (block_body, block_regex, block_response_body,
  * replace_response, headers, allow_path, max_scan) remain supported. The
- * default deny response body is "Blocked by Minnow WAF\n", or configurable
+ * default deny response body is "Blocked by Arremon WAF\n", or configurable
  * with deny_status/deny_body/deny_content_type/deny_header.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <regex.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -337,7 +337,7 @@ static mf_status compile_cfg(mf_module *m, const mf_site_info *site,
     c->preset = 1;
     c->max_scan = 1024 * 1024;
     c->deny_status = 403;
-    snprintf(c->deny_body, sizeof(c->deny_body), "Blocked by Minnow WAF\n");
+    snprintf(c->deny_body, sizeof(c->deny_body), "Blocked by Arremon WAF\n");
     snprintf(c->deny_content_type, sizeof(c->deny_content_type),
              "text/plain; charset=utf-8");
     if (g && gl) parse_block(g, gl, c, &tmp, 1);
@@ -788,7 +788,7 @@ static mf_status mod_init(const mf_host_api *host, mf_module **out, mf_error *er
     if (host->metric_register) {
         ctx->m_requests = host->metric_register(
             "waf_requests_total", MF_METRIC_COUNTER, "module=waf,kind=request",
-            "Requests inspected by the Minnow WAF");
+            "Requests inspected by the Arremon WAF");
         ctx->m_alerts = host->metric_register(
             "waf_alerts_total", MF_METRIC_COUNTER, "module=waf,kind=alert",
             "WAF rule matches detected (passive + active)");
@@ -824,7 +824,7 @@ static void mod_shutdown(mf_module *m) { free(m); }
 
 static const mf_module_desc desc = {
     .size = sizeof(desc), .abi_major = MF_ABI_MAJOR, .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.waf", .name = "waf", .version = "1.1.0",
+    .id = "org.arremon.waf", .name = "waf", .version = "1.1.0",
     .description = "Inline L7 WAF (ID/severity rules, passive/active modes, SOC audit alerts, MITM proxy)",
     .license = "Apache-2.0", .flags = 0, .init = mod_init,
     .shutdown = mod_shutdown, .configure = NULL

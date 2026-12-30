@@ -3,7 +3,7 @@
 # (node:net) on 127.0.0.1:4000.
 set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOGDIR=/tmp/minnow
+LOGDIR=/tmp/arremon
 LOG="$LOGDIR/ws-chat-backend.log"
 mkdir -p "$LOGDIR"
 

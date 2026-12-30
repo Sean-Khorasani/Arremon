@@ -1,5 +1,5 @@
 /*
- * Sample LLM chat backend for the Minnow demo.
+ * Sample LLM chat backend for the Arremon demo.
  *
  * Zero dependencies (node:http only). It:
  *   - reads the opencode config file (~/.config/opencode/opencode.json,
@@ -8,7 +8,7 @@
  *   - proxies chat completions to the configured LLM server, streaming
  *     the SSE token feed straight through to the browser,
  *   - serves the built frontend (../frontend/dist) so it can also run
- *     standalone without the Minnow in front.
+ *     standalone without the Arremon in front.
  *
  * Run:  node server.js [port] [path-to-opencode.json]
  */

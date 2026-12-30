@@ -810,7 +810,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "minnow-wasmtime"
+name = "arremon-wasmtime"
 version = "0.1.0"
 dependencies = [
  "sha2",

@@ -1,3 +1,3 @@
 fn main() {
-    println!("cargo:rerun-if-changed=../../../sdk/wit/minnow-filter.wit");
+    println!("cargo:rerun-if-changed=../../../sdk/wit/arremon-filter.wit");
 }

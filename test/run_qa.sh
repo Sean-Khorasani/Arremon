@@ -4,12 +4,12 @@
 # stability soak + benchmark matrix, benchmark regression, nginx/Caddy
 # comparison, Valgrind leak check, ASan/UBSan live/stability probe, Clang
 # Static Analyzer (optional Coverity hook) and OSV dependency scan.
-# Usage: sh test/run_qa.sh [minnow_binary]
+# Usage: sh test/run_qa.sh [arremon_binary]
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 2
-WS=${1:-./minnow}
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minnow-qa-XXXXXX")
+WS=${1:-./arremon}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/arremon-qa-XXXXXX")
 export TMP
 PASS=0
 FAIL=0
@@ -38,7 +38,7 @@ run_step() {
     fi
 }
 
-echo "=== Minnow QA suite ($WS) ==="
+echo "=== Arremon QA suite ($WS) ==="
 run_step unit-codecs "" make -s test-codecs
 run_step fuzz-lite "" sh -c 'make -s test/fuzz_lite >/dev/null && ./test/fuzz_lite 500'
 run_step fuzz-libfuzzer "" sh -c 'make -s fuzz-libfuzzer FUZZ_SECONDS=${FUZZ_SECONDS:-5}'

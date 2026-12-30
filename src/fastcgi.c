@@ -292,7 +292,7 @@ static void build_request(FastCGI *f, const HttpRequest *request,
     put_pair_num(&params, "CONTENT_LENGTH", request->body_len);
     put_pair_str(&params, "REMOTE_ADDR", client_addr);
     put_pair_num(&params, "SERVER_PORT", server_port);
-    put_pair_str(&params, "SERVER_SOFTWARE", "Minnow/" MF_VERSION);
+    put_pair_str(&params, "SERVER_SOFTWARE", "Arremon/" MF_VERSION);
 
     /* Forward every client header as an HTTP_* CGI parameter (Cookie,
      * User-Agent, Host, Referer, ...) so apps can see them. Content-Type

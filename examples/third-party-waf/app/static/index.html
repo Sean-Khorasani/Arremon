@@ -10,7 +10,7 @@
 <header class="hero">
   <div class="hero-inner">
     <div>
-      <p class="eyebrow">Minnow reverse proxy · SoftHSM TLS offload · OWASP CRS 4.32</p>
+      <p class="eyebrow">Arremon reverse proxy · SoftHSM TLS offload · OWASP CRS 4.32</p>
       <h1>__LAB_HEADING__</h1>
       <p class="lead">__LAB_LEAD__</p>
     </div>
@@ -175,21 +175,21 @@
     <h2>How the lab works</h2>
     <div class="grid three">
       <div>
-        <h3>1 · HSM TLS at Minnow</h3>
+        <h3>1 · HSM TLS at Arremon</h3>
         <p class="muted small">Each HTTPS listener uses a SoftHSM-resident EC P-256 private key via
-        Minnow's generic PKCS#11 crypto provider. Certs are HSM-signed CSRs imported back as X.509
-        objects with the same CKA_ID. The WAF engines see decrypted traffic through Minnow's filter ABI.</p>
+        Arremon's generic PKCS#11 crypto provider. Certs are HSM-signed CSRs imported back as X.509
+        objects with the same CKA_ID. The WAF engines see decrypted traffic through Arremon's filter ABI.</p>
       </div>
       <div>
         <h3>2 · Two real engines, one CRS</h3>
         <p class="muted small">ModSecurity 3 (libmodsecurity) and Coraza 1.9 (libcoraza) are loaded as
-        Minnow native modules via <code>dlopen</code>. Both load OWASP CRS 4.32.0 plus lab custom rules;
+        Arremon native modules via <code>dlopen</code>. Both load OWASP CRS 4.32.0 plus lab custom rules;
         active listeners block with 403, detect-only listeners log/audit matches without blocking.</p>
       </div>
       <div>
         <h3>3 · SOC evidence</h3>
         <p class="muted small">Every match is logged/audited as JSONL and counted in Prometheus metrics
-        (<code>/__minnow_metrics</code>). Run <code>sh scripts/probe.sh</code> for automatic end-to-end
+        (<code>/__arremon_metrics</code>). Run <code>sh scripts/probe.sh</code> for automatic end-to-end
         verification including HSM object checks, TLS, WAF matrix and logs.</p>
       </div>
     </div>

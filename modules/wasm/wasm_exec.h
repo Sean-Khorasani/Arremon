@@ -1,5 +1,5 @@
-#ifndef MINNOW_MOD_WASM_EXEC_H
-#define MINNOW_MOD_WASM_EXEC_H
+#ifndef ARREMON_MOD_WASM_EXEC_H
+#define ARREMON_MOD_WASM_EXEC_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -10,7 +10,7 @@
  * locals/globals, linear memory and sign-extension ops. Floating point,
  * tables/call_indirect, bulk memory, SIMD, threads and WASI are rejected at
  * load time. The interpreter has no ambient host access; guest code can only
- * reach Minnow through explicitly declared imports checked by the module. */
+ * reach Arremon through explicitly declared imports checked by the module. */
 
 typedef struct WasmModule WasmModule;
 typedef struct WasmInstance WasmInstance;

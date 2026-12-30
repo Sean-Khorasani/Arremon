@@ -1,12 +1,12 @@
 /* Internal module-system interface (core only). Public module ABI lives in
- * include/minnow/. */
+ * include/arremon/. */
 #ifndef MF_MODULE_SYS_H
 #define MF_MODULE_SYS_H
 
 #include "common.h"
 #include "http.h"
 #include "util.h"
-#include <minnow/abi.h>
+#include <arremon/abi.h>
 
 #include <stddef.h>
 #include <stdint.h>

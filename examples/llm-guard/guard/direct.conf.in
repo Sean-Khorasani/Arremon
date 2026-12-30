@@ -11,6 +11,6 @@ server {
     listen ${APP_BIND}:${GUARD_DIRECT_PORT}
     server_name localhost
     proxy / ${APP_BACKEND}
-    health_path /__minnow_health
-    metrics_path /__minnow_metrics
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
 }

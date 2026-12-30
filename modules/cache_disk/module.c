@@ -12,7 +12,7 @@
  * Sizes accept plain bytes or K/M suffix.
  */
 #define _GNU_SOURCE
-#include <minnow/module.h>
+#include <arremon/module.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -879,7 +879,7 @@ static const mf_module_desc desc = {
     .size = sizeof(desc),
     .abi_major = MF_ABI_MAJOR,
     .abi_minor = MF_ABI_MINOR,
-    .id = "org.minnow.cache_disk",
+    .id = "org.arremon.cache_disk",
     .name = "cache_disk",
     .version = "1.0.0",
     .description = "disk-backed proxy response cache store with async writer",

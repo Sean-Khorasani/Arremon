@@ -1,4 +1,4 @@
-# Minnow first-party / fixture modules.
+# Arremon first-party / fixture modules.
 # Usage: make -C modules [TOP=../..] [BUILD=../build/modules]
 TOP ?= ..
 BUILD ?= $(TOP)/build/modules
@@ -90,15 +90,15 @@ LIBS_test_session :=
 LIBS_test_secret :=
 
 MOD_NAMES := $(foreach m,$(MODULES),$(firstword $(subst :, ,$(m))))
-all: $(patsubst %,$(BUILD)/libminnow_mod_%.so,$(MOD_NAMES))
+all: $(patsubst %,$(BUILD)/libarremon_mod_%.so,$(MOD_NAMES))
 
 define MOD_RULE
-$(BUILD)/libminnow_mod_$(1).so: $(TOP)/modules/$(2)/*.c $(TOP)/modules/common/*.h $(TOP)/include/minnow/*.h
+$(BUILD)/libarremon_mod_$(1).so: $(TOP)/modules/$(2)/*.c $(TOP)/modules/common/*.h $(TOP)/include/arremon/*.h
 	@mkdir -p $(BUILD)
 	$(CC) $(MOD_CFLAGS) -shared -Wl,-z,now -Wl,-z,relro -o $$@ $$(wildcard $(TOP)/modules/$(2)/*.c) $$(LIBS_$(1))
 	@printf 'name=$(1)\nsha256=' > $$@.manifest; sha256sum $$@ | cut -d' ' -f1 >> $$@.manifest
 	@if [ -n "$(MODULE_SIGNING_KEY)" ]; then \
-		sh $(TOP)/scripts/sign_module_manifest.sh $$@ "$(if $(MODULE_SIGNING_KEY_ID),$(MODULE_SIGNING_KEY_ID),minnow-release-2026)" "$(MODULE_SIGNING_KEY)"; \
+		sh $(TOP)/scripts/sign_module_manifest.sh $$@ "$(if $(MODULE_SIGNING_KEY_ID),$(MODULE_SIGNING_KEY_ID),arremon-release-2026)" "$(MODULE_SIGNING_KEY)"; \
 	fi
 endef
 
