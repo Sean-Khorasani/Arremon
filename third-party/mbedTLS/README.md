@@ -16,6 +16,10 @@ and links `libmbed.a` into `webserver`. To extend the profile, add the
 upstream `.c` file(s) to `library/` and to `LIB_SRCS` in this Makefile
 (objs are only pulled by the linker when referenced).
 
+`library/aesce.c` is included for Armv8-A AES crypto-extension support
+(`MBEDTLS_AESCE_C` is enabled in the profile); without it, aarch64 links fail
+on `mbedtls_aesce_*` references in `gcm.c`. On x86_64 it compiles empty.
+
 The vendored upstream files stay pristine. `patches/*.patch` are applied at
 build time to a staged copy under `objs/src/`; the staged `library/*.c` and
 headers are what gets compiled (with `-I../../src`, so the patch can call the

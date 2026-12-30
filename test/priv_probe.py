@@ -103,11 +103,30 @@ def proc_list_for(marker):
     return out
 
 
+def _userns_maps_required_ids():
+    r = subprocess.run(['unshare', '--user', '-r', '--map-auto', 'sh', '-c',
+                        'cat /proc/self/uid_map; echo ---; cat /proc/self/gid_map'],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or '---' not in r.stdout:
+        return False
+    umap, gmap = r.stdout.split('---', 1)
+    def has(mapping, target):
+        for line in mapping.splitlines():
+            parts = line.split()
+            if len(parts) == 3:
+                try:
+                    start, _outside, length = (int(x) for x in parts)
+                except ValueError:
+                    continue
+                if start <= target < start + length:
+                    return True
+        return False
+    return has(umap, 12345) and has(gmap, 12346)
+
+
 def main():
-    if subprocess.run(['unshare', '--user', '-r', '--map-auto', 'true'],
-                      stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode != 0:
-        print('PRIV-SKIP user namespaces unavailable')
+    if not _userns_maps_required_ids():
+        print('PRIV-SKIP user namespaces unavailable or no subordinate uid/gid range')
         return 2
     jail = os.path.join(TMP, 'jail')
     public = os.path.join(jail, 'public')

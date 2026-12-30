@@ -4,14 +4,25 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         tls: [mbedtls, openssl]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test prerequisites (Python packages, host alias, user namespaces)
+        run: |
+          python3 -m pip install --quiet h2 hypothesis
+          grep -q "acme.test" /etc/hosts || echo "127.0.0.1 acme.test" | sudo tee -a /etc/hosts
+          sudo apt-get update && sudo apt-get install -y libssl-dev uidmap
+          U=$(id -un)
+          grep -q "^$U:" /etc/subuid || echo "$U:100000:65536" | sudo tee -a /etc/subuid
+          grep -q "^$U:" /etc/subgid || echo "$U:100000:65536" | sudo tee -a /etc/subgid
       - name: Build
         run: |
           if [ "${{ matrix.tls }}" = "openssl" ]; then
-            sudo apt-get update && sudo apt-get install -y libssl-dev
             make TLS_BACKEND=openssl -j$(nproc)
           else
             make -j$(nproc)
@@ -38,9 +49,11 @@ jobs:
       - name: Rust wasm targets
         run: |
           rustup target add wasm32-wasip2 wasm32-unknown-unknown
+      - name: Build core
+        run: make -j$(nproc)
       - name: Build optional wasmtime backend and fixtures
         run: make module-wasm module-wasmtime
-      - name: Build core and modules
+      - name: Build modules
         run: make -j$(nproc) modules
       - name: Module probe (with wasmtime/Proxy-Wasm checks)
         run: python3 test/module_probe.py ./arremon
@@ -52,6 +65,8 @@ jobs:
       - name: System dependencies
         run: sudo apt-get update && sudo apt-get install -y clang valgrind gcc libssl-dev libpcre2-dev
       - name: Build core and modules
-        run: make -j$(nproc) modules
+        run: |
+          make -j$(nproc)
+          make -j$(nproc) modules
       - name: Hardening smoke (fuzz/static analysis/valgrind/TSan)
         run: make test-hardening

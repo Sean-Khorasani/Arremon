@@ -7,6 +7,7 @@ CFLAGS  ?= -O2 -Wall -Wextra -Iinclude
 
 LIB_SRCS := library/aes.c \
     library/aesni.c \
+    library/aesce.c \
     library/asn1parse.c \
     library/asn1write.c \
     library/base64.c \

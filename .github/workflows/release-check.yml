@@ -91,7 +91,7 @@ jobs:
           m = re.search(r"sha512sums=\"([0-9a-f]{128})\"", alpine)
           if not m:
               raise SystemExit("missing sha512 in APKBUILD")
-          print("PACKAGING-CHECKSUM-PASS:", len(shas[0]), "hex sha256 chars; sha512 present")
+          print("PACKAGING-CHECKSUM-PASS:", len(next(iter(shas))), "hex sha256 chars; sha512 present")
           PY
 
       - name: Shell syntax and ShellCheck errors

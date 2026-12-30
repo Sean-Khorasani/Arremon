@@ -119,14 +119,13 @@ fi
 [ -x "$CLIENT_BIN" ] || { echo "ACME-PROBE: pass=$PASSES fail=$FAILS (no client)"; exit 1; }
 
 # acme.test must resolve to loopback for the CA's VA to reach Arremon.
-grep -q "acme.test" /etc/hosts 2>/dev/null || \
-    echo 'bikhilsho' | sudo -S -p '' bash -c 'echo "127.0.0.1 acme.test" >> /etc/hosts' 2>/dev/null
+if ! grep -q "acme.test" /etc/hosts 2>/dev/null; then
+    sudo -n sh -c 'echo "127.0.0.1 acme.test" >> /etc/hosts' 2>/dev/null || true
+fi
 DOMAIN="acme.test"
 if ! grep -q "acme.test" /etc/hosts 2>/dev/null; then
-    # No DNS override available: use the loopback address as the identifier.
-    # The CA's VA dials <identifier>:<httpPort> directly, which works for IPs.
-    DOMAIN="127.0.0.1"
-    skip "no /etc/hosts override; using IP identifier instead of acme.test"
+    echo "ACME-PROBE: skip (add '127.0.0.1 acme.test' to /etc/hosts to run)"
+    exit 2
 fi
 
 OSL_BIN="$OSL_PREFIX/bin/openssl"

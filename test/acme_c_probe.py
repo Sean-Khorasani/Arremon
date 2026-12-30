@@ -97,7 +97,19 @@ def main():
         except OSError:
             hosts = ''
         if 'acme.test' not in hosts:
-            domain = '127.0.0.1'
+            # Try a non-interactive sudo hosts append; otherwise skip rather
+            # than ordering an IP as a DNS identifier (rejected by Pebble).
+            try:
+                subprocess.run(['sudo', '-n', 'sh', '-c',
+                                'echo "127.0.0.1 acme.test" >> /etc/hosts'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=5)
+                hosts = open('/etc/hosts').read()
+            except Exception:
+                pass
+        if 'acme.test' not in hosts:
+            print('ACME-C-SKIP acme.test not resolvable (add 127.0.0.1 acme.test to /etc/hosts)')
+            return 2
         challenge = os.path.join(tmp, 'challenge')
         os.makedirs(challenge, exist_ok=True)
         cert = os.path.join(tmp, 'cert.pem')

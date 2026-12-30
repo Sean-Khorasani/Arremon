@@ -4022,10 +4022,11 @@ def test_acme():
     domain = 'acme.test'
     try:
         hosts = open('/etc/hosts').read()
-        if 'acme.test' not in hosts:
-            domain = '127.0.0.1'
     except OSError:
-        domain = '127.0.0.1'
+        hosts = ''
+    if 'acme.test' not in hosts:
+        skip('acme', 'acme.test host alias not configured in /etc/hosts')
+        return
     work = os.path.join(TMP, 'acme')
     webroot = os.path.join(work, 'www')
     os.makedirs(webroot, exist_ok=True)
@@ -4578,10 +4579,13 @@ def test_stream_phase():
         check('stream: HTTP/1 SSE body chunk rewritten',
               st == 200 and h.get('content-type', '').startswith('text/event-stream') and
               b.count(b'STREAM') == 2 and b'stream' not in b, (st, h, b))
-        st2, h2, b2 = h2_get(p, '/sse')
-        check('stream: HTTP/2 SSE body chunk rewritten',
-              st2 == 200 and b2.count(b'STREAM') == 2 and b'stream' not in b2,
-              (st2, h2, b2))
+        try:
+            st2, h2, b2 = h2_get(p, '/sse')
+            check('stream: HTTP/2 SSE body chunk rewritten',
+                  st2 == 200 and b2.count(b'STREAM') == 2 and b'stream' not in b2,
+                  (st2, h2, b2))
+        except ImportError:
+            skip('stream: HTTP/2 SSE body chunk rewritten', 'python h2 not installed')
         # WebSocket frame filtering both directions, with payload length change.
         s = socket.create_connection(('127.0.0.1', p), 3)
         key = base64.b64encode(os.urandom(16)).decode()
