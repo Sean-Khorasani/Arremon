@@ -246,7 +246,7 @@ the llm-guard bundle contains `app/lab_cases.py` and
 The docs exports can be rebuilt/revalidated with:
 
 ```sh
-sh scripts/build_papers.sh                 # docs/papers/pdf/*.html|pdf (6 papers)
+sh scripts/build_papers.sh                 # docs/papers/pdf/*.html|pdf (5 papers)
 sh scripts/build_handbook.sh               # build/docs-package/arremon-0.8.1-handbook.*
 sh scripts/build_docs_package.sh           # handbook + papers + zip bundle
 ```
