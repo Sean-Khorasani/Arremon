@@ -201,10 +201,10 @@ Covered release checks include:
 Package scripts can also run independently:
 
 ```sh
-bash scripts/build_deb.sh mbedtls 0.8
-ARREMON_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.8
-bash scripts/build_rpm.sh mbedtls 0.8
-ARREMON_VARIANT=minimal bash scripts/build_rpm.sh mbedtls 0.8
+bash scripts/build_deb.sh mbedtls 0.8.1
+ARREMON_VARIANT=minimal bash scripts/build_deb.sh mbedtls 0.8.1
+bash scripts/build_rpm.sh mbedtls 0.8.1
+ARREMON_VARIANT=minimal bash scripts/build_rpm.sh mbedtls 0.8.1
 ```
 
 Both default to the version in `src/common.h` when no version argument is
