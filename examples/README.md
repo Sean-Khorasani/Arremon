@@ -1,6 +1,6 @@
 # Examples
 
-Twenty-one self-contained sample projects that exercise `Minnow` from a
+Twenty-two self-contained sample projects that exercise `Minnow` from a
 core-only static server up to full multi-module deployments. Each folder has
 its own README, config and run scripts; nothing depends on npm packages being
 installed (prebuilt frontend assets are included where needed).
@@ -70,7 +70,13 @@ Third-party libraries are built or cached in the git-ignored local build
 cache; the example provides `setup.sh`, `start.sh` and `stop-all.sh`. The
 paired [`embedded-waf/`](embedded-waf/README.md) example runs the same 15-case
 browser test matrix against Minnow's in-tree `waf` module active/passive with
-no third-party engine or HSM dependency.
+no third-party engine or HSM dependency. For an LLM/MCP API gateway, see
+[`llm-guard/`](llm-guard/README.md): a deterministic mock OpenAI-compatible
+chat API and MCP Streamable HTTP endpoint behind Minnow's native
+`llm_guard` module, comparing direct, enforce and observe listeners against
+OWASP LLM01 prompt injection, OWASP LLM02 sensitive-data disclosure and MCP
+policy, with an 18-case browser matrix, audit JSONL, Prometheus counters and
+an end-to-end probe.
 
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
@@ -98,6 +104,7 @@ Minnow to quit through its admin socket before falling back to `fuser`.
 | [`pkcs11-hsm/`](pkcs11-hsm/README.md) | PKCS#11/SoftHSM TLS + WAF lab (manual CA + ACME, ECDSA + ML-DSA) | C server `:8443`–`:8446` (TLS), WAF `:9443`–`:9445` | Python vulnerable app `:9100` | `scripts/setup.sh`, `scripts/probe.sh`, `webapp/start.sh`, `waf-proxy/start.sh`, `scripts/stop-all.sh` |
 | [`third-party-waf/`](third-party-waf/README.md) | Third-party WAF offload lab: ModSecurity + OWASP Coraza (active/detect) + OWASP CRS 4.32, TLS on SoftHSM, interactive app + test console | C server `:10443` direct / `:10444` ModSec active / `:10445` Coraza active / `:10446` ModSec detect / `:10447` Coraza detect (TLS) | Python lab app + `/lab/run` backend `:9200` | `scripts/setup.sh`, `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
 | [`embedded-waf/`](embedded-waf/README.md) | Embedded Minnow WAF lab (active block + passive detect) with interactive vulnerable app + test matrix | C server `:8086` active / `:8087` passive / `:8088` direct (HTTP) | Python lab app + `/lab/run` backend `:9210` | `scripts/start.sh`, `scripts/stop-all.sh` |
+| [`llm-guard/`](llm-guard/README.md) | LLM/MCP API guardrail gateway (OWASP LLM01 prompt injection, LLM02 sensitive-data redaction, MCP policy) with 18-case matrix + manual playground | C server `:8100` enforce / `:8101` observe / `:8102` direct (HTTP) | Python mock OpenAI + MCP backend `:9220` | `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
 | [`dict_delta_demo/`](dict_delta_demo/README.md) | RFC 9842 compression dictionary delta (`dcb`/`dcz`) | C server `:8098` (HTTP) | none (Python ctypes uses system libzstd/libbrotli offline) | `start.sh`, `probe.py`, `make_sidecars.py` |
 | [`microservices_gateway/`](microservices_gateway/README.md) | API gateway + canary | C server `:8095` → redirect, `:8445` (TLS) | two Python JSON microservices `:9101`, `:9102` | `start.sh` |
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |
@@ -117,8 +124,8 @@ A config enables them with `module <name> { ... }` blocks; the loader searches
 work from any directory. When launching `minnow` yourself from the repository
 root, `build/modules` is already on the default search path.
 
-The complete module catalog (WAF, ModSecurity/Coraza bridges, OIDC login, LDAP, PKCS#11
-crypto, Vault secrets, Redis sessions, upstream protocols, rate limiter,
+The complete module catalog (WAF, ModSecurity/Coraza bridges, LLM/MCP guardrail, OIDC login, LDAP,
+PKCS#11 crypto, Vault secrets, Redis sessions, upstream protocols, rate limiter,
 WebTransport proxy, codecs, WASM host, etc.) and every directive are
 documented in [`../docs/MODULES.md`](../docs/MODULES.md).
 

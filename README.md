@@ -20,6 +20,7 @@ dependency.
 | **Compression** | Built-in gzip/DEFLATE; optional dynamic Brotli/Zstandard through modules; precompressed `.br`/`.zst`/`.gz` sidecars |
 | **Application offload** | HTTP/HTTPS reverse proxy, HTTP/2 (`h2c`) upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels, SSE passthrough, route mirroring |
 | **API gateway** | API keys, per-IP/API-key/client rate limits, HMAC-SHA256 request signing with replay protection, request/response header and body transforms |
+| **LLM/MCP guardrails** | Native `llm_guard` module: OWASP LLM01 prompt-injection detection, LLM02 sensitive-data redaction with valid JSON, MCP method/tool/header policy, enforce/observe modes and audit/metrics |
 | **TLS and PKI** | Vendored mbedTLS or OpenSSL backends, SNI, ALPN, mTLS/CRL, OCSP stapling, ML-KEM and ML-DSA, ECH, certificate compression, ACME HTTP-01, HSM/PKCS#11 external TLS keys |
 | **Operations** | Multi-site virtual hosting, runtime control socket, pause/drain, live log-level changes, atomic config/module reloads, certificate-change reloads, systemd notifications, graceful shutdown |
 | **Extensibility** | Hot-pluggable native C modules, sandboxed WebAssembly filters (MVP interpreter, WASI 0.3 components, Proxy-Wasm), external authorization sidecars |
@@ -211,7 +212,7 @@ Minnow supports optional modules loaded from `module_dir` and configured with
 
 Available first-party modules include:
 
-`waf`, `modsecurity`, `coraza`, `acme`, `pkcs11`, `oidc`, `auth_basic`,
+`waf`, `llm_guard`, `modsecurity`, `coraza`, `acme`, `pkcs11`, `oidc`, `auth_basic`,
 `auth_ldap`, `extproc`, `otel`, `secret_vault`, `ratelimit_shared`,
 `regex`, `geoip`, `log_http`, `lb_policy`, `cache_disk`, `cache_policy`,
 `session_redis`, `scgi`, `uwsgi`, `ajp`, `wt_echo`, `wt_proxy`,
@@ -229,7 +230,7 @@ Key references:
 
 ## Examples
 
-Twenty-one runnable examples live under [`examples/`](examples/README.md),
+Twenty-two runnable examples live under [`examples/`](examples/README.md),
 each with its own README, configuration and start/stop scripts. Recommended
 starting points:
 
@@ -239,6 +240,7 @@ starting points:
 | [`examples/with-modules/`](examples/with-modules/README.md) | `auth_basic`, `waf` and `ratelimit_shared` modules |
 | [`examples/proxy-pool-cache/`](examples/proxy-pool-cache/README.md) | `lb_policy least_conn`, `cache_disk` and `cache_policy` |
 | [`examples/embedded-waf/`](examples/embedded-waf/README.md) | In-tree WAF in active/passive modes with an interactive vulnerable app |
+| [`examples/llm-guard/`](examples/llm-guard/README.md) | LLM/MCP guardrail gateway: OWASP LLM01/LLM02 rules, MCP policy and 18-case enforce/observe/direct lab |
 | [`examples/third-party-waf/`](examples/third-party-waf/README.md) | ModSecurity + OWASP Coraza + OWASP CRS 4.32 with SoftHSM TLS and test console |
 | [`examples/pkcs11-hsm/`](examples/pkcs11-hsm/README.md) | SoftHSM/PKCS#11 ECDSA and ML-DSA TLS, manual CA, local ACME and WAF |
 | [`examples/tls_pq_demo/`](examples/tls_pq_demo/README.md) | TLS/SNI, HTTP→HTTPS redirect and ML-KEM/ML-DSA showcase |
@@ -255,9 +257,9 @@ for the full catalog and port map.
 - four stripped Linux x86_64 binary variants (static mbedTLS, system OpenSSL
   3.x, OpenSSL 4.x and OpenSSL 4.x with zlib);
 - self-contained example bundles for `static-site`, `core-only`,
-  `modular-static`, `embedded-waf`, `third-party-waf`, `pkcs11-hsm`,
-  `tls-pq-demo`, `dict-delta-demo`, `zero-downtime-reload`, `web-app`,
-  `api-gateway` and `reverse-proxy`;
+  `modular-static`, `embedded-waf`, `third-party-waf`, `llm-guard`,
+  `pkcs11-hsm`, `tls-pq-demo`, `dict-delta-demo`, `zero-downtime-reload`,
+  `web-app`, `api-gateway` and `reverse-proxy`;
 - zip archives for every variant and bundle;
 - full and minimal `.deb`/`.rpm` packages when packaging tools are available;
 - `SHA256SUMS` covering archives and packages.
@@ -284,6 +286,7 @@ make test
 make test-hardening
 make test-codecs
 bash test/acme_probe.sh
+sh examples/llm-guard/scripts/probe.sh
 bash examples/pkcs11-hsm/scripts/probe.sh
 bash examples/third-party-waf/scripts/probe.sh
 ```

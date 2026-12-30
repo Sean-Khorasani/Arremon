@@ -3,9 +3,9 @@
 Minnow supports hot-pluggable optional modules while keeping the core binary
 small and single-purpose. A module is a shared library loaded from
 `module_dir` and enabled with a `module <name> { ... }` configuration block.
-Modules provide capabilities such as WAF inspection, ACME issuance,
-OIDC/JWT and browser authentication, LDAP integration, PKCS#11 crypto
-providers, OpenTelemetry export, forward-auth sidecars, regex routing,
+Modules provide capabilities such as WAF inspection, LLM/MCP API guardrails,
+ACME issuance, OIDC/JWT and browser authentication, LDAP integration, PKCS#11
+crypto providers, OpenTelemetry export, forward-auth sidecars, regex routing,
 dynamic compression, WebTransport handlers, load balancing, caching, session
 storage, upstream protocols and sandboxed WebAssembly filters.
 
@@ -50,8 +50,8 @@ python3 test/examples_probe.py ./minnow  # automated smoke test of all three
 The example scripts honor `MINNOW_BIN=/path/to/minnow` (default
 `<repo>/minnow`) and only free the ports they own. Self-contained release
 bundles are also available for `core-only`, `modular-static`, `embedded-waf`,
-`third-party-waf`, `pkcs11-hsm`, `static-site`, `web-app`, `api-gateway`,
-`reverse-proxy`, `tls-pq-demo`, `dict-delta-demo` and
+`third-party-waf`, `llm-guard`, `pkcs11-hsm`, `static-site`, `web-app`,
+`api-gateway`, `reverse-proxy`, `tls-pq-demo`, `dict-delta-demo` and
 `zero-downtime-reload`.
 
 ## Build artifacts
@@ -73,6 +73,7 @@ libraries are dependencies of individual modules, never core:
 | Module | Source | Dependency / notes |
 |---|---|---|
 | `waf` | `modules/waf` | Built-in rule engine; no third-party dependency |
+| `llm_guard` | `modules/llm_guard` | LLM/MCP prompt-injection and sensitive-data guardrail; libc/regex only |
 | `acme` | `modules/acme` | OpenSSL `libssl`/`libcrypto` |
 | `auth_basic` | `modules/auth_basic` | None |
 | `oidc` | `modules/auth_oidc` | `libcrypto` for JWT/JWKS verification |
@@ -282,6 +283,102 @@ module waf {
   module implements Minnow's structured WAF rule model and is not a
   ModSecurity/CRS SecLang engine; use `modsecurity` or `coraza` for CRS rule
   compatibility.
+
+### `llm_guard` — LLM/MCP API guardrail and sensitive-data redaction
+
+```nginx
+module llm_guard {
+    mode enforce                # enforce|block|active | observe|detect|passive|alert
+    request_action block        # block (default) | alert
+    response_action redact      # redact (default) | block | alert
+    preset on                   # built-in OWASP LLM01 + LLM02 rules
+    protect_path /v1/           # optional; only inspect matching path prefixes
+    protect_path /mcp
+    allow_path /health          # always skip matching prefixes
+    max_scan 1048576
+    deny_status 403
+    deny_content_type "application/json"
+    # deny_body "{\"error\":\"blocked\"}"  # optional fixed override
+    redact_mask "[REDACTED]"
+    mcp_validate_headers on     # validate Mcp-Method / Mcp-Name vs JSON-RPC body
+    mcp_deny_method sampling/createMessage
+    mcp_deny_tool shell_exec
+    # mcp_allow_tool search_docs # non-empty allowlist; deny still wins
+    # Custom regex rule:
+    # rule <id> <llm01|llm02> <severity> <request|response|both> <block|alert> "<regex>" "<message>"
+    rule LLM02-X1 llm02 high request block "(confidential board memo)" "Custom confidential-business rule"
+}
+```
+
+`llm_guard` is an in-process reverse-proxy guardrail for OpenAI-compatible
+chat APIs and MCP Streamable HTTP JSON-RPC endpoints, covering parts of OWASP
+LLM01 (Prompt Injection) and LLM02 (Sensitive Information Disclosure). It has
+no third-party dependency beyond libc/regex.
+
+* **LLM01 rules** (`preset on`): `LLM01-001` instruction override, `LLM01-002`
+  role hijack/jailbreak persona, `LLM01-003` system-prompt extraction,
+  `LLM01-004` prompt delimiter/role spoofing, `LLM01-005` safety-filter bypass,
+  `LLM01-006` data exfiltration/tool-abuse instruction, `LLM01-007` hidden or
+  bidirectional Unicode controls (byte-level UTF-8 check), and `LLM01-008`
+  base64-obfuscated injection (decodes printable base64 runs and scans them
+  with LLM01 regexes).
+* **LLM02 rules** (`preset on`): `LLM02-001` PEM private-key blocks,
+  `LLM02-002` OpenAI/Anthropic-style `sk-` keys, `LLM02-003` AWS access key IDs,
+  `LLM02-004` GitHub/GitLab/Slack tokens, `LLM02-005` Google API keys,
+  `LLM02-006` JWTs, `LLM02-007` credential assignments, `LLM02-008` email
+  addresses, `LLM02-009` US SSN-like IDs, `LLM02-010` payment-card-like
+  numbers and `LLM02-011` credentials embedded in URLs/connection strings.
+* **Scanning** decodes JSON string values (`\uXXXX`, escapes), scans a
+  whitespace-normalized and invisible-Unicode-stripped view, and skips JSON
+  object keys. Non-JSON bodies are scanned as raw text. `max_scan` caps the
+  inspected prefix (default 1 MiB; range 1024–8388608 bytes).
+* **Enforce mode** blocks unsafe requests with a JSON error envelope and
+  `X-LLM-Guard-*` headers; the backend is never called. In
+  `response_action redact`, blocking LLM01 content in a JSON string replaces
+  the whole string with the mask, while blocking LLM02 matches are masked
+  span-by-span so surrounding context remains. Modified JSON is re-encoded and
+  valid; Minnow updates `Content-Length` and removes
+  `Content-Encoding`/`ETag`/`Content-MD5`. `response_action block` replaces the
+  response instead. If redaction cannot be applied for a blocking finding,
+  enforcement fails closed with a block.
+* **Observe mode** (`mode observe`) never blocks or modifies traffic; it adds
+  the evidence headers, writes audit events and increments finding metrics so
+  rules can be tuned before enforcement.
+* **MCP policy** applies to `/mcp` paths. `mcp_deny_method`, `mcp_deny_tool` and
+  `mcp_allow_tool` produce `MCP-001`/`MCP-002`/`MCP-003` findings with HTTP 403
+  and JSON-RPC error `-32001` in enforce mode. With `mcp_validate_headers on`,
+  `Mcp-Method` must match body `method` and `Mcp-Name` must match
+  `params.name` (`tools/call`) or `params.uri` (`resources/read`), including the
+  MCP `=?base64?...?=` header encoding; mismatches produce `MCP-004` with HTTP
+  400 and JSON-RPC error `-32020`. MCP block responses preserve the JSON-RPC
+  request `id`.
+* **Response headers** on guarded responses: `X-LLM-Guard-Engine:
+  Minnow-LLM-Guard`, `X-LLM-Guard-Mode: enforce|observe`,
+  `X-LLM-Guard-Action: blocked|redacted|observed|passed`, and when findings
+  exist `X-LLM-Guard-Rule` and `X-LLM-Guard-Category`.
+* **Audit and metrics**: one JSONL event per unique finding/phase via
+  `audit_log` (`llm_guard_block`, `llm_guard_redact`, `llm_guard_alert`) with
+  rule/category/severity/scope/action/path but never matched text or secrets.
+  Counters: `minnow_module_llm_guard_requests_total`,
+  `minnow_module_llm_guard_findings_total`,
+  `minnow_module_llm_guard_blocked_total`,
+  `minnow_module_llm_guard_redacted_total`,
+  `minnow_module_llm_guard_llm01_total` and
+  `minnow_module_llm_guard_llm02_total`. Observe mode leaves blocked/redacted
+  at zero.
+* **Streaming** uses the module's `on_stream` filter for best-effort per-chunk
+  inspection of regex rules (same-length `*` masking for redaction, stream
+  abort for block action); cross-chunk buffering, JSON-aware rewriting,
+  hidden-Unicode and base64 checks are not applied to streamed chunks.
+  Non-streaming buffered JSON receives full inspection.
+* **Limitations**: this is a heuristic rule engine, not an ML classifier or a
+  complete LLM security suite. It partially mitigates selected LLM01/LLM02
+  risks only; combine it with model safety, least-privilege tools, auth,
+  output validation and tuned rules. MCP policy is not an OAuth/authorization
+  server, and the module is not a multi-provider AI gateway router. PII and
+  secret patterns need local tuning. See
+  [`examples/llm-guard/`](../examples/llm-guard/README.md) for a runnable
+  18-case lab comparing direct, enforce and observe listeners.
 
 ### `modsecurity` — optional native libmodsecurity3 bridge
 

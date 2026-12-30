@@ -15,6 +15,7 @@ MODULES := \
   test_tls_hello:test_tls_hello \
   test_request_body:test_request_body \
   waf:waf \
+  llm_guard:llm_guard \
   pkcs11:pkcs11 \
   auth_basic:auth_basic \
   oidc:auth_oidc \
@@ -55,6 +56,7 @@ LIBS_test_stream :=
 LIBS_test_tls_hello :=
 LIBS_test_request_body :=
 LIBS_waf :=
+LIBS_llm_guard :=
 LIBS_pkcs11 := -ldl
 LIBS_auth_basic :=
 LIBS_oidc := -lcrypto

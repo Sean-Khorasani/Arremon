@@ -84,6 +84,9 @@ python3 test/examples_probe.py ./minnow
 sh examples/embedded-waf/scripts/start.sh
 sh examples/embedded-waf/scripts/stop-all.sh
 
+# LLM/MCP guardrail lab: OWASP LLM01/LLM02 + MCP policy matrix, audit, metrics
+sh examples/llm-guard/scripts/probe.sh
+
 # PKCS#11/SoftHSM lab: HSM TLS, manual CA, local ACME, active/passive WAF
 sh examples/pkcs11-hsm/scripts/probe.sh
 
@@ -91,10 +94,16 @@ sh examples/pkcs11-hsm/scripts/probe.sh
 sh examples/third-party-waf/scripts/probe.sh
 ```
 
-The PKCS#11 and third-party WAF probes require OpenSSL 3.5+ tooling, Go for
-the local Pebble ACME CA, the bundled SoftHSM runtime and `pkcs11-tool`; the
-third-party WAF probe also needs or builds `libmodsecurity3` and `libcoraza`.
-These examples are normally run explicitly rather than as part of `make test`.
+The LLM/MCP guardrail probe uses only Python 3, `curl` and `fuser`; it starts
+and stops the mock backend plus direct/enforce/observe listeners, runs the
+18-case matrix (54 expectation checks), verifies blocked requests never reach
+the backend, checks audit JSONL contains no synthetic secrets, verifies
+Prometheus counters and confirms clean shutdown. It is also exercised by the
+release bundle smoke test. The PKCS#11 and third-party WAF probes require
+OpenSSL 3.5+ tooling, Go for the local Pebble ACME CA, the bundled SoftHSM
+runtime and `pkcs11-tool`; the third-party WAF probe also needs or builds
+`libmodsecurity3` and `libcoraza`. These examples are normally run explicitly
+rather than as part of `make test`.
 
 ## Standalone tests and property tests
 
@@ -170,7 +179,7 @@ ports and direct client usage.
 ## Release verification
 
 `scripts/build_releases.sh` (or `make release`) builds four stripped binary
-variants, creates and smoke-tests twelve self-contained example bundles,
+variants, creates and smoke-tests thirteen self-contained example bundles,
 builds full and minimal `.deb`/`.rpm` packages when `dpkg-deb`/`rpmbuild` are
 available, produces zip archives and writes checksums:
 
@@ -182,8 +191,8 @@ Covered release checks include:
 
 - binary CLI, HTTP ranges, gzip, conditional requests, h2c, HTTPS, admin
   control and graceful shutdown for every variant;
-- self-contained bundle start/stop, UI/API, WAF, TLS/HSM/ACME and example
-  lifecycle checks;
+- self-contained bundle start/stop, UI/API, WAF, LLM/MCP guardrail matrix,
+  TLS/HSM/ACME and example lifecycle checks;
 - full package contents (binary, modules, manifests, public headers) and
   minimal package contents (binary, config, man page);
 - `unzip -t` archive integrity and `SHA256SUMS` checksums for archives and

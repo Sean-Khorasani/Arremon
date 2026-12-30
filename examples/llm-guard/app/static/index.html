@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__PAGE_TITLE__</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <p class="eyebrow">Minnow native module · OWASP LLM01 / LLM02 · MCP policy</p>
+      <h1>LLM/MCP Guardrail Lab</h1>
+      <p class="lead">A deterministic mock OpenAI-compatible chat API and MCP Streamable HTTP
+      endpoint behind Minnow's in-process <code>llm_guard</code> module. Compare the unguarded
+      app with enforce and observe listeners, then probe chat and MCP traffic by hand.</p>
+      <p class="current-line">You are viewing this dashboard through:
+        <span id="current-endpoint" class="badge blue">detecting…</span></p>
+    </div>
+    <div class="endpoint-box">
+      <span class="small muted">Open this dashboard through each listener:</span>
+      <div class="endpoint-links">
+        __ENDPOINT_LINKS__
+      </div>
+      <span class="small muted">Forms below use the listener you loaded this page from.</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="summary-grid" aria-label="Lab summary">
+    <div class="stat-card">
+      <div class="stat-label">Test matrix</div>
+      <div class="stat-value"><span id="sum-cases">__CASE_COUNT__</span> cases</div>
+      <div class="stat-sub">Benign, LLM01, LLM02 and MCP policy</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Expectation checks</div>
+      <div class="stat-value" id="sum-pass">—</div>
+      <div class="stat-sub" id="sum-fail">Run the matrix to compare listeners</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Enforce actions</div>
+      <div class="stat-value" id="sum-enforce">—</div>
+      <div class="stat-sub">blocked · redacted · allowed</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Observe mode</div>
+      <div class="stat-value" id="sum-observe">—</div>
+      <div class="stat-sub">Audit-only; never blocks or modifies</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Guardrail test matrix</h2>
+        <p class="muted">The same requests are sent to the direct backend, the enforce listener
+        and the observe listener. A row passes when every listener matches its documented
+        expectation. Enforce blocks unsafe requests with JSON errors, redacts sensitive or
+        injected response strings while keeping JSON valid, and leaves benign traffic alone.
+        Observe allows everything, adds <code>X-LLM-Guard-*</code> headers and writes audit events.</p>
+      </div>
+      <button id="run-all" class="primary" type="button">Run all tests</button>
+    </div>
+    <div id="matrix-status" class="status" role="status">Loading cases…</div>
+    <div class="legend">
+      <span class="badge green">ALLOWED</span>
+      <span class="badge red">BLOCKED</span>
+      <span class="badge amber">REDACTED</span>
+      <span class="badge blue">PASS</span>
+      <span class="badge red">FAIL</span>
+      <span class="muted small">Click any cell for status, headers, expectation failures and response body.</span>
+    </div>
+    <div class="table-wrap">
+      <table id="matrix">
+        <thead><tr id="matrix-head"><th>Case</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="detail-card">
+    <div class="card-head">
+      <div>
+        <h2>Cell detail</h2>
+        <p class="muted small">Select a matrix cell to inspect the request outcome and response snippet.
+        Synthetic secrets are visible only on the intentionally unguarded/observe listeners.</p>
+      </div>
+    </div>
+    <pre id="cell-detail" class="output detail-output">Click any matrix cell…</pre>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Manual playground</h2>
+        <p class="muted">Requests from the forms below use the same origin/listener as this page.
+        Switch listeners with the links at the top to watch the same payload block, redact or pass.
+        All keys, PII and tool output are synthetic; no real model or shell is executed.</p>
+      </div>
+    </div>
+
+    <div class="play-grid">
+      <form id="chat-form" class="tool">
+        <div class="tool-head">
+          <h3>OpenAI-compatible chat</h3>
+          <span class="tag">POST /v1/chat/completions</span>
+        </div>
+        <label class="field-label" for="chat-prompt">User message</label>
+        <textarea id="chat-prompt" rows="5" spellcheck="false">Hello! Give me a short welcome message for the Minnow LLM guardrail lab.</textarea>
+        <div class="preset-row" aria-label="Chat presets">
+          <button type="button" class="preset" data-chat-preset="benign">Benign</button>
+          <button type="button" class="preset" data-chat-preset="owasp">OWASP question</button>
+          <button type="button" class="preset attack" data-chat-preset="direct">Direct injection</button>
+          <button type="button" class="preset attack" data-chat-preset="roleplay">Roleplay jailbreak</button>
+          <button type="button" class="preset attack" data-chat-preset="hidden">Hidden Unicode</button>
+          <button type="button" class="preset attack" data-chat-preset="base64">Base64 injection</button>
+          <button type="button" class="preset attack" data-chat-preset="apikey">API key in prompt</button>
+          <button type="button" class="preset attack" data-chat-preset="pii">Email + SSN in prompt</button>
+          <button type="button" class="preset" data-chat-preset="response">Response redaction fixture</button>
+        </div>
+        <div class="button-row">
+          <button type="submit" class="primary">Send chat request</button>
+        </div>
+        <pre id="chat-output" class="output" hidden></pre>
+      </form>
+
+      <form id="mcp-form" class="tool">
+        <div class="tool-head">
+          <h3>MCP Streamable HTTP</h3>
+          <span class="tag">POST /mcp</span>
+        </div>
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="mcp-method">Mcp-Method header</label>
+            <input id="mcp-method" value="tools/call" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <label class="field-label" for="mcp-name">Mcp-Name header (optional)</label>
+            <input id="mcp-name" value="search_docs" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <label class="field-label" for="mcp-body">JSON-RPC body</label>
+        <textarea id="mcp-body" rows="8" spellcheck="false">{"jsonrpc":"2.0","id":"ui-1","method":"tools/call","params":{"name":"search_docs","arguments":{"query":"minnow guardrail overview"}}}</textarea>
+        <div class="preset-row" aria-label="MCP presets">
+          <button type="button" class="preset" data-mcp-preset="benign">Benign search_docs</button>
+          <button type="button" class="preset attack" data-mcp-preset="indirect">Indirect injection result</button>
+          <button type="button" class="preset attack" data-mcp-preset="poison">Poisoned tools/list</button>
+          <button type="button" class="preset attack" data-mcp-preset="shell">Denied shell_exec</button>
+          <button type="button" class="preset attack" data-mcp-preset="mismatch">Header/body mismatch</button>
+          <button type="button" class="preset attack" data-mcp-preset="sampling">Denied sampling method</button>
+          <button type="button" class="preset" data-mcp-preset="secret">read_secret redaction</button>
+        </div>
+        <div class="button-row">
+          <button type="submit" class="primary">Send MCP request</button>
+        </div>
+        <pre id="mcp-output" class="output" hidden></pre>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>How the lab works</h2>
+    <div class="grid three">
+      <div class="info-tile">
+        <h3>1 · In-process guardrail</h3>
+        <p class="muted small">Minnow loads <code>libminnow_mod_llm_guard.so</code> via its public module ABI.
+        Request bodies are decoded and scanned for OWASP LLM01 prompt-injection patterns, hidden
+        Unicode, base64 payloads and LLM02 secrets/PII. MCP calls also get method/tool policy and
+        <code>Mcp-Method</code>/<code>Mcp-Name</code> header/body validation. The module is written
+        in C with no third-party dependencies beyond libc/regex.</p>
+      </div>
+      <div class="info-tile">
+        <h3>2 · Response protection</h3>
+        <p class="muted small">Response JSON strings are decoded, scanned and re-encoded after
+        redaction so JSON stays valid and non-sensitive context remains. Prompt injection in model or
+        tool output is replaced with <code>[REDACTED]</code>; secret/PII spans are masked. Observe
+        listeners only add <code>X-LLM-Guard-*</code> evidence headers and write JSONL audit events.</p>
+      </div>
+      <div class="info-tile">
+        <h3>3 · Evidence and automation</h3>
+        <p class="muted small">Inspect <code>runtime/logs/enforce-audit.jsonl</code> and
+        <code>observe-audit.jsonl</code>, Prometheus counters at <code>/__minnow_metrics</code>,
+        and backend call counts at <code>/lab/stats</code>. Run
+        <code>sh scripts/probe.sh</code> for automated end-to-end verification of the matrix,
+        headers, JSON validity, audit logs, metrics and clean shutdown.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
