@@ -13,7 +13,8 @@ int mf_gateway_ct_equal(const void *a, size_t alen, const void *b,
     const unsigned char *pa = (const unsigned char *)a;
     const unsigned char *pb = (const unsigned char *)b;
     size_t n = alen < blen ? alen : blen, i;
-    unsigned diff = (unsigned)(alen ^ blen);
+    unsigned diff = (alen != blen) ? 1u : 0u;
+    if (n > 0 && (!pa || !pb)) return 0;
     for (i = 0; i < n; i++) diff |= (unsigned)(pa[i] ^ pb[i]);
     return diff == 0;
 }

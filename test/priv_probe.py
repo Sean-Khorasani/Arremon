@@ -124,9 +124,21 @@ def _userns_maps_required_ids():
     return has(umap, 12345) and has(gmap, 12346)
 
 
+def _userns_ops_available():
+    r = subprocess.run([
+        'unshare', '--user', '-r', '--map-auto', sys.executable, '-c',
+        'import os; os.setgroups([]); os.chroot("/"); os.chdir("/"); '
+        'os.setgid(12346); os.setuid(12345); print("ok")'
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return r.returncode == 0 and 'ok' in r.stdout
+
+
 def main():
     if not _userns_maps_required_ids():
         print('PRIV-SKIP user namespaces unavailable or no subordinate uid/gid range')
+        return 2
+    if not _userns_ops_available():
+        print('PRIV-SKIP user namespace cannot perform setgroups/chroot/setuid')
         return 2
     jail = os.path.join(TMP, 'jail')
     public = os.path.join(jail, 'public')
@@ -171,8 +183,14 @@ def main():
             return 1
         check('namespace-server-started', True)
         r = http_get('/')
+        detail = r[-200:]
+        if not (b'200 OK' in r and b'jail-priv-ok' in r):
+            try:
+                detail = open(os.path.join(TMP, 'srv.log'), errors='replace').read()[-300:]
+            except OSError:
+                pass
         check('chroot-static-served', b'200 OK' in r and b'jail-priv-ok' in r,
-              r[-200:])
+              detail)
 
         procs = proc_list_for(conf)
         master = [x for x in procs if x[2] == '/']

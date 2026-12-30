@@ -630,7 +630,6 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
                 snprintf(rid, sizeof(rid), "%d", it->rule_id);
                 h->resp_header_set(resp, "X-WAF-Rule", rid);
             }
-            modified = 1;
             coraza_free_it(ctx, it);
             ctx->api.process_logging(st->tx);
             ctx->api.free_transaction(st->tx);
@@ -671,7 +670,6 @@ static mf_flow on_response(mf_module *m, mf_site_cfg *cfgp, mf_request *req,
                 snprintf(rid, sizeof(rid), "%d", it->rule_id);
                 h->resp_header_set(resp, "X-WAF-Rule", rid);
             }
-            modified = 1;
             coraza_free_it(ctx, it);
             ctx->api.process_logging(st->tx);
             ctx->api.free_transaction(st->tx);

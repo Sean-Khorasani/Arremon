@@ -85,3 +85,26 @@ to fix before public disclosure.
 - [`docs/ABI.md`](docs/ABI.md)
 - [`docs/papers/security-whitepaper.md`](docs/papers/security-whitepaper.md)
 - [`docs/TESTING.md`](docs/TESTING.md)
+
+## Security response checklist (maintainer)
+
+1. **Acknowledge privately** (do not move details into a public issue).
+   Assign a tracker/private advisory and confirm a private contact channel.
+2. **Triage:** identify affected versions, TLS backend(s), platform, build
+   flags and severity; reproduce in a local/controlled environment with
+   redacted configs. Distinguish documented limitations from security bugs.
+3. **Contain / fix:** prepare a minimal fix with regression test(s); consider
+   whether other branches/releases need backports. Keep changes and details
+   private until coordinated disclosure.
+4. **Verify:** run `make test`, targeted probes (module/WAF/ACME/PKCS#11 as
+   applicable), `sh test/static_analysis.sh`, `sh test/asan_probe.sh` and
+   relevant fuzzers; confirm no unrelated secrets/private keys enter fixtures.
+5. **Release:** tag and publish a fixed release (with release notes and
+   checksums/SBOM), update `CHANGELOG.md`, GitHub Security Advisory and
+   supported-version table. Credit the reporter unless anonymity is requested.
+6. **Disclose:** publish the advisory after users can update, normally within
+   90 days (faster for actively exploited/critical issues). Record lessons
+   learned and add tests/docs so the class of issue stays covered.
+7. **Supply chain check:** for dependency/module issues, verify manifest
+   signatures/keys, SBOMs, release assets and any pinned third-party runtimes;
+   rotate compromised tokens/keys where relevant.
