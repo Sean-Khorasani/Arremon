@@ -54,7 +54,6 @@ jobs:
           expect("Dockerfile", f'org.opencontainers.image.version="{ver}"')
           expect("Dockerfile.full", f'org.opencontainers.image.version="{ver}"')
           expect("Dockerfile.llm-guard", f'org.opencontainers.image.version="{ver}"')
-          expect("docs/papers/arxiv-submission.md", ver)
           tag = os.environ.get("GITHUB_REF", "")
           if tag.startswith("refs/tags/"):
               name = tag[len("refs/tags/"):]

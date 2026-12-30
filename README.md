@@ -283,10 +283,9 @@ python3 scripts/check_docs_links.py
   [`docs/papers/benchmark-report.md`](docs/papers/benchmark-report.md).
 - Papers: [`whitepaper`](docs/papers/whitepaper.md),
   [`security whitepaper`](docs/papers/security-whitepaper.md),
-  [`ABI/WASM paper`](docs/papers/abi-wasm-paper.md),
-  [`artifact appendix`](docs/papers/artifact-appendix.md) and
-  [`arXiv submission notes`](docs/papers/arxiv-submission.md) (owner must
-  submit; no acceptance is claimed). PDFs/HTML exports are built by
+  [`ABI/WASM paper`](docs/papers/abi-wasm-paper.md) and
+  [`artifact appendix`](docs/papers/artifact-appendix.md). No peer review,
+  publication or acceptance is claimed. PDF/HTML exports are built by
   `scripts/build_papers.sh`; `scripts/build_handbook.sh` and
   `scripts/build_docs_package.sh` assemble handbook artifacts.
 
@@ -349,7 +348,6 @@ provenance/SBOM options. A systemd unit is provided in
 | [`docs/BRAND.md`](docs/BRAND.md) | Naming, voice, colors and brand asset usage |
 | [`docs/COMMUNITY.md`](docs/COMMUNITY.md) | Contribution paths, triage and release cadence |
 | [`docs/GOOD_FIRST_ISSUES.md`](docs/GOOD_FIRST_ISSUES.md) | Concrete starter tasks for new contributors |
-| [`docs/LAUNCH-ANALYTICS.md`](docs/LAUNCH-ANALYTICS.md) | Privacy-friendly launch measurement and UTM plan |
 | [`examples/README.md`](examples/README.md) | Example catalog and port map |
 | [`press/README.md`](press/README.md) | Press kit, boilerplate, fact sheet, brand guide and assets |
 | [`man/arremon.8`](man/arremon.8) | Manual page installed by packages |
@@ -366,9 +364,6 @@ provenance/SBOM options. A systemd unit is provided in
 - [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
   [Trademarks](TRADEMARKS.md) · [License](LICENSE) · [Notice](NOTICE) ·
   [Citation](CITATION.cff)
-- Launch playbooks and owner-only handoff checklist are in
-  [`docs/launch/`](docs/launch/owner-handoff.md). External posting/submissions
-  require the owner's accounts; nothing is auto-posted.
 
 ## Scope and constraints
 

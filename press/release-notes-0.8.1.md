@@ -134,7 +134,6 @@ verification details.
 
 ## Links
 
-- Release announcement: [`docs/launch/release-announcement-0.8.1.md`](../docs/launch/release-announcement-0.8.1.md)
 - Changelog: [`CHANGELOG.md`](../CHANGELOG.md)
 - Testing: [`docs/TESTING.md`](../docs/TESTING.md)
 - Benchmarks: [`docs/BENCHMARKS.md`](../docs/BENCHMARKS.md)

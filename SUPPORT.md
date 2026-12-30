@@ -13,8 +13,6 @@ that best matches your question so maintainers can help efficiently.
 - [docs/papers/](docs/papers/) — architecture, security, ABI/WASM and
   benchmark reports
 - [CHANGELOG.md](CHANGELOG.md) — release history
-- [docs/launch/faq-answer-bank.md](docs/launch/faq-answer-bank.md) — common
-  questions
 
 ## Questions and ideas
 

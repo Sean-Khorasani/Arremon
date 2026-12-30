@@ -389,7 +389,11 @@ def main() -> int:
                 ver = version_line([path, "version"])
             else:
                 ver = version_line([path, "--version"])
-            comparators[name] = {"available": True, "path": path, "version": ver}
+            try:
+                disp_path = "./" + str(Path(path).resolve().relative_to(ROOT))
+            except ValueError:
+                disp_path = path
+            comparators[name] = {"available": True, "path": disp_path, "version": ver}
         else:
             comparators[name] = {"available": False, "path": "",
                                  "reason": "not installed / not provided on this host"}
@@ -474,7 +478,7 @@ def main() -> int:
                     parsed = parse_wrk(raw_text)
                     parsed["round"] = r
                     parsed["raw_file"] = raw_file.relative_to(out_dir).as_posix()
-                    cmdline = " ".join([wrk] + wargs[1:])
+                    cmdline = " ".join([os.path.basename(wrk)] + wargs[1:])
                     parsed["command"] = cmdline
                     rounds.append(parsed)
                     print(f"{srv.name:8s} {label:28s} round {r}/{args.rounds}: "

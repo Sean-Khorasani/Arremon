@@ -41,8 +41,9 @@
 
 - Updated all examples, docs, tests, packaging and release scripts for the
   Arremon name and version 0.8.1.
-- Added promotion/publication assets including a static documentation site,
-  Docker/Compose recipes, packaging recipes, technical papers and launch kits.
+- Added public documentation and release tooling including a static
+  documentation website, Docker/Compose recipes, packaging recipes,
+  technical papers and reproducible benchmarks.
 
 ## 0.8
 

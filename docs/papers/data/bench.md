@@ -3,7 +3,7 @@
 Environment: 12th Gen Intel(R) Core(TM) i9-12900K (16 logical CPUs), Linux 6.18.33.1-microsoft-standard-WSL2 x86_64, wrk 4.2.0 [epoll] Copyright (C) 2012 Will Glozer; rounds=3, duration=2s, warmup=1s, workers=1, loopback, logging disabled.
 
 Servers:
-- **arremon**: `/mnt/d/src/minimal_fast_webserver/arremon` — arremon 0.8.1 (TLS: mbedTLS 3.6.5)
+- **arremon**: `./arremon` — arremon 0.8.1 (TLS: mbedTLS 3.6.5)
 - **nginx**: `/usr/sbin/nginx` — nginx version: nginx/1.24.0 (Ubuntu)
 - **caddy**: unavailable (not installed / not provided on this host)
 

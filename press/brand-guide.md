@@ -84,7 +84,7 @@ generated into `website/dist/assets/img/` by `scripts/build_website.py`.
 | `press/assets/guardrail-architecture.svg` | LLM/MCP guardrail diagram | Show enforce/observe/direct listeners and mock backend clearly |
 | `press/assets/screenshots/` | Real screenshots (e.g. llm_guard dashboard) | Synthetic data only; never show real secrets/PII |
 | `press/assets/demo.gif` | Short demo capture | Generated from local example screenshots; synthetic traffic only |
-| `press/assets/founder-headshot.jpg` | Optional founder headshot | Only if the owner supplies one; update `founder-bio.md` |
+| `press/assets/founder-headshot.jpg` | Optional founder headshot | Only if an official bio/headshot is later published |
 
 Logo and usage basics: use the SVG/files unmodified, preserve aspect ratio,
 keep clear space around the lockup (at least the height of the mark), do not

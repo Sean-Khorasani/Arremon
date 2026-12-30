@@ -36,7 +36,7 @@
   "comparators": {
     "arremon": {
       "available": true,
-      "path": "/mnt/d/src/minimal_fast_webserver/arremon",
+      "path": "./arremon",
       "version": "arremon 0.8.1 (TLS: mbedTLS 3.6.5)"
     },
     "nginx": {
@@ -169,7 +169,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-static-1k-keepalive-c1-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 32754.06,
@@ -179,7 +179,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-static-1k-keepalive-c1-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 32850.89,
@@ -189,7 +189,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-static-1k-keepalive-c1-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:45315/small.txt"
         }
       ]
     },
@@ -216,7 +216,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-static-1k-keepalive-c1-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 28112.19,
@@ -226,7 +226,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-static-1k-keepalive-c1-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 29349.29,
@@ -236,7 +236,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-static-1k-keepalive-c1-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t1 -c1 -d2s --latency http://127.0.0.1:36181/small.txt"
         }
       ]
     },
@@ -263,7 +263,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-static-1k-keepalive-c20-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 172892.15,
@@ -273,7 +273,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-static-1k-keepalive-c20-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 169221.63,
@@ -283,7 +283,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-static-1k-keepalive-c20-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/small.txt"
         }
       ]
     },
@@ -310,7 +310,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-static-1k-keepalive-c20-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 102781.23,
@@ -320,7 +320,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-static-1k-keepalive-c20-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 101267.64,
@@ -330,7 +330,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-static-1k-keepalive-c20-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/small.txt"
         }
       ]
     },
@@ -357,7 +357,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-static-1k-keepalive-c100-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 215876.62,
@@ -367,7 +367,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-static-1k-keepalive-c100-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 248611.76,
@@ -377,7 +377,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-static-1k-keepalive-c100-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:45315/small.txt"
         }
       ]
     },
@@ -404,7 +404,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-static-1k-keepalive-c100-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 54832.67,
@@ -414,7 +414,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-static-1k-keepalive-c100-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 102402.96,
@@ -424,7 +424,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-static-1k-keepalive-c100-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c100 -d2s --latency http://127.0.0.1:36181/small.txt"
         }
       ]
     },
@@ -451,7 +451,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-connection-churn-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 94918.87,
@@ -461,7 +461,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-connection-churn-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 95597.74,
@@ -471,7 +471,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-connection-churn-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:45315/small.txt"
         }
       ]
     },
@@ -498,7 +498,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-connection-churn-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 67169.22,
@@ -508,7 +508,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-connection-churn-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 66601.18,
@@ -518,7 +518,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-connection-churn-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Connection: close http://127.0.0.1:36181/small.txt"
         }
       ]
     },
@@ -545,7 +545,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-static-64k-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
         },
         {
           "requests_per_sec": 91712.63,
@@ -555,7 +555,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-static-64k-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
         },
         {
           "requests_per_sec": 88898.15,
@@ -565,7 +565,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-static-64k-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/medium.bin"
         }
       ]
     },
@@ -592,7 +592,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-static-64k-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
         },
         {
           "requests_per_sec": 78361.64,
@@ -602,7 +602,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-static-64k-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
         },
         {
           "requests_per_sec": 76478.47,
@@ -612,7 +612,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-static-64k-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/medium.bin"
         }
       ]
     },
@@ -639,7 +639,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-static-1m-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
         },
         {
           "requests_per_sec": 27349.54,
@@ -649,7 +649,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-static-1m-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
         },
         {
           "requests_per_sec": 27506.28,
@@ -659,7 +659,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-static-1m-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:45315/large.bin"
         }
       ]
     },
@@ -686,7 +686,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-static-1m-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
         },
         {
           "requests_per_sec": 25756.46,
@@ -696,7 +696,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-static-1m-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
         },
         {
           "requests_per_sec": 25174.02,
@@ -706,7 +706,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-static-1m-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
+          "command": "wrk -t4 -c8 -d2s --latency http://127.0.0.1:36181/large.bin"
         }
       ]
     },
@@ -733,7 +733,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-gzip-1k-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 131547.95,
@@ -743,7 +743,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-gzip-1k-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
         },
         {
           "requests_per_sec": 132764.86,
@@ -753,7 +753,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-gzip-1k-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:45315/small.txt"
         }
       ]
     },
@@ -780,7 +780,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-gzip-1k-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 69689.96,
@@ -790,7 +790,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-gzip-1k-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
         },
         {
           "requests_per_sec": 69791.75,
@@ -800,7 +800,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-gzip-1k-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency -H Accept-Encoding: gzip http://127.0.0.1:36181/small.txt"
         }
       ]
     },
@@ -827,7 +827,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-tls-keepalive-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
         },
         {
           "requests_per_sec": 92746.17,
@@ -837,7 +837,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-tls-keepalive-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
         },
         {
           "requests_per_sec": 102011.9,
@@ -847,7 +847,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-tls-keepalive-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:39365/small.txt"
         }
       ]
     },
@@ -874,7 +874,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-tls-keepalive-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
         },
         {
           "requests_per_sec": 77155.36,
@@ -884,7 +884,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-tls-keepalive-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
         },
         {
           "requests_per_sec": 77932.22,
@@ -894,7 +894,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-tls-keepalive-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
+          "command": "wrk -t4 -c20 -d2s --latency https://localhost:42253/small.txt"
         }
       ]
     },
@@ -921,7 +921,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/arremon-reverse-proxy-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
         },
         {
           "requests_per_sec": 60298.69,
@@ -931,7 +931,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/arremon-reverse-proxy-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
         },
         {
           "requests_per_sec": 60222.17,
@@ -941,7 +941,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/arremon-reverse-proxy-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:45315/proxy"
         }
       ]
     },
@@ -968,7 +968,7 @@
           "errors": 0,
           "round": 1,
           "raw_file": "raw/nginx-reverse-proxy-r1.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
         },
         {
           "requests_per_sec": 64505.16,
@@ -978,7 +978,7 @@
           "errors": 0,
           "round": 2,
           "raw_file": "raw/nginx-reverse-proxy-r2.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
         },
         {
           "requests_per_sec": 64857.73,
@@ -988,7 +988,7 @@
           "errors": 0,
           "round": 3,
           "raw_file": "raw/nginx-reverse-proxy-r3.txt",
-          "command": "/home/shahin/.local/bin/wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
+          "command": "wrk -t4 -c20 -d2s --latency http://127.0.0.1:36181/proxy"
         }
       ]
     }

@@ -29,7 +29,7 @@ top of `scripts/build_website.py`.
 - `index.html` — landing page with pitch, features, quickstart, guardrail lab,
   architecture, benchmark chart, tutorials/comparisons/blog highlights and
   distribution links.
-- `docs/` — all `docs/*.md` reference pages, launch playbooks and collections.
+- `docs/` — all `docs/*.md` reference pages and collections.
 - `tutorials/`, `comparisons/`, `blog/`, `papers/` — index and article pages
   from the corresponding `docs/` subdirectories.
 - `examples/` — index and per-example pages from `examples/*/README.md`.

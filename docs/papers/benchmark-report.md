@@ -174,6 +174,6 @@ No errors were recorded by `wrk` (socket or non-2xx) in any measured round.
   recorded as unavailable and never fabricated.
 
 This report intentionally avoids a "winner" claim beyond the observed local
-table. Benchmark claims in launch or press material should cite this report
+table. Benchmark claims in announcements or press material should cite this report
 with its environment and limitations; the project welcomes independent
 reproduction with `scripts/bench_compare.py`.

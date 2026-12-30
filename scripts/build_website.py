@@ -496,7 +496,6 @@ DIR_ROUTES = {
     "docs/tutorials": "tutorials/",
     "docs/comparisons": "comparisons/",
     "docs/papers": "papers/",
-    "docs/launch": "docs/launch/",
     "examples": "examples/",
     "press": "press/",
     "community": "community/",
@@ -534,7 +533,7 @@ class Site:
                 add(rel, "doc", "docs")
             for folder, kind, section in (("blog", "blog", "blog"), ("tutorials", "tutorial", "tutorials"),
                                           ("comparisons", "comparison", "comparisons"),
-                                          ("papers", "paper", "papers"), ("launch", "launch", "launch")):
+                                          ("papers", "paper", "papers")):
                 d = ROOT / "docs" / folder
                 if d.is_dir():
                     for p in sorted(d.glob("*.md")):
@@ -571,8 +570,6 @@ class Site:
                 return f"comparisons/{stem}/"
             if folder == "papers":
                 return f"papers/{stem}/"
-            if folder == "launch":
-                return f"docs/launch/{stem}/"
         if rel == "press/README.md":
             return "press/"
         if rel.startswith("press/"):
@@ -1014,7 +1011,7 @@ class Builder:
         for route, page in sorted(s.pages.items()):
             if page.kind == "root" and page.src_rel == "README.md":
                 continue  # home is custom
-            if route in ("docs/", "blog/", "tutorials/", "comparisons/", "papers/", "examples/", "press/", "docs/launch/") and page.src_rel.endswith("README.md"):
+            if route in ("docs/", "blog/", "tutorials/", "comparisons/", "papers/", "examples/", "press/") and page.src_rel.endswith("README.md"):
                 # root README pages handled by custom index builders below, except press/examples which include markdown
                 pass
             s.render_page(page)
@@ -1276,7 +1273,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
             ("Protocols, security & PKI", ["ABI", "WASM", "ACME", "OPERATIONS", "SECURITY-REPORTING"]),
             ("Testing & performance", ["TESTING", "BENCHMARKS", "COVERAGE"]),
             ("Project & community", ["BRAND", "COMMUNITY", "GOOD_FIRST_ISSUES", "MIGRATION-MINNOW",
-                                       "COMPARISONS", "LAUNCH-ANALYTICS"]),
+                                       "COMPARISONS"]),
         ]
         by_stem = {Path(p.src_rel).stem: p for p in doc_pages}
         used = set()
@@ -1294,7 +1291,6 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
         if rest:
             groups_html += ('<section class="section tight"><h2>More guides</h2><div class="card-grid">' +
                             "".join(self.page_card("docs/", p.route, p.title, p.summary) for p in rest) + "</div></section>")
-        launch_pages = sorted([p for p in s.pages.values() if p.kind == "launch"], key=lambda p: p.route)
         content = f'''<div class="page-head"><div class="breadcrumbs"><a href="{self.rel('docs/', '')}">Home</a> / Docs</div>
 <h1>Documentation</h1><p class="lead">Reference, operations, modules, security and project guides for Arremon {VERSION}.</p></div>
 <div class="section-inner">{groups_html}
@@ -1304,16 +1300,8 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
 {self.page_card("docs/", "papers/", "Papers & reports", "Technical whitepaper, security whitepaper, ABI/WASM paper, benchmark report and artifact appendix.")}
 {self.page_card("docs/", "examples/", "Examples", "22 runnable local projects from core-only static serving to WAF, HSM, WASM and LLM guardrails.")}
 </div></section>
-<section class="section tight"><h2>Launch playbooks</h2><div class="card-grid">
-{''.join(self.page_card("docs/", p.route, p.title, p.summary) for p in launch_pages)}
-</div></section>
 </div>'''
         self.write_page("docs/", "Documentation", "Arremon documentation index: configuration, architecture, modules, operations, security, testing and benchmarks.", content, section="docs")
-        # docs/launch index
-        launch_html = f'''<div class="page-head"><div class="breadcrumbs"><a href="{self.rel('docs/launch/', '')}">Home</a> / <a href="{self.rel('docs/launch/', 'docs/')}">Docs</a> / Launch playbooks</div>
-<h1>Launch Playbooks</h1><p class="lead">Prepared launch and owner-handoff materials. External posting requires owner accounts and judgment; nothing here is auto-posted.</p></div>
-<div class="section-inner"><div class="card-grid">{''.join(self.page_card("docs/launch/", p.route, p.title, p.summary) for p in launch_pages)}</div></div>'''
-        self.write_page("docs/launch/", "Launch playbooks", "Arremon launch planning and owner handoff materials.", launch_html, section="docs")
 
         # Blog index
         posts = sorted([p for p in s.pages.values() if p.kind == "blog"], key=lambda p: (p.date, p.title), reverse=True)
@@ -1412,11 +1400,10 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
         crumbs = [f'<a href="{rel("")}">Home</a>']
         section_route = {
             "blog": "blog/", "tutorial": "tutorials/", "comparison": "comparisons/", "paper": "papers/",
-            "doc": "docs/", "example": "examples/", "press": "press/", "launch": "docs/launch/",
+            "doc": "docs/", "example": "examples/", "press": "press/",
         }.get(p.kind, "docs/")
         section_name = {"blog": "Blog", "tutorial": "Tutorials", "comparison": "Comparisons",
-                        "paper": "Papers", "doc": "Docs", "example": "Examples", "press": "Press",
-                        "launch": "Launch"}.get(p.kind, "Docs")
+                        "paper": "Papers", "doc": "Docs", "example": "Examples", "press": "Press"}.get(p.kind, "Docs")
         crumbs.append(f'<a href="{rel(section_route)}">{section_name}</a>')
         crumbs.append(f'<span>{html.escape(p.title)}</span>')
         meta_bits = []
@@ -1438,7 +1425,7 @@ sh examples/llm-guard/scripts/probe.sh</code></pre></div>
     def render_docs_pages(self) -> None:
         s = self.site
         for p in s.pages.values():
-            if p.kind in ("doc", "launch"):
+            if p.kind == "doc":
                 content = self.wrap_content(p)
                 self.write_page(p.route, p.title, p.summary or p.title, content,
                                 section="docs", toc=p.headings, page=p)
@@ -1576,7 +1563,6 @@ sh scripts/verify_release.sh release</code></pre></section>
         # custom pages not backed by Page
         custom = {
             "docs/": ("Documentation", "Arremon documentation index."),
-            "docs/launch/": ("Launch playbooks", "Arremon launch planning and owner handoff materials."),
             "blog/": ("Blog", "Arremon engineering blog."),
             "tutorials/": ("Tutorials", "Arremon cookbook tutorials."),
             "comparisons/": ("Comparisons", "Arremon comparisons and migration guides."),
@@ -1590,7 +1576,7 @@ sh scripts/verify_release.sh release</code></pre></section>
             routes.setdefault(r, (t, d, DEFAULT_DATE))
         # Ensure page-backed route metadata aligns with generated pages
         for p in pages:
-            if p.route in ("examples/", "press/") or p.kind in ("root", "doc", "blog", "tutorial", "comparison", "paper", "example", "launch", "press"):
+            if p.route in ("examples/", "press/") or p.kind in ("root", "doc", "blog", "tutorial", "comparison", "paper", "example", "press"):
                 routes[p.route] = (p.title, p.summary, p.date)
 
         # sitemap

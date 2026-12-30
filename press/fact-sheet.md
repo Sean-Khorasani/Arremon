@@ -15,7 +15,7 @@ Current as of Arremon 0.8.1 (2026-12-30). For the canonical reference, see
 | Primary platform | Linux (epoll, nonblocking sockets, `sendfile`) |
 | Repository | <https://github.com/Sean-Khorasani/Arremon> |
 | Website | <https://sean-khorasani.github.io/Arremon/> (source in `website/`) |
-| Contact | See [`contact.md`](contact.md) (owner placeholders) |
+| Contact | GitHub issues/discussions (see [`SUPPORT.md`](../SUPPORT.md)); private security reports via [`SECURITY.md`](../SECURITY.md) |
 
 Arremon is a compact, event-driven web server and reverse proxy. It is built
 as a small single binary with no application runtime dependency, plus optional
@@ -93,9 +93,10 @@ The 13 self-contained 0.8.1 example bundles are: `static-site`, `core-only`,
 The four binary variants are: static mbedTLS 3.6.5, dynamic OpenSSL 3.0.13,
 dynamic OpenSSL 4.1.1, and dynamic OpenSSL 4.1.1 with zlib. The release build
 also produces full/minimal Debian and RPM packages when packaging tools are
-available, plus `SHA256SUMS` covering archives and packages. `make release`
-writes these to the git-ignored `release/` directory; the owner uploads them
-to the GitHub release. Release verification is documented in
+available, plus `SHA256SUMS` covering archives and packages, and a combined
+CycloneDX SBOM with its checksum sidecar. `make release` writes artifacts to
+the git-ignored `release/` directory; published downloads and checksums are on
+the GitHub Releases page. Release verification is documented in
 [`docs/TESTING.md`](../docs/TESTING.md#release-verification).
 
 ## Testing and benchmarks
@@ -145,4 +146,3 @@ to the GitHub release. Release verification is documented in
 - WebAssembly host: [`docs/WASM.md`](../docs/WASM.md)
 - ACME and PKI: [`docs/ACME.md`](../docs/ACME.md)
 - Containers: [`docs/DOCKER.md`](../docs/DOCKER.md)
-- Launch materials: [`docs/launch/`](../docs/launch/)

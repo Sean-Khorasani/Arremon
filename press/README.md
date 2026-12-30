@@ -1,9 +1,8 @@
 # Arremon Press Kit
 
 This directory contains reusable, factual materials for writing about Arremon.
-Facts reflect Arremon 0.8.1 (2026-12-30). Before publishing, fill every
-`[OWNER: ...]` placeholder. Brand assets are generated under `press/assets/`
-(see [`brand-guide.md`](brand-guide.md)).
+Facts reflect Arremon 0.8.1 (2026-12-30). Brand assets are generated under
+`press/assets/` (see [`brand-guide.md`](brand-guide.md)).
 
 ## Quick facts
 
@@ -15,7 +14,7 @@ Facts reflect Arremon 0.8.1 (2026-12-30). Before publishing, fill every
 | License | Apache License 2.0 |
 | Repository | <https://github.com/Sean-Khorasani/Arremon> |
 | Website | <https://sean-khorasani.github.io/Arremon/> (published from `website/`) |
-| Contact | See [`contact.md`](contact.md) (owner placeholders) |
+| Contact | GitHub issues/discussions (see [`SUPPORT.md`](../SUPPORT.md)); private security reports via [`SECURITY.md`](../SECURITY.md) |
 
 Core capabilities include HTTP/1.1, HTTP/2, HTTP/3 over QUIC, TLS 1.2/1.3
 with mbedTLS or OpenSSL backends, FastCGI, WebSocket/SSE, API gateway
@@ -29,10 +28,8 @@ LLM02 risks plus MCP policy.
 |---|---|
 | [`boilerplate.md`](boilerplate.md) | 25-, 50- and 100-word descriptions |
 | [`fact-sheet.md`](fact-sheet.md) | Detailed facts, features, release contents and limitations |
-| [`founder-bio.md`](founder-bio.md) | Bio templates with owner placeholders (not filled in) |
 | [`brand-guide.md`](brand-guide.md) | Press edition of naming, voice, colors, logo and asset guidance (canonical: [`docs/BRAND.md`](../docs/BRAND.md)) |
 | [`release-notes-0.8.1.md`](release-notes-0.8.1.md) | 0.8.1 release notes, including the Minnow rename |
-| [`contact.md`](contact.md) | Contact placeholders and project links |
 
 ## Assets
 
