@@ -10,7 +10,7 @@ name = "arremon_wasmtime"
 crate-type = ["cdylib"]
 
 [dependencies]
-wasmtime = { version = "=49.0.7", default-features = false, features = [
+wasmtime = { version = "=52.0.1", default-features = false, features = [
     "cranelift",
     "runtime",
     "component-model",
