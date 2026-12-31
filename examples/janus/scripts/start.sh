@@ -96,6 +96,7 @@ launch_janus() {
             JANUS_COMMAND_SIGNING_KEY_FILE="$SIGN_FILE" \
             JANUS_JWT_SECRET_FILE="$JWT_FILE" \
             JANUS_ADMIN_PASSWORD_FILE="$ADMIN_PASSWORD_FILE" \
+            JANUS_ALLOW_INSECURE_GRPC=true \
             JANUS_UI_DIR="$UI_DIR" \
             JANUS_CORS_ORIGIN="https://localhost:${ARREMON_HTTPS_PORT},https://127.0.0.1:${ARREMON_HTTPS_PORT}" \
             JANUS_API_RATE_LIMIT_PER_MIN="$JANUS_API_RATE_LIMIT_PER_MIN" \
