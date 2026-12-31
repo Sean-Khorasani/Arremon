@@ -66,7 +66,7 @@ int slice_ieq(Slice a, const char *text) {
  * instead of ~20 slice_ieq() probes for every request header. */
 enum {
     HK_OTHER = 0,
-    HK_HOST, HK_RANGE, HK_EXPECT, HK_PRAGMA, HK_REFERER,
+    HK_HOST, HK_RANGE, HK_EXPECT, HK_PRAGMA, HK_REFERER, HK_UPGRADE,
     HK_IF_MATCH, HK_IF_RANGE, HK_PRIORITY,
     HK_CONNECTION, HK_USER_AGENT,
     HK_CONTENT_TYPE, HK_X_REQUEST_ID, HK_CACHE_CONTROL, HK_IF_NONE_MATCH,
@@ -99,6 +99,7 @@ static int header_kind(const char *p, size_t n) {
         break;
     case 7:
         if (header_lit_eq(p, "referer")) return HK_REFERER;
+        if (header_lit_eq(p, "upgrade")) return HK_UPGRADE;
         break;
     case 8:
         if (header_lit_eq(p, "if-match")) return HK_IF_MATCH;
@@ -140,7 +141,8 @@ static int header_kind(const char *p, size_t n) {
     return HK_OTHER;
 }
 
-static void connection_tokens(Slice value, int *do_close, int *keep_alive) {
+static void connection_tokens(Slice value, int *do_close, int *keep_alive,
+                              int *has_upgrade) {
     size_t i = 0;
     while (i < value.n) {
         size_t start, end;
@@ -160,6 +162,9 @@ static void connection_tokens(Slice value, int *do_close, int *keep_alive) {
         else if (end - start == 10 &&
                  slice_ieq((Slice){value.p + start, 10}, "keep-alive"))
             *keep_alive = 1;
+        else if (end - start == 7 &&
+                 slice_ieq((Slice){value.p + start, 7}, "upgrade"))
+            *has_upgrade = 1;
     }
 }
 
@@ -413,7 +418,7 @@ static int http_parse_headers_only(HttpRequest *r, const char *data,
     const char *line_end, *p, *limit;
     size_t content_length = 0;
     unsigned header_count = 0;
-    int have_host = 0, have_length = 0, have_te = 0, have_cc = 0, pragma_nc = 0, close = 0, keep_alive = 0, have_ae = 0;
+    int have_host = 0, have_length = 0, have_te = 0, have_cc = 0, pragma_nc = 0, close = 0, keep_alive = 0, have_ae = 0, conn_upgrade = 0;
     memset(r, 0, sizeof(*r));
     end = mf_header_end(data, len < max_header + 1 ? len : max_header + 1);
     if (end < 0) return len > max_header ? 431 : 1;
@@ -504,7 +509,10 @@ static int http_parse_headers_only(HttpRequest *r, const char *data,
             if (contains_token(value, "no-cache")) pragma_nc = 1;
             break;
         case HK_CONNECTION:
-            connection_tokens(value, &close, &keep_alive);
+            connection_tokens(value, &close, &keep_alive, &conn_upgrade);
+            break;
+        case HK_UPGRADE:
+            if (!r->upgrade.p) r->upgrade = value;
             break;
         case HK_IF_NONE_MATCH:
             r->if_none_match = value;
@@ -595,6 +603,8 @@ static int http_parse_headers_only(HttpRequest *r, const char *data,
     if (have_te && have_length) return 400; /* RFC 9112 §6.3 TE+CL -> 400 */
     if (pragma_nc && !have_cc) r->cache_no_cache = 1; /* Pragma only w/o Cache-Control */
     if (!r->minor && (r->chunked || r->expect_continue)) return 400;
+    if (r->minor && conn_upgrade && r->upgrade.p && r->upgrade.n)
+        r->is_upgrade = 1;
     r->keep_alive = r->minor ? !close : keep_alive && !close;
     *content_length_out = content_length;
     return 0;

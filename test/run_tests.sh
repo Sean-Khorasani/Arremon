@@ -411,6 +411,14 @@ print(r.split(b"\r\n",1)[0].decode("latin1"))')
 kill $DOWN_PID 2>/dev/null || true
 check "ws backend down -> 502" "HTTP/1.1 502 Bad Gateway" "$DOWNRES"
 
+# --- proxy route HTTP Upgrade / WebSocket pass-through -------------------------
+WSUP_OUT=$TMP/ws_upgrade_probe.out
+if timeout 120 python3 test/ws_upgrade_probe.py "$WS" >"$WSUP_OUT" 2>&1; then
+    ok "proxy route WebSocket/Upgrade pass-through ($(grep -c '^PASS' "$WSUP_OUT") probe checks)"
+else
+    bad "proxy route WebSocket/Upgrade pass-through: $(tail -1 "$WSUP_OUT")"
+fi
+
 # --- SSE streaming passthrough (real chunked backend, live de-chunking) --------
 SSE_OUT=$TMP/sse_probe.out
 if python3 test/sse_probe.py 127.0.0.1 18080 >"$SSE_OUT" 2>&1; then

@@ -25,6 +25,7 @@ static const char ws_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 struct WsTunnel {
     const MfClient *client; /* server-owned client sink/source (plain/TLS) */
     int bfd;
+    MfTlsClient *tc; /* optional upstream TLS transport (adopted upgrade) */
     int connected;  /* backend connect() completed */
     int head_started; /* some bytes of the 101 response reached the client */
     int ready;      /* 101 response flushed to the client */
@@ -308,8 +309,32 @@ WsTunnel *ws_create_h2(const Route *route, Slice target,
     return ws;
 }
 
+WsTunnel *ws_adopt_upgrade(int fd, MfTlsClient *tc, const MfClient *client,
+                           const char *head, size_t head_len,
+                           const char *pending, size_t pending_len) {
+    WsTunnel *ws;
+    if (fd < 0 || !client) return NULL;
+    ws = calloc(1, sizeof(*ws));
+    if (!ws) return NULL;
+    ws->bfd = -1;
+    if (head_len && buffer_append(&ws->head, head, head_len)) {
+        ws_destroy(ws);
+        return NULL;
+    }
+    if (pending_len && buffer_append(&ws->b2c, pending, pending_len)) {
+        ws_destroy(ws);
+        return NULL;
+    }
+    ws->client = client;
+    ws->bfd = fd;
+    ws->tc = tc;
+    ws->connected = 1;
+    return ws;
+}
+
 void ws_destroy(WsTunnel *ws) {
     if (!ws) return;
+    if (ws->tc) { mf_tls_client_free(ws->tc); ws->tc = NULL; }
     if (ws->bfd >= 0) close(ws->bfd);
     buffer_free(&ws->preamble);
     buffer_free(&ws->head);
@@ -456,6 +481,10 @@ int ws_want_backend(const WsTunnel *ws) {
     if (ws->ready &&
         (ws->c2b.len || (ws->filtered && ws->in_c2b.len >= 2)))
         want |= WS_EV_WRITE;
+    if (ws->ready && ws->tc) {
+        if (mf_tls_client_want_read(ws->tc)) want |= WS_EV_READ;
+        if (mf_tls_client_want_write(ws->tc)) want |= WS_EV_WRITE;
+    }
     return want;
 }
 
@@ -511,16 +540,23 @@ static int flush_head(WsTunnel *ws) {
     return 0;
 }
 
+static ssize_t ws_write_backend(WsTunnel *ws, const char *data, size_t len) {
+    if (ws->tc) return mf_tls_client_write(ws->tc, data, len);
+    return write(ws->bfd, data, len);
+}
+
 static int flush_c2b(WsTunnel *ws) {
     for (;;) {
         while (ws->ready && ws->c2b.len) {
-            ssize_t n = write(ws->bfd, ws->c2b.data, ws->c2b.len);
+            ssize_t n = ws_write_backend(ws, ws->c2b.data, ws->c2b.len);
             if (n > 0) {
                 memmove(ws->c2b.data, ws->c2b.data + n,
                         ws->c2b.len - (size_t)n);
                 ws->c2b.len -= (size_t)n;
                 continue;
             }
+            if (n == 0 && ws->tc) return 0;
+            if (n < 0 && ws->tc) return -1;
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
             return -1;
@@ -576,7 +612,21 @@ static int read_backend(WsTunnel *ws) {
             if (!room) break;
             if (want > room) want = room;
         }
-        n = read(ws->bfd, tmp, want);
+        if (ws->tc) {
+            int r = mf_tls_client_read(ws->tc, tmp, (int)want);
+            if (r == 0) break;        /* would block */
+            if (r == -2) {            /* clean EOF */
+                ws->finished = 1;
+                break;
+            }
+            if (r < 0) {
+                ws->finished = 1;
+                break;
+            }
+            n = r;
+        } else {
+            n = read(ws->bfd, tmp, want);
+        }
         if (n > 0) {
             if (ws->filtered) {
                 if (buffer_append(&ws->in_b2c, tmp, (size_t)n) ||
@@ -596,6 +646,10 @@ static int read_backend(WsTunnel *ws) {
             continue;
         }
         if (n == 0) {
+            ws->finished = 1;
+            break;
+        }
+        if (ws->tc) {
             ws->finished = 1;
             break;
         }

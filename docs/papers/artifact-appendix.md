@@ -22,7 +22,7 @@ This appendix describes the Arremon software artifact: its contents, environment
 | `modules/` | First-party optional modules: `waf`, `llm_guard`, `pkcs11`, `acme`, auth modules, WAF bridges, codecs, cache/session/upstream providers, WebAssembly host, and test fixtures |
 | `sdk/` | `wit/arremon-filter.wit`, Rust component template, JavaScript workflow outline and SDK documentation |
 | `docs/` | Architecture, configuration, module, ABI, WASM, operations, ACME, testing, benchmark documentation and these papers |
-| `examples/` | Twenty-two runnable examples, including `core-only`, `with-modules`, `proxy-pool-cache`, `llm-guard`, `pkcs11-hsm`, `third-party-waf` and `zero_downtime_reload` |
+| `examples/` | Twenty-three runnable examples, including `core-only`, `with-modules`, `proxy-pool-cache`, `llm-guard`, `janus`, `pkcs11-hsm`, `third-party-waf` and `zero_downtime_reload` |
 | `test/` | Integration/protocol probes, fuzzers, fixtures, property tests, sanitizer/static-analysis scripts and the QA runner |
 | `scripts/` | Release builder, packaging, SBOM generator, manifest signer, ACME provisioning, systemd unit |
 | `bench/`, `docs/BENCHMARKS.md` | Benchmark harnesses, baseline metadata and documented methodology/results |
@@ -35,7 +35,7 @@ Entry documentation: [`README.md`](../../README.md), [`docs/ARCHITECTURE.md`](..
 - **Main tests/examples:** Python 3, Node.js, `curl`, OpenSSL CLI, `fuser` and free loopback ports (the main suite starts at 18080); unavailable optional dependencies are detected and explicitly skipped.
 - **Optional modules/WASM:** module libraries (for example `libpcre2-dev`, OpenSSL headers); Rust/Cargo plus `wasm32-wasip2`/`wasm32-unknown-unknown` targets for `make module-wasmtime`.
 - **Optional hardening/release:** Clang, Valgrind, GCC ThreadSanitizer and OpenSSL headers; `dpkg-deb`/`rpmbuild` for packages.
-- **Example-specific:** `examples/llm-guard` needs only Python 3 stdlib, `curl` and `fuser`; `examples/pkcs11-hsm` requires OpenSSL 3.5+ tooling, Go for local Pebble ACME, `pkcs11-tool` and the bundled SoftHSM 2.7.0 PKCS#11 simulator; `examples/third-party-waf` additionally needs or builds `libmodsecurity3` and `libcoraza`. SoftHSM is a PKCS#11 crypto simulator, not hardware; operators may substitute a market HSM exposing a PKCS#11 shared library, such as SafeNet/Gemalto Luna, Bull/Eviden or Utimaco, after adapting paths, tokens and PINs.
+- **Example-specific:** `examples/llm-guard` needs only Python 3 stdlib, `curl` and `fuser`; `examples/pkcs11-hsm` requires OpenSSL 3.5+ tooling, Go for local Pebble ACME, `pkcs11-tool` and the bundled SoftHSM 2.7.0 PKCS#11 simulator; `examples/third-party-waf` additionally needs or builds `libmodsecurity3` and `libcoraza`; `examples/janus` requires the separate Janus CryptoBOM checkout plus Go, Node.js/Docker (or PostgreSQL) and optional SoftHSM2 for its PKCS#11 mode. SoftHSM is a PKCS#11 crypto simulator, not hardware; operators may substitute a market HSM exposing a PKCS#11 shared library, such as SafeNet/Gemalto Luna, Bull/Eviden or Utimaco, after adapting paths, tokens and PINs.
 
 ## 3. Build and Test Commands
 

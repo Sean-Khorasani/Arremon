@@ -1,0 +1,26 @@
+# Rendered by examples/janus/scripts/render-conf.py -- contains a generated demo
+# signing key, so the runtime copy is chmod 600 and never committed.
+controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_GRPC_PORT_1@"
+http_controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_HTTP_PORT_1@"
+execution_mode = "passive"
+cache_path = "@RUNTIME@/agent/agent.sqlite3"
+host_uuid_path = "@RUNTIME@/agent/host-id"
+report_path = "@RUNTIME@/agent/report.html"
+sarif_path = "@RUNTIME@/agent/report.sarif"
+scan_interval_seconds = 900
+max_file_bytes = 2097152
+max_binary_bytes = 16777216
+command_signing_key = "@COMMAND_SIGNING_KEY@"
+scan_roots = ["@AGENT_SCAN_ROOT@"]
+exclude_dirs = [".git", "target", "node_modules", "dist", ".venv", "__pycache__"]
+network_targets = []
+enable_runtime_discovery = false
+enable_process_memory_scraping = false
+enable_plugin_discovery = false
+enable_active_tls_probing = false
+plugin_dirs = []
+
+[active]
+allowed_services = ["nginx", "apache", "ssh", "windows-trust-store", "windows-schannel-policy"]
+allowed_config_roots = ["@AGENT_SCAN_ROOT@"]
+backup_dir = "@RUNTIME@/agent/backups"

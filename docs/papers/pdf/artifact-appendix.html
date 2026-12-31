@@ -286,9 +286,9 @@ testing, benchmark documentation and these papers</td>
 </tr>
 <tr>
 <td><code>examples/</code></td>
-<td>Twenty-two runnable examples, including <code>core-only</code>,
+<td>Twenty-three runnable examples, including <code>core-only</code>,
 <code>with-modules</code>, <code>proxy-pool-cache</code>,
-<code>llm-guard</code>, <code>pkcs11-hsm</code>,
+<code>llm-guard</code>, <code>janus</code>, <code>pkcs11-hsm</code>,
 <code>third-party-waf</code> and <code>zero_downtime_reload</code></td>
 </tr>
 <tr>
@@ -334,10 +334,13 @@ needs only Python 3 stdlib, <code>curl</code> and <code>fuser</code>;
 local Pebble ACME, <code>pkcs11-tool</code> and the bundled SoftHSM
 2.7.0 PKCS#11 simulator; <code>examples/third-party-waf</code>
 additionally needs or builds <code>libmodsecurity3</code> and
-<code>libcoraza</code>. SoftHSM is a PKCS#11 crypto simulator, not
-hardware; operators may substitute a market HSM exposing a PKCS#11
-shared library, such as SafeNet/Gemalto Luna, Bull/Eviden or Utimaco,
-after adapting paths, tokens and PINs.</li>
+<code>libcoraza</code>; <code>examples/janus</code> requires the
+separate Janus CryptoBOM checkout plus Go, Node.js/Docker (or
+PostgreSQL) and optional SoftHSM2 for its PKCS#11 mode. SoftHSM is a
+PKCS#11 crypto simulator, not hardware; operators may substitute a
+market HSM exposing a PKCS#11 shared library, such as SafeNet/Gemalto
+Luna, Bull/Eviden or Utimaco, after adapting paths, tokens and
+PINs.</li>
 </ul>
 <h2 id="build-and-test-commands">3. Build and Test Commands</h2>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Core build (stripped by default; KEEP_SYMBOLS=1 retains symbols)</span></span>

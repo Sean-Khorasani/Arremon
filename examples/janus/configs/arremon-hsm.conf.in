@@ -1,0 +1,52 @@
+# Rendered by examples/janus/scripts/render-conf.py -- edit the template, not
+# the runtime copy. Same front door as arremon.conf.in, but the TLS private key
+# stays in a SoftHSM/PKCS#11 token (requires the OpenSSL-backend Arremon build
+# and the pkcs11 module).
+workers @ARREMON_WORKERS@
+max_connections 4096
+admin_listen @ADMIN_SOCK@
+shutdown_grace 5
+log_level info
+log_format common
+log_file @LOG_DIR@/arremon-access.log
+header_timeout 15
+body_timeout 60
+backend_timeout 60
+keepalive_timeout 75
+send_timeout 60
+health_check_interval 2
+health_check_failures 1
+health_check_cooldown 5
+gzip 1
+gzip_level 6
+cache_size 16m
+cache_file_max 256k
+cache_entries 1024
+cache_revalidate 1
+cache_max_age 3600
+
+module_dir @ARREMON_MODULE_DIR@
+module pkcs11 {
+    library @HSM_LIBRARY@
+    token @HSM_TOKEN@
+    pin_file @HSM_PIN_FILE@
+}
+
+server {
+    tls_listen @JANUS_BIND@:@ARREMON_HTTPS_PORT@
+    server_name localhost
+    server_name 127.0.0.1
+    root @UI_DIR@
+    index index.html
+    try_files /index.html
+    health_path /__arremon_health
+    metrics_path /__arremon_metrics
+    tls_cert @TLS_CERT@
+    tls_key @TLS_KEY@
+    tls_min_version 1.2
+    tls_alpn http/1.1
+    tls_tickets 1
+
+    proxy /api @JANUS_BIND@:@JANUS_HTTP_PORT_1@
+    proxy /api @JANUS_BIND@:@JANUS_HTTP_PORT_2@
+}

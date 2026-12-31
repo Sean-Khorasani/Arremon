@@ -35,7 +35,7 @@ LLM01/LLM02 + MCP guardrail lab.
 | **Protocols** | HTTP/1.1, HTTP/2 (h2/h2c, RFC 9218 priorities, RFC 8441 WebSocket), HTTP/3 over QUIC v1, WebSocket, SSE streaming, WebTransport draft-17 |
 | **Static delivery** | Bounded in-memory cache, `sendfile()` and HTTP/2/3 streaming, byte ranges, conditional requests, precompressed sidecars, RFC 9842 dictionary transport |
 | **Compression** | Built-in gzip/DEFLATE; optional dynamic Brotli/Zstandard through modules; precompressed `.br`/`.zst`/`.gz` sidecars |
-| **Application offload** | HTTP(S) reverse proxy, HTTP/2 (`h2c`) upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels, SSE passthrough, route mirroring |
+| **Application offload** | HTTP(S) reverse proxy with WebSocket/Upgrade pass-through, HTTP/2 (`h2c`) upstreams, FastCGI, module-provided SCGI/uWSGI/AJP, WebSocket tunnels, SSE passthrough, route mirroring |
 | **API gateway** | API keys, per-IP/API-key/client rate limits, HMAC-SHA256 request signing with replay protection, request/response header and body transforms |
 | **LLM/MCP guardrails** | Native `llm_guard` module: OWASP LLM01 prompt-injection rules, LLM02 sensitive-data redaction with valid JSON, MCP method/tool/header policy, enforce/observe modes, audit JSONL and metrics |
 | **TLS and PKI** | Vendored mbedTLS or OpenSSL backends, SNI, ALPN, mTLS/CRL, OCSP stapling, ML-KEM and ML-DSA, ECH, certificate compression, ACME HTTP-01, HSM/PKCS#11 external keys |
@@ -234,24 +234,25 @@ References: [`docs/MODULES.md`](docs/MODULES.md),
 
 ## Examples and tutorials
 
-Twenty-two runnable examples live under [`examples/`](examples/README.md), each
+Twenty-three runnable examples live under [`examples/`](examples/README.md), each
 with a README, configuration and start/stop scripts. Recommended entry points:
 [`core-only`](examples/core-only/README.md),
 [`with-modules`](examples/with-modules/README.md),
 [`proxy-pool-cache`](examples/proxy-pool-cache/README.md),
 [`embedded-waf`](examples/embedded-waf/README.md),
 [`llm-guard`](examples/llm-guard/README.md),
+[`janus`](examples/janus/README.md),
 [`third-party-waf`](examples/third-party-waf/README.md),
 [`pkcs11-hsm`](examples/pkcs11-hsm/README.md) and
 [`tls_pq_demo`](examples/tls_pq_demo/README.md).
 
-The 12 tested cookbook guides under [`docs/tutorials/`](docs/tutorials/)
-cover static VPS deployment, reverse proxy for Node/Python/Ruby/PHP, Docker
-Compose, TLS/ACME, PKCS#11 HSMs, WAF (ModSecurity/Coraza), WebSocket/SSE/HTTP3,
-WASM filters, LLM/MCP guardrails, systemd operations, Kubernetes basics and an
-nginx migration cheatsheet. Examples and some lab apps are intentionally
-synthetic/vulnerable teaching material — never expose them to untrusted
-networks.
+The 13 tested cookbook guides under [`docs/tutorials/`](docs/tutorials/)
+cover static VPS deployment, fronting Python/Go/Node apps, reverse proxy for
+Node/Python/Ruby/PHP, Docker Compose, TLS/ACME, PKCS#11 HSMs, WAF
+(ModSecurity/Coraza), WebSocket/SSE/HTTP3, WASM filters, LLM/MCP guardrails,
+systemd operations, Kubernetes basics and an nginx migration cheatsheet.
+Examples and some lab apps are intentionally synthetic/vulnerable teaching
+material — never expose them to untrusted networks.
 
 ## Comparisons and migration
 

@@ -4,6 +4,7 @@
 #include "client.h"
 #include "common.h"
 #include "http.h"
+#include "tls_api.h"
 #include "util.h"
 
 /* Raw WebSocket tunnel (RFC 6455 upgrade terminated by the server).
@@ -33,6 +34,14 @@ WsTunnel *ws_create(const Route *route, const HttpRequest *request,
 WsTunnel *ws_create_h2(const Route *route, Slice target,
                        const char *client_addr, const MfClient *client,
                        int *status);
+/* Adopt an upstream connection that already completed an HTTP Upgrade (101)
+ * handshake (used by proxy routes for WebSocket pass-through). Takes ownership
+ * of fd and optional upstream TLS client on success; on failure ownership stays
+ * with the caller. head is the raw 101 response to flush to the client and
+ * pending is any bytes the upstream sent after the 101 headers. */
+WsTunnel *ws_adopt_upgrade(int fd, MfTlsClient *tc, const MfClient *client,
+                           const char *head, size_t head_len,
+                           const char *pending, size_t pending_len);
 int ws_fd(const WsTunnel *ws);
 int ws_want_backend(const WsTunnel *ws);  /* WS_EV_READ | WS_EV_WRITE */
 int ws_event(WsTunnel *ws, int events);    /* 1 = done, 0 = continue */

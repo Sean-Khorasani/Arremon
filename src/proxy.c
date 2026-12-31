@@ -392,6 +392,8 @@ typedef struct Proxy {
     int headers_done;
     int streaming;   /* 1 = body goes straight to client */
     int stream_with_length; /* streamed response carries Content-Length */
+    int upgrade;     /* request asked for HTTP Upgrade pass-through */
+    int upgrade_ready; /* upstream returned 101; adopt as raw tunnel */
     int body_mode;    /* 0 = content-length, 1 = chunked, 2 = until EOF */
     uint64_t content_length, body_done;
     int chunk_state;  /* 0 = size line, 1 = data, 2 = data CRLF */
@@ -578,6 +580,42 @@ static int stream_body_to_client(Proxy *p, const char *data, size_t len) {
     }
 }
 
+/* Build the 101 Switching Protocols response head for an adopted Upgrade
+ * tunnel: copy the status line and end-to-end headers, dropping framing and
+ * hop-by-hop headers except Upgrade (Connection is normalized to "Upgrade"). */
+static void build_upgrade_head(Proxy *p, const char *raw, size_t header_len) {
+    const char *line_end = memchr(raw, '\n', header_len);
+    size_t status_len = line_end ? (size_t)(line_end - raw) : header_len;
+    HttpRequest probe;
+    HttpHeaderIter iter;
+    Slice name, value;
+    memset(&probe, 0, sizeof(probe));
+    probe.header_len = header_len;
+    if (status_len && raw[status_len - 1] == '\r') status_len--;
+    buffer_append(&p->response, raw, status_len);
+    buffer_append(&p->response, "\r\n", 2);
+    http_header_iter_init(&probe, raw, &iter);
+    while (http_header_next(&iter, &name, &value)) {
+        if (slice_ieq(name, "content-length") ||
+            slice_ieq(name, "transfer-encoding"))
+            continue;
+        if (slice_ieq(name, "connection") || slice_ieq(name, "upgrade")) {
+            if (slice_ieq(name, "upgrade")) {
+                buffer_append(&p->response, "Upgrade: ", 9);
+                buffer_append(&p->response, value.p, value.n);
+                buffer_append(&p->response, "\r\n", 2);
+            }
+            continue;
+        }
+        if (http_header_hop(name)) continue;
+        buffer_append(&p->response, name.p, name.n);
+        buffer_append(&p->response, ": ", 2);
+        buffer_append(&p->response, value.p, value.n);
+        buffer_append(&p->response, "\r\n", 2);
+    }
+    buffer_puts(&p->response, "Connection: Upgrade\r\n\r\n");
+}
+
 /* Copy the backend status line verbatim, then the non-hop headers. Framing
  * headers are added by finish(). */
 static void build_response_head(Proxy *p, const char *raw, size_t header_len) {
@@ -638,7 +676,7 @@ static void parse_headers(Proxy *p) {
         HttpRequest probe;
         HttpHeaderIter iter;
         Slice name, value;
-        int cl_seen = 0, te_chunked = 0, bad_framing = 0;
+        int cl_seen = 0, te_chunked = 0, bad_framing = 0, resp_upgrade = 0;
         memset(&probe, 0, sizeof(probe));
         probe.header_len = (size_t)end;
         p->content_length = 0;
@@ -673,6 +711,8 @@ static void parse_headers(Proxy *p) {
                        slice_ieq(value, "chunked")) {
                 te_chunked = 1;
                 p->body_mode = 1;
+            } else if (slice_ieq(name, "upgrade") && value.n) {
+                resp_upgrade = 1;
             } else if (slice_ieq(name, "content-type") &&
                        value.n >= 17 &&
                        !strncasecmp(value.p, "text/event-stream", 17)) {
@@ -690,6 +730,31 @@ static void parse_headers(Proxy *p) {
          * request-smuggling framing). */
         if (bad_framing || (cl_seen && te_chunked)) {
             finish(p, 502);
+            return;
+        }
+        /* Upgrade accepted: hand the 101 head and leftover bytes to the server,
+         * which transitions the connection into a raw WsTunnel (see
+         * handle_backend_upgrade()). The head is not sent from here so the
+         * tunnel can flush it with the same client backpressure path. */
+        if (p->upgrade && p->status == 101) {
+            if (!resp_upgrade) {
+                finish(p, 502);
+                return;
+            }
+            p->streaming = 0;
+            p->stream_with_length = 0;
+            p->upgrade_ready = 1;
+            p->done = 1;
+            p->status = 0;
+            p->pool_ok = 0;
+            p->upstream_close = 1;
+            proxy_health_ok(&p->address);
+            build_upgrade_head(p, p->recv.data, (size_t)end);
+            {
+                size_t rem = p->recv.len - (size_t)end;
+                if (rem) memmove(p->recv.data, p->recv.data + end, rem);
+                p->recv.len = rem;
+            }
             return;
         }
     }
@@ -947,6 +1012,8 @@ static int proxy_streams(const Backend *b);
 static int proxy_client_blocked(const Backend *b);
 static int proxy_finished(const Backend *b);
 static const Buffer *proxy_resp_trailers(const Backend *b);
+static int proxy_upgrade_ready(const Backend *b);
+static WsTunnel *proxy_take_upgrade(Backend *b);
 
 static ssize_t proxy_upload_feed(Backend *b, const char *data, size_t len);
 static int proxy_upload_finish(Backend *b);
@@ -958,7 +1025,8 @@ static const BackendOps proxy_ops = {
     proxy_want, proxy_event, proxy_response, proxy_status, proxy_fd,
     proxy_free, proxy_streams, proxy_client_blocked, proxy_finished,
     proxy_resp_trailers, proxy_upload_feed, proxy_upload_finish,
-    proxy_upload_feed_decoded, proxy_upload_finish_decoded
+    proxy_upload_feed_decoded, proxy_upload_finish_decoded,
+    proxy_upgrade_ready, proxy_take_upgrade
 };
 
 /* Formats the upstream address for the rewritten Host header. */
@@ -1011,6 +1079,8 @@ Backend *backend_create_proxy(const Route *route,
     p->client = client;
     p->status = 502;
     p->client_keep_alive = request->keep_alive;
+    p->upgrade = request->is_upgrade && request->minor &&
+                 !request->body_incomplete && request->body_len == 0;
     p->address = route->address;
     {
         int custom_lb = route->pool_count && cfg.lb_policy[0] &&
@@ -1128,6 +1198,10 @@ Backend *backend_create_proxy(const Route *route,
                   (int)request->target.n, request->target.p);
     http_header_iter_init(request, raw_headers, &iter);
     while (http_header_next(&iter, &name, &value)) {
+        /* Connection/Upgrade are otherwise hop-by-hop, but for an Upgrade
+         * request we re-emit them normalized after the header loop. */
+        if (slice_ieq(name, "connection") || slice_ieq(name, "upgrade"))
+            continue;
         if (http_header_hop(name)) continue;
         if (slice_ieq(name, "expect")) continue; /* Arremon satisfied 100-continue */
         if (slice_ieq(name, "host")) continue; /* rewritten below */
@@ -1225,7 +1299,12 @@ Backend *backend_create_proxy(const Route *route,
     }
     if (request->body_incomplete && request->chunked)
         buffer_puts(&p->send, "Transfer-Encoding: chunked\r\n");
-    buffer_puts(&p->send, "Connection: keep-alive\r\n\r\n");
+    if (p->upgrade) {
+        buffer_printf(&p->send, "Connection: Upgrade\r\nUpgrade: %.*s\r\n\r\n",
+                      (int)request->upgrade.n, request->upgrade.p);
+    } else {
+        buffer_puts(&p->send, "Connection: keep-alive\r\n\r\n");
+    }
     if (fwd_trailers) {
         if (request->body_len) {
             buffer_printf(&p->send, "%zx\r\n", request->body_len);
@@ -1239,13 +1318,13 @@ Backend *backend_create_proxy(const Route *route,
         buffer_append(&p->send, request->body, request->body_len);
     }
 
-    if (request->body_incomplete) {
-        p->retried = 1; /* streaming uploads cannot replay the body */
+    if (request->body_incomplete || p->upgrade) {
+        p->retried = 1; /* streaming uploads/upgrades cannot be replayed */
     } else if (buffer_append(&p->req, p->send.data ? p->send.data : "", p->send.len)) {
         proxy_destroy(p);
         return NULL;
     }
-    p->fd = p->tls ? -1 : proxy_pool_get(&p->address);
+    p->fd = (p->tls || p->upgrade) ? -1 : proxy_pool_get(&p->address);
     if (p->fd >= 0) {
         p->from_pool = 1;
         p->connected = 1;
@@ -1404,6 +1483,7 @@ static int proxy_want(const Backend *b) {
 }
 
 static int proxy_result(const Proxy *p) {
+    if (p->upgrade_ready) return 1; /* server adopts the connection as a tunnel */
     if (p->streaming) return 1; /* response already started: close/drain */
     return p->status ? -1 : 1;
 }
@@ -1564,7 +1644,9 @@ static int proxy_event(Backend *b, int event) {
 
 static const Buffer *proxy_response(const Backend *b) {
     const Proxy *p = (const Proxy *)b;
-    return p->done && !p->status && !p->streaming ? &p->response : NULL;
+    return p->done && !p->status && !p->streaming && !p->upgrade_ready
+               ? &p->response
+               : NULL;
 }
 
 static int proxy_status(const Backend *b) {
@@ -1595,4 +1677,31 @@ static int proxy_finished(const Backend *b) {
 static const Buffer *proxy_resp_trailers(const Backend *b) {
     const Proxy *p = (const Proxy *)b;
     return (p && p->trailers.len) ? &p->trailers : NULL;
+}
+
+static int proxy_upgrade_ready(const Backend *b) {
+    const Proxy *p = (const Proxy *)b;
+    return p && p->upgrade_ready;
+}
+
+/* Hand the upgraded upstream connection to a raw tunnel. Always consumes and
+ * frees the Proxy; on success the tunnel takes ownership of fd/TLS and any
+ * bytes already buffered after the 101 headers. */
+static WsTunnel *proxy_take_upgrade(Backend *b) {
+    Proxy *p = (Proxy *)b;
+    WsTunnel *ws;
+    if (!p || !p->upgrade_ready) {
+        if (p) proxy_destroy(p);
+        return NULL;
+    }
+    ws = ws_adopt_upgrade(p->fd, p->tc, p->client,
+                          p->response.data ? p->response.data : "",
+                          p->response.len,
+                          p->recv.data ? p->recv.data : "", p->recv.len);
+    if (ws) {
+        p->fd = -1;
+        p->tc = NULL;
+    }
+    proxy_destroy(p);
+    return ws;
 }

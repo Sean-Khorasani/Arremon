@@ -3895,7 +3895,7 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
             req2.wire_len = raw_headers_len + req2.body_len;
         }
     if (route->type == ROUTE_PROXY && c->site->proxy_cache_ttl > 0 &&
-        !c->is_h2 && !c->fake && c->req.method.n == 3 &&
+        !c->is_h2 && !c->fake && !c->req.is_upgrade && c->req.method.n == 3 &&
         !memcmp(c->req.method.p, "GET", 3) && !c->req.cache_no_cache) {
         if (proxy_cache_send(c)) return;
         c->proxy_cache_candidate = 1;
@@ -7826,7 +7826,48 @@ static void maybe_gzip_upstream_response(Conn *c) {
     free(gz.data);
 }
 
+/* Upstream answered an HTTP Upgrade request with 101 Switching Protocols:
+ * detach the proxy backend and adopt its connection as a raw bidirectional
+ * WsTunnel (HTTP/1.1 WebSocket pass-through through a proxy route). */
+static void handle_backend_upgrade(Conn *c) {
+    Backend *be = c->backend;
+    WsTunnel *ws;
+    if (!be) return;
+    backend_ep_detach(c);
+    ws = backend_take_upgrade(be);
+    c->backend = NULL;
+    c->be_fd = -1;
+    c->be_ep_done = 0;
+    if (!ws) {
+        send_error(c, 502);
+        conn_update(c);
+        return;
+    }
+    c->ws = ws;
+    c->state = 3;
+    c->ctl_status = 101;
+    c->ctl_bytes = 0;
+    {
+        size_t consumed = c->req.wire_len
+                              ? c->req.wire_len
+                              : (c->req.header_len + c->req.body_len);
+        if (c->in.len > consumed)
+            ws_client_feed(c->ws, c->in.data + consumed, c->in.len - consumed);
+        c->in.len = 0;
+    }
+    c->be_fd = ws_fd(c->ws);
+    c->be_ep_done = 0;
+    dl_set(c, now_ms() +
+                   (uint64_t)(c->site ? c->site->backend_timeout : 60u) * 1000);
+    ws_update(c);
+    conn_update(c);
+}
+
 static void handle_backend_done(Conn *c) {
+    if (c->backend && backend_upgrade_ready(c->backend)) {
+        handle_backend_upgrade(c);
+        return;
+    }
     if (c->is_h2 && c->backend && backend_streams(c->backend)) {
         /* Streaming SSE over h2 ends via h2_drive_active without closing TCP. */
         return;
@@ -14493,6 +14534,7 @@ static void worker_loop(void) {
                         conn_close(c);
                         continue;
                     }
+                    if (ws_ready(c->ws) && c->deadline) dl_clear(c);
                     ws_update(c);
                     conn_update(c);
                     continue;

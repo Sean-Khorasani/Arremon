@@ -272,7 +272,9 @@ static const BackendOps upstream_ops = {
     .upload_feed = NULL,
     .upload_finish = NULL,
     .upload_feed_decoded = NULL,
-    .upload_finish_decoded = NULL
+    .upload_finish_decoded = NULL,
+    .upgrade_ready = NULL,
+    .take_upgrade = NULL
 };
 
 static char *slice_copy(Slice s) {

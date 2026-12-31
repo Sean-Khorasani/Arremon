@@ -1,6 +1,6 @@
 # Examples
 
-Twenty-two self-contained sample projects that exercise `Arremon` from a
+Twenty-three self-contained sample projects that exercise `Arremon` from a
 core-only static server up to full multi-module deployments. Each folder has
 its own README, config and run scripts; nothing depends on npm packages being
 installed (prebuilt frontend assets are included where needed).
@@ -78,6 +78,17 @@ OWASP LLM01 prompt injection, OWASP LLM02 sensitive-data disclosure and MCP
 policy, with an 18-case browser matrix, audit JSONL, Prometheus counters and
 an end-to-end probe.
 
+For fronting a real Go + React web application, see
+[`janus/`](janus/README.md): the Janus CryptoBOM control plane (kept in its
+own repository and still runnable standalone) behind Arremon TLS, with a
+two-replica API/WebSocket pool over shared PostgreSQL, SPA hosting with
+history fallback, optional SoftHSM/PKCS#11 TLS keys, optional Janus HSM
+command signing, agent setup for Linux/Windows, failover checks and a real
+WebSocket upgrade probe. It needs the Janus repo plus Go/Node/Docker (or
+PostgreSQL) and is therefore not auto-started by `examples/run_all.sh`. The
+general pattern for Python/Go/Node apps is documented in
+[`docs/tutorials/fronting-web-apps.md`](../docs/tutorials/fronting-web-apps.md).
+
 Each `start.sh` frees only the ports it owns (via `fuser -k <port>/tcp`),
 starts its process detached with `setsid nohup`, waits until the port answers,
 and is safe to re-run. Runtime logs go to `/tmp/arremon/`. `stop.sh` asks
@@ -105,6 +116,7 @@ Arremon to quit through its admin socket before falling back to `fuser`.
 | [`third-party-waf/`](third-party-waf/README.md) | Third-party WAF offload lab: ModSecurity + OWASP Coraza (active/detect) + OWASP CRS 4.32, TLS on SoftHSM, interactive app + test console | C server `:10443` direct / `:10444` ModSec active / `:10445` Coraza active / `:10446` ModSec detect / `:10447` Coraza detect (TLS) | Python lab app + `/lab/run` backend `:9200` | `scripts/setup.sh`, `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
 | [`embedded-waf/`](embedded-waf/README.md) | Embedded Arremon WAF lab (active block + passive detect) with interactive vulnerable app + test matrix | C server `:8086` active / `:8087` passive / `:8088` direct (HTTP) | Python lab app + `/lab/run` backend `:9210` | `scripts/start.sh`, `scripts/stop-all.sh` |
 | [`llm-guard/`](llm-guard/README.md) | LLM/MCP API guardrail gateway (OWASP LLM01 prompt injection, LLM02 sensitive-data redaction, MCP policy) with 18-case matrix + manual playground | C server `:8100` enforce / `:8101` observe / `:8102` direct (HTTP) | Python mock OpenAI + MCP backend `:9220` | `scripts/start.sh`, `scripts/probe.sh`, `scripts/stop-all.sh` |
+| [`janus/`](janus/README.md) | Janus CryptoBOM behind Arremon: TLS + SPA + API/WebSocket pool, HA/failover, optional PKCS#11/SoftHSM, agent docs | C server `:18443` (TLS, PEM or PKCS#11) | two Janus replicas `:18081`/`:18082` + PostgreSQL `:55432` | `scripts/setup.sh`, `scripts/start.sh`, `scripts/probe.py`, `scripts/bench.py`, `scripts/stop-all.sh` |
 | [`dict_delta_demo/`](dict_delta_demo/README.md) | RFC 9842 compression dictionary delta (`dcb`/`dcz`) | C server `:8098` (HTTP) | none (Python ctypes uses system libzstd/libbrotli offline) | `start.sh`, `probe.py`, `make_sidecars.py` |
 | [`microservices_gateway/`](microservices_gateway/README.md) | API gateway + canary | C server `:8095` → redirect, `:8445` (TLS) | two Python JSON microservices `:9101`, `:9102` | `start.sh` |
 | [`zero_downtime_reload/`](zero_downtime_reload/README.md) | Zero-downtime reload | C server `:8092` | none | `start.sh`, `reload.sh`, `reload-demo.sh` |

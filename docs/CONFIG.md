@@ -298,7 +298,13 @@ Pebble-based ACME/PKI simulation.
   Prefix the address with `https://` to use TLS (verified against the system
   trust store or `proxy_tls_ca`, controllable with `proxy_tls_verify`), or
   with `h2c://` to speak HTTP/2 with prior knowledge (gRPC backends; responses
-  are buffered)
+  are buffered). HTTP/1.1 `Upgrade` requests (for example WebSocket endpoints
+  of Go/Python/Node applications) are proxied end-to-end: `Connection`/
+  `Upgrade` are forwarded, a `101 Switching Protocols` response becomes a
+  bidirectional raw tunnel with backpressure, and that upstream connection is
+  not returned to the keep-alive pool. Works for plain and `https://` upstreams
+  and pool targets. Non-101 responses are handled normally. HTTP/2 extended
+  CONNECT (RFC 8441) WebSocket is handled by the `ws` route instead
 
 - `proxy_cache <seconds>` — cache successful buffered GET proxy responses
   for this many seconds (`0` disables; default `0`); `cache flush` (admin)
@@ -309,7 +315,10 @@ Pebble-based ACME/PKI simulation.
   upstream protocol (ABI v1.12; e.g. `scgi`, `uwsgi`, `ajp`). Request bodies
   are buffered for these routes; response decoding is buffered by the module.
 - `fastcgi <prefix> <address> <script>`
-- `ws <prefix> <address>`
+- `ws <prefix> <address>` — terminate the WebSocket handshake at Arremon and
+  tunnel raw frames to a backend that speaks the `MFWS/1` preamble (see
+  `examples/ws-chat/`). To reverse-proxy a standard WebSocket application that
+  performs its own handshake, use a `proxy` route instead
 - `route_rate_limit <prefix> <limit> <window>` — per-client (client IP),
   per-route fixed-window limit (`limit 1..1000000`, `window 1..86400`
   seconds) for an already-declared route prefix; excess requests get `429`

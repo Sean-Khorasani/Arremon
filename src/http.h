@@ -18,6 +18,8 @@ typedef struct {
     Slice dictionary_id;            /* RFC 9842 Dictionary-ID */
     Slice referer, user_agent;
     Slice x_request_id;             /* first X-Request-Id header */
+    Slice upgrade;                  /* Upgrade header (when Connection: upgrade) */
+    int is_upgrade;                 /* HTTP/1.1 Connection: upgrade + Upgrade */
     /* Raw HTTP/1 trailer field lines ("name: value\r\n...") forwarded by
      * proxy routes when non-empty (e.g. trailers received over HTTP/2). */
     Slice trailers;

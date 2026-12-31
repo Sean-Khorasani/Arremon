@@ -22,6 +22,29 @@ Events streaming, and HTTP/3 over QUIC alongside HTTP/1.1 and HTTP/2.
 
 ## WebSocket
 
+Arremon supports two WebSocket patterns:
+
+1. **Transparent upgrade on a `proxy` route** for standard WebSocket servers
+   that perform their own RFC 6455 handshake (Go `net/http`, Python
+   FastAPI/Starlette, Node `ws`, Janus CryptoBOM, etc.). Arremon forwards the
+   `Connection: Upgrade` / `Upgrade` headers, passes the `101 Switching
+   Protocols` response back, and moves bytes in both directions with
+   backpressure. Plain and `https://` upstreams and multi-upstream pools are
+   supported.
+2. **The `ws` route** below, which terminates the handshake in Arremon and
+   tunnels raw frames to a backend that speaks the `MFWS/1` preamble.
+
+For the first pattern, point a route at the application's own WebSocket endpoint:
+
+```nginx
+proxy /ws 127.0.0.1:8080
+proxy /api 127.0.0.1:8080
+```
+
+The Janus CryptoBOM example (`examples/janus/`) exercises this with a real
+dashboard: its browser WebSocket (`/api/ws`) and REST API (`/api`) share one
+proxied pool of two Janus replicas behind Arremon TLS.
+
 The `ws <prefix> <address>` route terminates the HTTP/1.1 WebSocket upgrade
 and tunnels frames to a raw TCP backend. Run the chat example:
 

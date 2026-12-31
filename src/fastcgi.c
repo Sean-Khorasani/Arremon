@@ -800,7 +800,8 @@ static const BackendOps fcgi_ops = {
     fcgi_want, fcgi_event, fcgi_response, fcgi_status, fcgi_fd, fcgi_free,
     fcgi_streams, fcgi_client_blocked, fcgi_finished, fcgi_resp_trailers,
     fcgi_upload_feed, fcgi_upload_finish,
-    fcgi_upload_feed_decoded, fcgi_upload_finish_decoded
+    fcgi_upload_feed_decoded, fcgi_upload_finish_decoded,
+    NULL, NULL
 };
 
 static int fcgi_try_retry(FastCGI *f) {

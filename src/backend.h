@@ -5,6 +5,7 @@
 #include "common.h"
 #include "http.h"
 #include "util.h"
+#include "ws.h"
 
 /* Events passed to backend_event(). */
 #define BEV_READ 1
@@ -47,6 +48,13 @@ typedef struct BackendOps {
     ssize_t (*upload_feed_decoded)(Backend *, const char *data, size_t len);
     int (*upload_finish_decoded)(Backend *, const char *trailers,
                                  size_t trailers_len);
+    /* HTTP Upgrade (e.g. WebSocket) pass-through: upgrade_ready returns 1 once
+     * the upstream 101 response head has been parsed and the backend is waiting
+     * to be adopted as a raw tunnel. take_upgrade consumes the backend and
+     * returns a WsTunnel taking ownership of the upstream fd/TLS connection, or
+     * NULL if adoption failed (the backend is still consumed/freed). */
+    int (*upgrade_ready)(const Backend *);
+    WsTunnel *(*take_upgrade)(Backend *);
 } BackendOps;
 
 struct Backend { const BackendOps *ops; };
@@ -83,6 +91,12 @@ static inline int backend_upload_finish_decoded(Backend *b,
     if (b && b->ops->upload_finish_decoded)
         return b->ops->upload_finish_decoded(b, trailers, trailers_len);
     return (b && b->ops->upload_finish) ? b->ops->upload_finish(b) : 0;
+}
+static inline int backend_upgrade_ready(const Backend *b) {
+    return (b && b->ops->upgrade_ready) ? b->ops->upgrade_ready(b) : 0;
+}
+static inline WsTunnel *backend_take_upgrade(Backend *b) {
+    return (b && b->ops->take_upgrade) ? b->ops->take_upgrade(b) : NULL;
 }
 
 /* Creates a nonblocking connection to the route's backend and starts the
