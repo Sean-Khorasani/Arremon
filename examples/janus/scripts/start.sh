@@ -95,6 +95,7 @@ launch_janus() {
             JANUS_GRPC_ADDR="${JANUS_BIND}:${grpc_port}" \
             JANUS_COMMAND_SIGNING_KEY_FILE="$SIGN_FILE" \
             JANUS_JWT_SECRET_FILE="$JWT_FILE" \
+            JANUS_AGENT_KEY_MASTER_FILE="$AGENT_KEY_MASTER_FILE" \
             JANUS_ADMIN_PASSWORD_FILE="$ADMIN_PASSWORD_FILE" \
             JANUS_ALLOW_INSECURE_GRPC=true \
             JANUS_UI_DIR="$UI_DIR" \

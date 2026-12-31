@@ -131,6 +131,7 @@ ensure_secret() {
 }
 ensure_secret "$COMMAND_SIGNING_KEY_FILE" hex32
 ensure_secret "$JWT_SECRET_FILE" hex32
+ensure_secret "$AGENT_KEY_MASTER_FILE" hex32
 if [ ! -s "$ADMIN_PASSWORD_FILE" ]; then
     if [ -n "${JANUS_ADMIN_PASSWORD:-}" ]; then
         printf '%s\n' "$JANUS_ADMIN_PASSWORD" > "$ADMIN_PASSWORD_FILE"

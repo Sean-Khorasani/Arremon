@@ -61,8 +61,8 @@ sh examples/janus/scripts/start.sh
 ```
 
 `setup.sh` copies/builds Janus UI and server into `examples/janus/runtime/`,
-generates fresh local secrets (signing key, JWT key, admin password, DB
-password) under `runtime/secrets/` (gitignored, chmod 600), generates a local
+generates fresh local secrets (signing key, JWT key, agent key master, admin
+password, DB password) under `runtime/secrets/` (gitignored, chmod 600), generates a local
 self-signed TLS certificate for `localhost`/`127.0.0.1`, starts PostgreSQL, and
 renders Arremon + agent configs. Nothing is hardcoded as a default login.
 
