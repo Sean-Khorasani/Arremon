@@ -262,6 +262,12 @@ typedef struct {
     unsigned deny_ip_count;
     char deny_paths[8][MF_NAME_LEN];
     unsigned deny_path_count;
+    /* Trusted reverse-proxy CIDRs for real client IP resolution. */
+    char trusted_proxies[16][64];
+    unsigned trusted_proxy_count;
+    int trusted_proxies_line;
+    int real_ip_header;          /* MF_REAL_IP_* */
+    int real_ip_header_line;
     size_t cache_bytes;
     size_t cache_file_max;
     unsigned cache_entries;
@@ -307,6 +313,12 @@ typedef struct {
 #define MF_MAX_MODULE_BLOCKS 32
 #define MF_MODULE_RAW_MAX 8192
 #define MF_MAX_MODULE_DIRS 8
+
+/* Client IP source when the direct peer is listed in trusted_proxies. */
+#define MF_REAL_IP_OFF 0
+#define MF_REAL_IP_XFF 1
+#define MF_REAL_IP_XREAL 2
+#define MF_REAL_IP_FORWARDED 3
 
 typedef struct {
     char name[64];            /* module short name from "module <name> {" */

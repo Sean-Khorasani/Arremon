@@ -498,7 +498,7 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
     Slice name, value;
     HttpHeaderIter it;
     int end_stream;
-    (void)client_addr; (void)server_addr; (void)server_port; (void)decoded_path;
+    (void)server_addr; (void)server_port; (void)decoded_path;
     u = calloc(1, sizeof(*u));
     if (!u) return NULL;
     u->ops = &h2u_ops;
@@ -533,7 +533,10 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
         if (slice_ieq(name, "host") || slice_ieq(name, "connection") ||
             slice_ieq(name, "keep-alive") || slice_ieq(name, "proxy-connection") ||
             slice_ieq(name, "transfer-encoding") || slice_ieq(name, "upgrade") ||
-            slice_ieq(name, "expect") || slice_ieq(name, "te"))
+            slice_ieq(name, "expect") || slice_ieq(name, "te") ||
+            slice_ieq(name, "x-forwarded-for") || slice_ieq(name, "x-real-ip") ||
+            slice_ieq(name, "x-forwarded-host") ||
+            slice_ieq(name, "x-forwarded-for-server") || slice_ieq(name, "forwarded"))
             continue;
         if (name.n == 0 || name.n >= sizeof(lnames[0])) continue;
         for (i = 0; i < name.n; i++)
@@ -541,6 +544,13 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
         lnames[n][name.n] = 0;
         fields[n] = (HpackField){ lnames[n], name.n, value.p, value.n, 0 };
         n++;
+    }
+    if (client_addr && client_addr[0] && n < 78) {
+        static const char xri[] = "x-real-ip";
+        static const char xff[] = "x-forwarded-for";
+        fields[n++] = (HpackField){ xri, sizeof(xri) - 1, client_addr, strlen(client_addr), 0 };
+        if (n < 78)
+            fields[n++] = (HpackField){ xff, sizeof(xff) - 1, client_addr, strlen(client_addr), 0 };
     }
     end_stream = (request->body_len == 0);
     if (http2_pack_headers(&u->enc, &u->send, 1, end_stream, fields, n,

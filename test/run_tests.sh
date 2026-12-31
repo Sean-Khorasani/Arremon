@@ -2741,6 +2741,17 @@ if [ "$GW_PASSES" -lt 40 ]; then
 fi
 fuser -k 18190/tcp 18191/tcp 18192/tcp 18193/tcp 18194/tcp >/dev/null 2>&1 || true
 
+# --- Trusted reverse-proxy client IP ---------------------------------------
+echo
+echo "--- Trusted reverse proxy client IP ---"
+TP_RC=0
+TP_OUT=$(python3 test/trusted_proxy_probe.py "$WS" 2>$TMP/tp.err) || TP_RC=$?
+if [ "$TP_RC" -eq 0 ]; then
+    ok "trusted proxy client IP ($(printf '%s\n' "$TP_OUT" | grep -c '^PASS') checks)"
+else
+    bad "trusted proxy probe failed ($(printf '%s\n' "$TP_OUT" | grep '^FAIL' | head -3 | tr '\n' ';') $(head -2 "$TMP/tp.err"))"
+fi
+
 # --- Session features probe (WAF, error_page, admin token, rotation, etc.) ---
 echo
 echo "--- Session features (WAF/error_page/admin/rotation/grace/config/H2 push) ---"

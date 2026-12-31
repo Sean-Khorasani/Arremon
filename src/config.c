@@ -127,6 +127,7 @@ static void site_defaults(Site *site) {
     site->signing_max_skew = 300;
     site->proxy_cache_ttl = 0;
     site->proxy_cache_max = 256u * 1024u;
+    site->real_ip_header = MF_REAL_IP_XFF;
 }
 
 void config_defaults(Config *cfg) {
@@ -1461,6 +1462,71 @@ static int apply_directive(Parser *ps, char **words, int n) {
             }
         }
         site->deny_ip_count++;
+    } else if (!strcmp(words[0], "trusted_proxies")) {
+        unsigned ti;
+        if (!site) site = &cfg->sites[0];
+        if (n < 2) return parser_fail_at(ps, ps->line_no, "trusted_proxies expects <ip|cidr> [<ip|cidr> ...]");
+        for (ti = 1; ti < (unsigned)n; ti++) {
+            unsigned char bin[16];
+            char *dst, spec[64];
+            const char *slash;
+            int prefix = -1, family_bits = 0;
+            if (site->trusted_proxy_count >= 16)
+                return parser_fail_at(ps, ps->line_no, "too many trusted_proxies entries (max 16)");
+            if (strlen(words[ti]) >= sizeof(spec))
+                return parser_fail_at(ps, ps->line_no, "trusted_proxies expects a valid IPv4/IPv6 literal or CIDR prefix");
+            strcpy(spec, words[ti]);
+            slash = strchr(spec, '/');
+            if (slash) {
+                char *end = NULL;
+                long pv;
+                if (slash == spec)
+                    return parser_fail_at(ps, ps->line_no, "trusted_proxies: missing address before '/'");
+                *((char *)slash) = 0;
+                errno = 0;
+                pv = strtol(slash + 1, &end, 10);
+                if (errno || !end || *end || end == slash + 1 || pv < 0 || pv > 128)
+                    return parser_fail_at(ps, ps->line_no, "trusted_proxies: invalid CIDR prefix length");
+                prefix = (int)pv;
+            }
+            dst = site->trusted_proxies[site->trusted_proxy_count];
+            if (inet_pton(AF_INET, spec, bin) == 1) {
+                family_bits = 32;
+                if (!inet_ntop(AF_INET, bin, dst, 48))
+                    return parser_fail_at(ps, ps->line_no, "trusted_proxies expects a valid IPv4/IPv6 literal");
+            } else if (inet_pton(AF_INET6, spec, bin) == 1) {
+                family_bits = 128;
+                if (!inet_ntop(AF_INET6, bin, dst, 48))
+                    return parser_fail_at(ps, ps->line_no, "trusted_proxies expects a valid IPv4/IPv6 literal");
+            } else {
+                return parser_fail_at(ps, ps->line_no, "trusted_proxies expects a valid IPv4/IPv6 literal or CIDR prefix");
+            }
+            if (prefix >= 0) {
+                size_t dl;
+                if (prefix > family_bits)
+                    return parser_fail_at(ps, ps->line_no, "trusted_proxies: CIDR prefix too long for address family");
+                dl = strlen(dst);
+                snprintf(dst + dl, 64 - dl, "/%d", prefix);
+            }
+            site->trusted_proxy_count++;
+        }
+        site->trusted_proxies_line = ps->line_no;
+    } else if (!strcmp(words[0], "real_ip_header")) {
+        if (!site) site = &cfg->sites[0];
+        if (n != 2)
+            return parser_fail_at(ps, ps->line_no, "real_ip_header expects x-forwarded-for, x-real-ip, forwarded or off");
+        if (!strcasecmp(words[1], "x-forwarded-for") || !strcasecmp(words[1], "xff")) {
+            site->real_ip_header = MF_REAL_IP_XFF;
+        } else if (!strcasecmp(words[1], "x-real-ip")) {
+            site->real_ip_header = MF_REAL_IP_XREAL;
+        } else if (!strcasecmp(words[1], "forwarded")) {
+            site->real_ip_header = MF_REAL_IP_FORWARDED;
+        } else if (!strcasecmp(words[1], "off")) {
+            site->real_ip_header = MF_REAL_IP_OFF;
+        } else {
+            return parser_fail_at(ps, ps->line_no, "real_ip_header expects x-forwarded-for, x-real-ip, forwarded or off");
+        }
+        site->real_ip_header_line = ps->line_no;
     } else if (!strcmp(words[0], "deny_path")) {
         if (!site) site = &cfg->sites[0];
         if (n != 2) return parser_fail_at(ps, ps->line_no, "deny_path expects <prefix>");

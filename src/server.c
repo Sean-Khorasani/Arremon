@@ -39,6 +39,7 @@
 #include <unistd.h>
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <grp.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -152,7 +153,8 @@ struct Conn {
     Buffer out;           /* bytes queued for the client */
     HttpRequest req;
     char path[MF_PATH_LEN]; /* decoded, traversal-checked request path */
-    char client[48];
+    char client[48];      /* effective client IP (real IP when peer is trusted) */
+    char peer[48];        /* direct socket peer IP (fixed for connection lifetime) */
     char local_addr[64];  /* local listener address (ip:port) */
     CacheEntry *entry;    /* pinned static entry, or NULL */
     Backend *backend;
@@ -3516,6 +3518,171 @@ static int deny_ip_matches(const char *client, const char *rule) {
     return 1;
 }
 
+/* Parse an IP token from a forwarding header (plain, bracketed IPv6 with
+ * optional port, IPv4 with optional :port, or quoted) and canonicalize it. */
+static int parse_forwarded_ip(const char *p, size_t n, char out[48]) {
+    char buf[64];
+    size_t i = 0;
+    unsigned char bin[16];
+    int family;
+    if (!p || !n || n >= sizeof(buf)) return 0;
+    while (n && (*p == ' ' || *p == '\t' || *p == '"')) { p++; n--; }
+    while (n && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '"')) n--;
+    if (!n || n >= sizeof(buf)) return 0;
+    if (p[0] == '[') {
+        const char *close = memchr(p, ']', n);
+        if (!close) return 0;
+        i = (size_t)(close - (p + 1));
+        if (i == 0 || i >= sizeof(buf)) return 0;
+        memcpy(buf, p + 1, i);
+        buf[i] = 0;
+    } else {
+        memcpy(buf, p, n);
+        buf[n] = 0;
+        if (strchr(buf, '.')) {
+            char *colon = strchr(buf, ':');
+            if (colon && !strchr(colon + 1, ':')) *colon = 0;
+        }
+    }
+    if (inet_pton(AF_INET, buf, bin) == 1) family = AF_INET;
+    else if (inet_pton(AF_INET6, buf, bin) == 1) family = AF_INET6;
+    else return 0;
+    if (!inet_ntop(family, bin, out, 48)) return 0;
+    return 1;
+}
+
+static int trusted_proxy_matches(const Site *site, const char *ip) {
+    unsigned i;
+    if (!site || !ip) return 0;
+    for (i = 0; i < site->trusted_proxy_count; i++)
+        if (deny_ip_matches(ip, site->trusted_proxies[i])) return 1;
+    return 0;
+}
+
+static int append_ip_token(char tokens[32][48], int *count, const char *p, size_t n) {
+    char ip[48];
+    if (!parse_forwarded_ip(p, n, ip)) return 0;
+    if (*count >= 32) return 0;
+    memcpy(tokens[*count], ip, sizeof(ip));
+    (*count)++;
+    return 1;
+}
+
+/* Extract the right-most untrusted hop from the configured forwarding header.
+ * An untrusted direct peer never has headers consulted (the caller passes only
+ * when the peer matches trusted_proxies). Malformed values fail closed to peer. */
+static int resolve_forwarded_client(const Site *site, const char *raw_headers,
+                                    size_t raw_len, char out[48]) {
+    char tokens[32][48];
+    int count = 0;
+    HttpRequest tmp;
+    HttpHeaderIter it;
+    Slice name, value;
+    if (!site || !raw_headers || raw_len == 0 ||
+        site->real_ip_header == MF_REAL_IP_OFF)
+        return 0;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.header_len = raw_len;
+    http_header_iter_init(&tmp, raw_headers, &it);
+    while (http_header_next(&it, &name, &value)) {
+        size_t i = 0;
+        if (site->real_ip_header == MF_REAL_IP_XREAL) {
+            if (!slice_ieq(name, "x-real-ip")) continue;
+            if (value.n && !append_ip_token(tokens, &count, value.p, value.n))
+                return 0;
+            continue;
+        }
+        if (site->real_ip_header == MF_REAL_IP_XFF) {
+            if (!slice_ieq(name, "x-forwarded-for")) continue;
+            while (i < value.n) {
+                size_t start = i;
+                while (i < value.n && value.p[i] != ',') i++;
+                if (!append_ip_token(tokens, &count, value.p + start, i - start))
+                    return 0;
+                if (i < value.n) i++;
+            }
+            continue;
+        }
+        /* Forwarded: for=<ip> elements separated by commas. */
+        if (!slice_ieq(name, "forwarded")) continue;
+        while (i < value.n) {
+            size_t elem_start = i;
+            while (i < value.n && value.p[i] != ',') i++;
+            {
+                size_t elem_end = i;
+                size_t j = elem_start;
+                int found = 0;
+                while (j < elem_end) {
+                    size_t seg_start = j;
+                    while (j < elem_end && value.p[j] != ';') j++;
+                    {
+                        size_t seg_end = j;
+                        size_t k = seg_start;
+                        while (k < seg_end && (value.p[k] == ' ' || value.p[k] == '\t'))
+                            k++;
+                        if (seg_end - k >= 4 &&
+                            (value.p[k] == 'f' || value.p[k] == 'F') &&
+                            (value.p[k + 1] == 'o' || value.p[k + 1] == 'O') &&
+                            (value.p[k + 2] == 'r' || value.p[k + 2] == 'R')) {
+                            k += 3;
+                            while (k < seg_end && (value.p[k] == ' ' || value.p[k] == '\t'))
+                                k++;
+                            if (k < seg_end && value.p[k] == '=') {
+                                k++;
+                                if (!append_ip_token(tokens, &count, value.p + k, seg_end - k))
+                                    return 0;
+                                found = 1;
+                            }
+                        }
+                    }
+                    if (j < elem_end) j++;
+                }
+                if (!found) return 0;
+            }
+            if (i < value.n) i++;
+        }
+    }
+    for (int t = count - 1; t >= 0; t--) {
+        if (!trusted_proxy_matches(site, tokens[t])) {
+            memcpy(out, tokens[t], 48);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void resolve_client_ip_from(const Site *site, const char *peer,
+                                   const char *raw_headers, size_t raw_len,
+                                   char out[48]) {
+    if (peer && peer[0]) {
+        snprintf(out, 48, "%s", peer);
+    } else {
+        out[0] = 0;
+    }
+    if (!site || !peer || !peer[0] || site->trusted_proxy_count == 0 ||
+        site->real_ip_header == MF_REAL_IP_OFF)
+        return;
+    if (!trusted_proxy_matches(site, peer)) return;
+    {
+        char resolved[48];
+        if (resolve_forwarded_client(site, raw_headers, raw_len, resolved))
+            snprintf(out, 48, "%s", resolved);
+    }
+}
+
+static void apply_client_ip(Conn *c) {
+    char resolved[48];
+    const char *peer;
+    if (!c || !c->site) return;
+    peer = c->peer[0] ? c->peer : c->client;
+    resolve_client_ip_from(c->site, peer, c->in.data, c->req.header_len,
+                           resolved);
+    if (resolved[0] && strcmp(resolved, c->client) != 0) {
+        snprintf(c->client, sizeof(c->client), "%s", resolved);
+        if (c->ctl_slot != UINT32_MAX) mf_conn_set_client(c->ctl_slot, c->client);
+    }
+}
+
 /* ---------- streaming request bodies (HTTP/1 proxy/FastCGI) ---------- */
 /* Advance the chunked-body completion scanner over relayed bytes.
  * Returns 1 when the terminating chunk and trailers are complete, 0 when
@@ -3685,6 +3852,7 @@ static void dispatch_request(Conn *c) {
     if (!c || !c->site) return;
     c->req_start_us = now_us();
     gateway_reset_request(c);
+    apply_client_ip(c);
     if (mf_ctl) {
         uint64_t g = __atomic_load_n(&mf_ctl->cache_gen, __ATOMIC_ACQUIRE);
         if (g != cache_gen_seen) { unsigned si; for (si = 0; si < cfg.site_count; si++) cache_flush(&caches[si]); proxy_cache_flush_all(); cache_gen_seen = g; }
@@ -3724,6 +3892,9 @@ static void dispatch_request(Conn *c) {
         conn_update(c);
         return;
     }
+    /* Host/SNI resolution can change the site; apply that site's trusted-proxy
+     * policy before gateway limits, logging, routing and upstream forwarding. */
+    apply_client_ip(c);
     /* Built-in health/metrics endpoints bypass pause/redirect but still run
      * through API gateway rules below. */
     {
@@ -6552,6 +6723,7 @@ static Conn *h2_new_rc(Conn *pc, H2Stream *st) {
     c->fd = pc->fd;
     c->listener = pc->listener;
     memcpy(c->client, pc->client, sizeof(c->client));
+    memcpy(c->peer, pc->peer, sizeof(c->peer));
     memcpy(c->local_addr, pc->local_addr, sizeof(c->local_addr));
     c->is_h2 = 1;
     c->h2s = pc->h2s;
@@ -11295,6 +11467,14 @@ hdr_fields:
                 fc.req.trailers = (Slice){ tr.data, tr.len };
         }
         r = http_decode_path(fc.req.target, fc.path, sizeof(fc.path), &query);
+        {
+            char orig_peer[48], resolved[48];
+            snprintf(orig_peer, sizeof(orig_peer), "%s", fc.client);
+            resolve_client_ip_from(site, orig_peer, gwh.data ? gwh.data : "",
+                                   gwh.len, resolved);
+            if (resolved[0]) snprintf(fc.client, sizeof(fc.client), "%s", resolved);
+            snprintf(fc.peer, sizeof(fc.peer), "%s", orig_peer);
+        }
         gateway_reset_request(&fc);
         {
             int disp = 0;
@@ -13533,6 +13713,7 @@ static void accept_connections(int listener_index) {
         c->client_io.stream_body = server_stream_body;
         (void)one;
         addr_to_str((struct sockaddr_storage *)&addr, c->client, sizeof(c->client));
+        memcpy(c->peer, c->client, sizeof(c->peer));
         memcpy(c->local_addr, ln->local_addr, sizeof(c->local_addr));
         /* Site resolution is finalized after the TLS handshake (SNI) and
          * Host header; start on the listener's default site. */
@@ -15520,6 +15701,17 @@ static void dump_config(FILE *out, const Config *c) {
                     s->error_pages[k].path);
         for (k = 0; k < s->deny_ip_count; k++)
             fprintf(out, "    deny_ip %s\n", s->deny_ips[k]);
+        if (s->trusted_proxy_count) {
+            fputs("    trusted_proxies", out);
+            for (k = 0; k < s->trusted_proxy_count; k++)
+                fprintf(out, " %s", s->trusted_proxies[k]);
+            fputc('\n', out);
+        }
+        if (s->real_ip_header != MF_REAL_IP_XFF) {
+            static const char *const rih[] = {"off", "x-forwarded-for", "x-real-ip", "forwarded"};
+            unsigned ri = s->real_ip_header;
+            fprintf(out, "    real_ip_header %s\n", ri < 4 ? rih[ri] : "x-forwarded-for");
+        }
         for (k = 0; k < s->deny_path_count; k++)
             fprintf(out, "    deny_path %s\n", s->deny_paths[k]);
         fprintf(out, "    cache_size %zu\n", s->cache_bytes);

@@ -1070,7 +1070,6 @@ Backend *backend_create_proxy(const Route *route,
     Proxy *p = calloc(1, sizeof(Proxy));
     HttpHeaderIter iter;
     Slice name, value;
-    Buffer xff = {0};
     char upstream_host[128];
     (void)server_port; (void)decoded_path;
     if (!p || !client) { free(p); return NULL; }
@@ -1205,16 +1204,14 @@ Backend *backend_create_proxy(const Route *route,
         if (http_header_hop(name)) continue;
         if (slice_ieq(name, "expect")) continue; /* Arremon satisfied 100-continue */
         if (slice_ieq(name, "host")) continue; /* rewritten below */
-        if (slice_ieq(name, "x-forwarded-for")) {
-            if (value.n) {
-                if (xff.len) buffer_puts(&xff, ", ");
-                buffer_append(&xff, value.p, value.n);
-            }
-            continue;
-        }
-        if (slice_ieq(name, "x-forwarded-host") ||
-            slice_ieq(name, "x-real-ip") ||
-            slice_ieq(name, "x-forwarded-for-server")) continue;
+        /* Strip forwarding fields from arbitrary clients and emit a single trusted
+     * chain derived from the effective client IP. The full forwarding headers are
+     * overwritten (never appended to attacker-supplied chains). */
+    if (slice_ieq(name, "x-forwarded-for") ||
+        slice_ieq(name, "x-forwarded-host") ||
+        slice_ieq(name, "x-real-ip") ||
+        slice_ieq(name, "x-forwarded-for-server") ||
+        slice_ieq(name, "forwarded")) continue;
         if (slice_ieq(name, "traceparent")) saw_tp = 1;
         if (fwd_trailers && (slice_ieq(name, "content-length") ||
                              slice_ieq(name, "trailer"))) continue;
@@ -1225,27 +1222,20 @@ Backend *backend_create_proxy(const Route *route,
         buffer_append(&p->send, "\r\n", 2);
     }
     /* Standard forwarding headers: rewrite Host to the upstream authority,
-     * preserve the original Host in X-Forwarded-Host, chain the client IP in
-     * X-Forwarded-For, and expose both the peer and local server addresses. */
+     * preserve the original Host in X-Forwarded-Host, and emit the effective
+     * client IP (real IP behind trusted proxies) as the only X-Forwarded-For /
+     * X-Real-IP values. Inbound forwarding headers were stripped above. */
     buffer_printf(&p->send, "Host: %s\r\n", upstream_host);
     if (request->host.n && request->host.p)
         buffer_printf(&p->send, "X-Forwarded-Host: %.*s\r\n",
                       (int)request->host.n, request->host.p);
     if (client_addr && client_addr[0]) {
         buffer_printf(&p->send, "X-Real-IP: %s\r\n", client_addr);
-        if (xff.len)
-            buffer_printf(&p->send, "X-Forwarded-For: %.*s, %s\r\n",
-                          (int)xff.len, xff.data, client_addr);
-        else
-            buffer_printf(&p->send, "X-Forwarded-For: %s\r\n", client_addr);
-    } else if (xff.len) {
-        buffer_printf(&p->send, "X-Forwarded-For: %.*s\r\n",
-                      (int)xff.len, xff.data);
+        buffer_printf(&p->send, "X-Forwarded-For: %s\r\n", client_addr);
     }
     if (server_addr && server_addr[0])
         buffer_printf(&p->send, "X-Forwarded-For-Server: %s\r\n",
                       server_addr);
-    buffer_free(&xff);
     if (fwd_trailers) {
         /* Emit "Trailer:" names derived from trailer block lines. */
         const char *tp = request->trailers.p, *tend = tp + request->trailers.n;

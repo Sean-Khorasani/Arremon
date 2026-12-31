@@ -166,8 +166,17 @@ Proxy-Wasm backends use the optional `libarremon_wasmtime.so` helper built by
 - `deny_ip <ip>[\/<prefix>]` — block an IPv4/IPv6 literal or CIDR prefix
   (for example `10.0.0.0/8`, `2001:db8::/32`) with `403`; repeatable, up to 8.
   Addresses are validated, canonicalized and range-checked at config load
-- `deny_path <prefix>` — block a decoded path prefix with `403`; repeatable,
+- `deny_path <prefix>` - block a decoded path prefix with `403`; repeatable,
   up to 8 (plain string-prefix match, so `/admin` also blocks `/administrator`)
+- `trusted_proxies <ip|cidr> [...]` - mark reverse proxies whose forwarding
+  headers are trusted for the effective client IP (up to 16 IPv4/IPv6 entries,
+  validated/canonicalized at config load). Requests from any other peer ignore
+  and strip inbound forwarding headers. `real_ip_header x-forwarded-for` (default
+  when trusted proxies are configured), `x-real-ip`, `forwarded` or `off` selects
+  the header; X-Forwarded-For/Forwarded chains use the right-most untrusted hop.
+  Upstream proxy requests receive only the effective client IP in `X-Real-IP`
+  and `X-Forwarded-For` (attacker chains are never appended); gateway IP rate
+  limits and access logs also use the resolved client IP
 - `alias </url-prefix> <directory>` — serve static URLs starting with the
   prefix from `<directory>` instead of `root` (repeatable, up to 4, first
   match wins)
