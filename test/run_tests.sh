@@ -158,8 +158,8 @@ PYEOF
 check "proxy oversized response header 502" 502 \
     "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/node/bighead")"
 # Forwarded headers: Host rewritten to upstream, original Host preserved,
-# X-Forwarded-For chained, X-Real-IP + X-Forwarded-For-Server added, and
-# client-supplied forwarding overrides replaced.
+# X-Real-IP + X-Forwarded-For added, and untrusted client-supplied forwarding
+# headers stripped/replaced by the effective peer IP.
 curl -s -H 'Host: alpha.local:18089' -H 'X-Forwarded-For: 203.0.113.9' \
     -H 'X-Forwarded-Host: spoofed.invalid' -H 'X-Real-IP: 198.51.100.7' \
     -H 'X-Forwarded-For-Server: spoofed' "$BASE/node/echo" > $TMP/fwd.json
@@ -169,7 +169,7 @@ j = json.load(open(sys.argv[1]))
 h = {k.lower(): v for k, v in j.get("req_headers", {}).items()}
 assert h.get("host") == "127.0.0.1:3000", h.get("host")
 assert h.get("x-forwarded-host") == "alpha.local:18089", h.get("x-forwarded-host")
-assert h.get("x-forwarded-for") == "203.0.113.9, 127.0.0.1", h.get("x-forwarded-for")
+assert h.get("x-forwarded-for") == "127.0.0.1", h.get("x-forwarded-for")
 assert h.get("x-real-ip") == "127.0.0.1", h.get("x-real-ip")
 assert h.get("x-forwarded-for-server") == "127.0.0.1:18080", h.get("x-forwarded-for-server")
 sys.exit(0)
