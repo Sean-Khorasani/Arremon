@@ -4,7 +4,6 @@
 #include "client.h"
 #include "common.h"
 #include "http.h"
-#include "tls_api.h"
 #include "util.h"
 
 /* Raw WebSocket tunnel (RFC 6455 upgrade terminated by the server).
@@ -21,6 +20,18 @@
 #define WS_EV_ERROR 4
 
 typedef struct WsTunnel WsTunnel;
+
+/* Optional upstream TLS transport for adopted Upgrade tunnels. Kept as
+ * callbacks so ws.c has no link-time dependency on a TLS backend (fuzz/unit
+ * targets that link ws.c without TLS still build). */
+typedef struct {
+    void *ctx;
+    ssize_t (*write)(void *ctx, const void *data, size_t len);
+    ssize_t (*read)(void *ctx, void *buf, size_t len);
+    int (*want_read)(const void *ctx);
+    int (*want_write)(const void *ctx);
+    void (*destroy)(void *ctx);
+} WsTlsOps;
 
 /* Returns NULL and sets *status on handshake/connect failure. client is
  * the server-owned plaintext sink/source (it encrypts TLS connections). */
@@ -39,9 +50,10 @@ WsTunnel *ws_create_h2(const Route *route, Slice target,
  * of fd and optional upstream TLS client on success; on failure ownership stays
  * with the caller. head is the raw 101 response to flush to the client and
  * pending is any bytes the upstream sent after the 101 headers. */
-WsTunnel *ws_adopt_upgrade(int fd, MfTlsClient *tc, const MfClient *client,
-                           const char *head, size_t head_len,
-                           const char *pending, size_t pending_len);
+WsTunnel *ws_adopt_upgrade(int fd, const WsTlsOps *tls_ops, void *tls_ctx,
+                           const MfClient *client, const char *head,
+                           size_t head_len, const char *pending,
+                           size_t pending_len);
 int ws_fd(const WsTunnel *ws);
 int ws_want_backend(const WsTunnel *ws);  /* WS_EV_READ | WS_EV_WRITE */
 int ws_event(WsTunnel *ws, int events);    /* 1 = done, 0 = continue */

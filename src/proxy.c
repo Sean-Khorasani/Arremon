@@ -1684,6 +1684,32 @@ static int proxy_upgrade_ready(const Backend *b) {
     return p && p->upgrade_ready;
 }
 
+/* TLS callbacks handed to an adopted Upgrade tunnel (keeps ws.c free of a
+ * link-time TLS dependency for fuzz/unit targets). */
+static ssize_t proxy_ws_tls_write(void *ctx, const void *data, size_t len) {
+    return mf_tls_client_write((MfTlsClient *)ctx, data, len);
+}
+static ssize_t proxy_ws_tls_read(void *ctx, void *buf, size_t len) {
+    return mf_tls_client_read((MfTlsClient *)ctx, buf, len);
+}
+static int proxy_ws_tls_want_read(const void *ctx) {
+    return mf_tls_client_want_read((const MfTlsClient *)ctx);
+}
+static int proxy_ws_tls_want_write(const void *ctx) {
+    return mf_tls_client_want_write((const MfTlsClient *)ctx);
+}
+static void proxy_ws_tls_destroy(void *ctx) {
+    mf_tls_client_free((MfTlsClient *)ctx);
+}
+static const WsTlsOps proxy_ws_tls_ops = {
+    .ctx = NULL,
+    .write = proxy_ws_tls_write,
+    .read = proxy_ws_tls_read,
+    .want_read = proxy_ws_tls_want_read,
+    .want_write = proxy_ws_tls_want_write,
+    .destroy = proxy_ws_tls_destroy
+};
+
 /* Hand the upgraded upstream connection to a raw tunnel. Always consumes and
  * frees the Proxy; on success the tunnel takes ownership of fd/TLS and any
  * bytes already buffered after the 101 headers. */
@@ -1694,7 +1720,8 @@ static WsTunnel *proxy_take_upgrade(Backend *b) {
         if (p) proxy_destroy(p);
         return NULL;
     }
-    ws = ws_adopt_upgrade(p->fd, p->tc, p->client,
+    ws = ws_adopt_upgrade(p->fd, p->tc ? &proxy_ws_tls_ops : NULL, p->tc,
+                          p->client,
                           p->response.data ? p->response.data : "",
                           p->response.len,
                           p->recv.data ? p->recv.data : "", p->recv.len);
