@@ -81,6 +81,8 @@ agent_values = {
 }
 agent_out = Path(env["AGENT_CONFIG"])
 render(ex_root / "configs" / "janus-agent.toml.in", agent_values, agent_out, 0o600)
+windows_agent_out = runtime / "janus-agent.windows.toml"
+render(ex_root / "configs" / "janus-agent.windows.toml.in", agent_values, windows_agent_out, 0o600)
 
 state = {
     "tls_mode": tls_mode,
@@ -97,6 +99,7 @@ state = {
     "runtime": str(runtime),
     "janus_repo": env["JANUS_REPO"],
     "agent_config": str(agent_out),
+    "windows_agent_config": str(windows_agent_out),
 }
 state_path = runtime / "state.json"
 state_path.write_text(__import__("json").dumps(state, indent=2) + "\n")

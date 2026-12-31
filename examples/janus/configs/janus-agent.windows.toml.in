@@ -1,0 +1,27 @@
+# Rendered by examples/janus/scripts/render-conf.py for Windows agents.
+# Contains the generated demo signing key: copy it to the Windows machine,
+# keep it private, and never commit it.
+controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_GRPC_PORT_1@"
+http_controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_HTTP_PORT_1@"
+execution_mode = "passive"
+cache_path = "C:\\ProgramData\\JanusAgent\\agent.sqlite3"
+host_uuid_path = "C:\\ProgramData\\JanusAgent\\host-id"
+report_path = "C:\\ProgramData\\JanusAgent\\report.html"
+sarif_path = "C:\\ProgramData\\JanusAgent\\report.sarif"
+scan_interval_seconds = 900
+max_file_bytes = 2097152
+max_binary_bytes = 16777216
+command_signing_key = "@COMMAND_SIGNING_KEY@"
+scan_roots = ["C:\\Users\\Public\\Documents"]
+exclude_dirs = [".git", "node_modules", "target", "dist", ".venv", "__pycache__"]
+network_targets = []
+enable_runtime_discovery = false
+enable_process_memory_scraping = false
+enable_plugin_discovery = false
+enable_active_tls_probing = false
+plugin_dirs = []
+
+[active]
+allowed_services = ["windows-trust-store", "windows-schannel-policy"]
+allowed_config_roots = ["C:\\Users\\Public\\Documents"]
+backup_dir = "C:\\ProgramData\\JanusAgent\\backups"

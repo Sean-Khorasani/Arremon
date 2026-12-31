@@ -252,10 +252,12 @@ finding after the upload.
    TCP ports `29443` and `28081` (and `28443` for the dashboard) through the
    firewall. For WSL2, either use the WSL IP (`hostname -I`) or ensure Windows
    localhost forwarding reaches the WSL ports.
-3. Copy the shared signing key value from
-   `examples/janus/runtime/secrets/command-signing.key` (64 hex chars) to the
-   Windows machine and create `C:\ProgramData\JanusAgent\janus-agent.toml`
-   (never commit this file):
+3. `render-conf.py` also writes a ready-to-copy Windows config at
+   `examples/janus/runtime/janus-agent.windows.toml` (contains the shared
+   signing key; chmod 600, never commit it). Copy it to
+   `C:\ProgramData\JanusAgent\janus-agent.toml` and adjust `scan_roots` if
+   desired — or create the file manually with the shared key from
+   `examples/janus/runtime/secrets/command-signing.key` (64 hex chars):
 
 ```toml
 controller_endpoint = "http://<HOST>:29443"
