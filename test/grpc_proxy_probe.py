@@ -132,6 +132,28 @@ def start_h2_upstream(state, tls_ctx=None):
             responded = False
             echo_mode = False
             trailers_sent = False
+            echo_pending = bytearray()
+            echo_request_done = False
+
+            def flush_echo():
+                nonlocal trailers_sent
+                while echo_pending:
+                    window = c.local_flow_control_window(1)
+                    if window <= 0:
+                        break
+                    n = min(len(echo_pending), window,
+                            c.max_outbound_frame_size)
+                    chunk = bytes(echo_pending[:n])
+                    del echo_pending[:n]
+                    c.send_data(1, chunk)
+                if (echo_request_done and not echo_pending and not
+                        trailers_sent and echo_mode):
+                    c.send_headers(1, [
+                        ('grpc-status', '0'),
+                        ('x-trailer', 'echo'),
+                    ], end_stream=True)
+                    trailers_sent = True
+
             while True:
                 if hasattr(s, 'pending') and s.pending():
                     readable = [s]
@@ -186,26 +208,17 @@ def start_h2_upstream(state, tls_ctx=None):
                         c.acknowledge_received_data(ev.flow_controlled_length,
                                                     ev.stream_id)
                         if echo_mode:
-                            c.send_data(ev.stream_id, ev.data)
+                            echo_pending.extend(ev.data)
                     elif isinstance(ev, h2.events.TrailersReceived):
                         rec['trailers'] = {k: v for k, v in ev.headers}
                         rec['end_time'] = time.monotonic()
                         if echo_mode:
-                            c.send_headers(ev.stream_id, [
-                                ('grpc-status', '0'),
-                                ('x-trailer', 'echo'),
-                            ], end_stream=True)
-                            trailers_sent = True
+                            echo_request_done = True
                     elif isinstance(ev, h2.events.StreamEnded):
                         rec['end_time'] = time.monotonic()
                         path = rec['headers'].get(':path', '')
                         if path.startswith('/grpc/echo'):
-                            if not trailers_sent:
-                                c.send_headers(ev.stream_id, [
-                                    ('grpc-status', '0'),
-                                    ('x-trailer', 'echo'),
-                                ], end_stream=True)
-                                trailers_sent = True
+                            echo_request_done = True
                         elif path.startswith('/grpc/plain'):
                             body = b'hello-h2c'
                             c.send_headers(ev.stream_id, [
@@ -221,6 +234,8 @@ def start_h2_upstream(state, tls_ctx=None):
                         if path.startswith('/grpc/plain') and not responded:
                             responded = True
                         state.record(rec)
+                if echo_mode:
+                    flush_echo()
                 out = c.data_to_send()
                 if out:
                     s.sendall(out)
@@ -322,7 +337,15 @@ def h2_request(port, headers, body_pieces=None, trailers=None,
             if out:
                 s.sendall(out)
         if time.monotonic() - start > timeout:
-            raise TimeoutError('h2 request timed out')
+            raise TimeoutError(
+                'h2 request timed out after %.1fs: status=%r headers=%r '
+                'body=%d chunks=%d trailers=%r stream_error=%r pending=%d '
+                'idx=%d/%d trailers_sent=%r' % (
+                    time.monotonic() - start, result['status'],
+                    result['headers'], len(result['body']),
+                    len(result['chunks']), result['trailers'], stream_error,
+                    len(c.data_to_send()) if hasattr(c, 'data_to_send') else -1,
+                    idx, len(pieces), trailers_sent))
         try:
             data = s.recv(65536)
         except socket.timeout:

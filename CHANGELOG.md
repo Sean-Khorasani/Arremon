@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- gRPC proxy probe's mock HTTP/2 upstream now respects outbound flow-control
+  windows when echoing request data and defers response trailers until pending
+  echo data drains, removing intermittent timeouts under load; `h2_request`
+  timeout diagnostics include partial response state.
 - Proxy pools now retry idempotent fully-buffered requests (GET/HEAD/PUT/
   DELETE/OPTIONS/TRACE) once against the next untried healthy upstream when
   the selected target fails to connect or closes/errors before response
