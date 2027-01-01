@@ -1428,6 +1428,84 @@ server {
           'rc=%r out=%r' % (rr.returncode, (rr.stderr + rr.stdout)[:160]))
 
 
+def scenario_weighted_pool(tmp):
+    """Per-target proxy weights (weight=N) steer built-in round-robin."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = ('w-' + self.server.tag).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    servers = []
+    for tag in ('a', 'b'):
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        srv.tag = tag
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+    pa, pb = servers[0].server_port, servers[1].server_port
+    port = free_port()
+    conf_path = os.path.join(tmp, 'weighted-pool.conf')
+    conf = '''workers 1
+admin_listen none
+health_check_interval 0
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d weight=3
+    proxy /api 127.0.0.1:%d weight=1
+}
+''' % (port, tmp, pa, pb)
+    with open(conf_path, 'w') as f:
+        f.write(conf)
+    proc = start(conf, name='weighted-pool')
+    try:
+        if not wait_port(port):
+            bad('weighted pool: server did not start')
+        else:
+            seen = [http1(port, '/api/x').body.decode(errors='replace')
+                    for _ in range(8)]
+            check('proxy pool weighted round-robin honors weight=3:1',
+                  seen.count('w-a') == 6 and seen.count('w-b') == 2,
+                  'seen=%r' % (seen,))
+    finally:
+        stop(proc)
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+    dump_path = os.path.join(tmp, 'weighted-dump.conf')
+    with open(dump_path, 'w') as f:
+        drc = subprocess.run([WS, '-T', conf_path], stdout=f,
+                             stderr=subprocess.DEVNULL).returncode
+    with open(dump_path) as f:
+        dumped = f.read()
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('weighted pool: dump-config round-trips weight and validates',
+          drc == 0 and vrc == 0 and
+          'proxy /api 127.0.0.1:%d weight=3' % pa in dumped,
+          'drc=%d vrc=%d' % (drc, vrc))
+    invalid_results = []
+    for bad_weight in ('0', '1001', 'abc', '3.5'):
+        bad_conf = os.path.join(tmp, 'bad-weight-%s.conf' % bad_weight)
+        with open(bad_conf, 'w') as f:
+            f.write('workers 1\nserver {\n    listen 127.0.0.1:%d\n'
+                    '    root %s\n    proxy /api 127.0.0.1:%d weight=%s\n'
+                    '    proxy /api 127.0.0.1:%d\n}\n' %
+                    (free_port(), tmp, pa, bad_weight, pb))
+        invalid_results.append(subprocess.run(
+            [WS, '-t', bad_conf], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL).returncode)
+    check('weighted pool: invalid weights rejected (0, >1000, non-numeric)',
+          all(rc != 0 for rc in invalid_results),
+          'rcs=%r' % (invalid_results,))
+
+
 def scenario_proxy_health_http(tmp):
     """Optional HTTP health_check_path marks non-2xx/3xx backends down."""
     lock = threading.Lock()
@@ -2364,6 +2442,7 @@ def main():
         scenario_compat_features,
         scenario_config_language,
         scenario_upstream_pool,
+        scenario_weighted_pool,
         scenario_proxy_health_http,
         scenario_proxy_retry,
         scenario_proxy_passive_health,

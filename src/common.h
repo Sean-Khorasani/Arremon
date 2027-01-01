@@ -57,6 +57,8 @@ typedef struct {
     char prefix[MF_NAME_LEN];
     Address address;
     PoolAddress pool[MF_MAX_ROUTE_UPSTREAMS - 1]; /* additional upstreams for load balancing */
+    unsigned lb_weights[MF_MAX_ROUTE_UPSTREAMS]; /* per-target weights (0 = 1) */
+    unsigned lb_weight_cursor; /* per-route weighted round-robin cursor */
     unsigned pool_count;
     int upstream_tls;         /* 1 = https:// upstream (TLS client) */
     char upstream_sni[MF_NAME_LEN]; /* SNI / verification name ("" = none) */

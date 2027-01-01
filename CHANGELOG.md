@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Weighted proxy upstream pools (JT-065 slice): `proxy <prefix> <address>
+  [weight=N]` accepts an optional per-target `weight=1..1000` (default 1) on
+  the primary and repeated pool lines. Built-in round-robin uses a per-route
+  weighted cursor when any weight > 1 (falling back to healthy targets),
+  module LB policies receive the configured weight in `mf_lb_candidate.weight`,
+  and dump-config round-trips non-default weights while invalid weights are
+  rejected at config validation. `session_features_probe` covers a 3:1 pool
+  distribution, dump/validate round-trip and invalid weights (127 passed);
+  CONFIG docs updated.
 - Named Arremon admin identities for the runtime admin socket: repeatable
   global `admin_user <name> <token> [admin|readonly]` (max 8, validated/unique
   names, role defaults to `admin`) are authenticated in constant time before

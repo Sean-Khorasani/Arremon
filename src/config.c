@@ -2020,8 +2020,24 @@ static int apply_directive(Parser *ps, char **words, int n) {
         Address parsed;
         char addr_text[MF_PATH_LEN];
         int is_https = 0, is_h2c = 0;
+        unsigned weight = 1;
         int kind = words[0][0] == 'f' ? 1 : (words[0][0] == 'w' ? 2 : 0);
-        REQUIRE(kind == 1 ? 4 : 3);
+        if (kind == 1) {
+            if (n != 4) FAIL("wrong argument count");
+        } else if (kind == 2) {
+            if (n != 3) FAIL("wrong argument count");
+        } else if (n != 3 && n != 4) {
+            FAIL("wrong argument count");
+        }
+        if (kind == 0 && n == 4) {
+            char *endp = NULL;
+            unsigned long wv;
+            if (strncmp(words[3], "weight=", 7) != 0 || !words[3][7])
+                BAD_VALUE();
+            wv = strtoul(words[3] + 7, &endp, 10);
+            if (!endp || *endp || wv < 1 || wv > 1000) BAD_VALUE();
+            weight = (unsigned)wv;
+        }
         if (!site) site = &cfg->sites[0];
         if (!strncmp(words[2], "https://", 8)) {
             if (kind != 0) BAD_VALUE(); /* TLS scheme only valid for proxy */
@@ -2064,6 +2080,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
                     if (resolver_warm(parsed.host, parsed.port, &resolved) != 0)
                         BAD_VALUE();
                 }
+                route->lb_weights[route->pool_count + 1] = weight;
                 route->pool_count++;
                 return 0;
             }
@@ -2074,6 +2091,10 @@ static int apply_directive(Parser *ps, char **words, int n) {
                                 : (kind == 2 ? ROUTE_WS : ROUTE_PROXY);
         if (copy_string(route->prefix, sizeof(route->prefix), words[1])) BAD_VALUE();
         route->address = parsed;
+        memset(route->lb_weights, 0, sizeof(route->lb_weights));
+        route->lb_weights[0] = weight;
+        route->lb_weight_cursor = 0;
+        route->pool_count = 0;
         route->upstream_tls = is_https;
         route->upstream_h2 = is_h2c;
         if (is_https && parsed.is_hostname)

@@ -16281,6 +16281,8 @@ static void dump_config(FILE *out, const Config *c) {
                         rt->prefix, scheme, a);
                 if (rt->type == ROUTE_FASTCGI && rt->script[0])
                     fprintf(out, " %s", rt->script);
+                if (rt->type == ROUTE_PROXY && rt->lb_weights[0] > 1)
+                    fprintf(out, " weight=%u", rt->lb_weights[0]);
                 fputc('\n', out);
             }
             for (unsigned pk = 0; pk < rt->pool_count && rt->type == ROUTE_PROXY; pk++) {
@@ -16291,7 +16293,10 @@ static void dump_config(FILE *out, const Config *c) {
                                          : (rt->upstream_tls ? "https://" : "");
                 pool_address_to(&rt->pool[pk], &pa);
                 config_dump_addr(&pa, pbuf, sizeof(pbuf));
-                fprintf(out, "    proxy %s %s%s\n", rt->prefix, scheme, pbuf);
+                fprintf(out, "    proxy %s %s%s", rt->prefix, scheme, pbuf);
+                if (rt->lb_weights[pk + 1] > 1)
+                    fprintf(out, " weight=%u", rt->lb_weights[pk + 1]);
+                fputc('\n', out);
             }
             if (rt->rl_enabled)
                 fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,

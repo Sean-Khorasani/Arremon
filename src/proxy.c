@@ -1258,11 +1258,17 @@ Backend *backend_create_proxy(const Route *route,
             unsigned i;
             unsigned selected_idx = 0;
             int found = 0;
+            unsigned weights[MF_MAX_ROUTE_UPSTREAMS];
+            unsigned total_weight = 0;
+            int weighted = 0;
             Address addrs[MF_MAX_ROUTE_UPSTREAMS];
             for (i = 0; i < total; i++) {
                 if (i == 0) addrs[i] = route->address;
                 else pool_address_to(&route->pool[i - 1], &addrs[i]);
                 proxy_health_note_tls(&addrs[i], route->upstream_tls);
+                weights[i] = route->lb_weights[i] ? route->lb_weights[i] : 1;
+                total_weight += weights[i];
+                if (weights[i] > 1) weighted = 1;
             }
             if (custom_lb) {
                 mf_lb_candidate mcs[MF_MAX_ROUTE_UPSTREAMS];
@@ -1285,7 +1291,7 @@ Backend *backend_create_proxy(const Route *route,
                     mcs[i].address = addrbuf[i];
                     mcs[i].healthy = !proxy_health_is_down(&addrs[i]);
                     mcs[i].active = proxy_lb_active(&addrs[i]);
-                    mcs[i].weight = 1;
+                    mcs[i].weight = weights[i];
                 }
                 memset(&lreq, 0, sizeof(lreq));
                 lreq.size = sizeof(lreq);
@@ -1319,6 +1325,35 @@ Backend *backend_create_proxy(const Route *route,
                         if (!proxy_health_is_down(&addrs[i])) {
                             p->address = addrs[i];
                             selected_idx = i;
+                            found = 1;
+                            break;
+                        }
+                    }
+                }
+            } else if (weighted) {
+                Route *mutable_route = (Route *)route;
+                unsigned cursor = __atomic_fetch_add(
+                    &mutable_route->lb_weight_cursor, 1, __ATOMIC_RELAXED);
+                unsigned slot = cursor % total_weight;
+                unsigned chosen = total;
+                unsigned acc = 0;
+                for (i = 0; i < total; i++) {
+                    if (slot < acc + weights[i]) {
+                        chosen = i;
+                        break;
+                    }
+                    acc += weights[i];
+                }
+                if (chosen < total && !proxy_health_is_down(&addrs[chosen])) {
+                    p->address = addrs[chosen];
+                    selected_idx = chosen;
+                    found = 1;
+                } else {
+                    for (i = 0; i < total; i++) {
+                        unsigned idx = (cursor + i) % total;
+                        if (!proxy_health_is_down(&addrs[idx])) {
+                            p->address = addrs[idx];
+                            selected_idx = idx;
                             found = 1;
                             break;
                         }

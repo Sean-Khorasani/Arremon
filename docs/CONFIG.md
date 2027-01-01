@@ -311,10 +311,12 @@ Pebble-based ACME/PKI simulation.
   the headers arrive before the body (Content-Length and chunked framing are
   relayed as-is with end-to-end backpressure; the total is still capped by
   `max_body`).
-- `proxy <prefix> <address|https://address|h2c://address|h2s://address>` -
+- `proxy <prefix> <address|https://address|h2c://address|h2s://address> [weight=N]` -
   repeat with the same prefix to add more upstreams to a round-robin pool (up
-  to 16 targets); unhealthy targets are skipped using the global
-  `health_check_*` settings. Idempotent fully-buffered requests (GET/HEAD/PUT/
+  to 16 targets); optional `weight=N` (`1..1000`, default `1`) sets the
+  built-in weighted round-robin share for that target (and is passed to module
+  LB policies as candidate weight); unhealthy targets are skipped using the
+  global `health_check_*` settings. Idempotent fully-buffered requests (GET/HEAD/PUT/
   DELETE/OPTIONS/TRACE) are retried once against the next untried healthy
   target when the selected upstream fails to connect or closes/errors before
   response headers; the failed target records a health failure. Streaming
