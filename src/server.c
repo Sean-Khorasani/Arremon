@@ -15373,6 +15373,7 @@ static void cfg_commit_pending(PendingReload *p) {
     cfg.admin_user_count = nc->admin_user_count;
     memcpy(cfg.admin_user_names, nc->admin_user_names, sizeof(cfg.admin_user_names));
     memcpy(cfg.admin_user_tokens, nc->admin_user_tokens, sizeof(cfg.admin_user_tokens));
+    memcpy(cfg.admin_user_roles, nc->admin_user_roles, sizeof(cfg.admin_user_roles));
     cfg.metrics_listen = nc->metrics_listen;
     cfg.metrics_addr = nc->metrics_addr;
     memcpy(cfg.log_file, nc->log_file, sizeof(cfg.log_file));
@@ -15936,6 +15937,7 @@ static void dump_config(FILE *out, const Config *c) {
             dump_quoted(out, c->admin_user_names[aui]);
             fputc(' ', out);
             dump_quoted(out, c->admin_user_tokens[aui]);
+            if (c->admin_user_roles[aui]) fputs(" readonly", out);
             fputc('\n', out);
         }
     }

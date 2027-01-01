@@ -52,12 +52,16 @@ Module administration is available through the same socket:
 ```
 
 Admin authentication supports either the legacy `admin_token <secret>` or
-named identities via repeatable `admin_user <name> <token>` (up to 8). With
-named users configured, commands authenticate as that name and core audit
-records include `actor=<name>` (`admin_command` sanitized detail ends with
-`actor=...`; raw tokens are never persisted; legacy token records
-`actor=legacy`, unauthenticated attempts `actor=unauthenticated`). Prefix every
-command with `token <secret> `, for example:
+named identities via repeatable `admin_user <name> <token> [admin|readonly]`
+(up to 8; role defaults to `admin`). With named users configured, commands
+authenticate as that name and core audit records include `actor=<name>`
+(`admin_command` sanitized detail ends with `actor=...`; raw tokens are never
+persisted; legacy token records `actor=legacy`, unauthenticated attempts
+`actor=unauthenticated`). `readonly` identities are limited to inspection
+commands (`ping`, `list`, `status`, `stats`, `conns`, `help`,
+`module list/info/validate`, `acme [list]`); any mutating command is rejected
+with `ERR forbidden` and recorded as an audited error. Prefix every command
+with `token <secret> `, for example:
 
 ```sh
 ./arremon --admin /run/arremon/admin.sock token "$MF_ADMIN_TOKEN" stats
@@ -171,8 +175,9 @@ are used for authentication, WAF, rate limiting, ACME and PKCS#11 operations.
 Add `core_audit 1` to also record core control-plane admin commands
 (`kind:"core"`, `module:"arremon"`, `event:"admin_command"`) such as
 `pause`/`resume`, `reload`, `cache flush`, `module` operations and rejected
-admin authentication attempts. Each record carries `result=ok|error`, the
-sanitized command line and `actor=<identity>`; the optional `token <secret>`
+admin authentication attempts. Each record carries `result=ok|error`
+(non-`ERR` replies are `ok`), the sanitized command line and `actor=<identity>`;
+the optional `token <secret>`
 auth prefix is stripped and never written. Core auditing is opt-in so existing module-only audit
 consumers keep receiving only module events; without `audit_log`, audit
 writes are no-ops.

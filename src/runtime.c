@@ -46,6 +46,7 @@ extern void mf_cache_flush_site(unsigned idx);
 
 MfCtl *mf_ctl; /* the shared control block; NULL = runtime control off */
 static char admin_last_actor[64] = "local";
+static int admin_last_readonly;
 static char ctl_shm_name[80];
 static size_t ctl_map_len;
 
@@ -1167,6 +1168,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
      * with "token <secret> " (the secret is then stripped). Named identities
      * from admin_user are checked before the legacy admin_token fallback and
      * recorded as the audit actor. */
+    admin_last_readonly = 0;
     if (cfg.admin_token[0] || cfg.admin_user_count) {
         const char *t = cmd;
         unsigned ai;
@@ -1186,6 +1188,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                                         strlen(cfg.admin_user_tokens[ai]))) {
                     snprintf(admin_last_actor, sizeof(admin_last_actor), "%s",
                              cfg.admin_user_names[ai]);
+                    admin_last_readonly = cfg.admin_user_roles[ai] ? 1 : 0;
                     matched = 1;
                     break;
                 }
@@ -1224,6 +1227,27 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
     if (!arg[0]) arg = NULL;
     /* CLI mode may pass the site argument separately (argv[2]). */
     if (argc > 2 && argv[2] && argv[2][0]) arg = argv[2];
+
+    if (admin_last_readonly) {
+        int allowed = 0;
+        if (!strcmp(word, "ping") || !strcmp(word, "list") ||
+            !strcmp(word, "status") || !strcmp(word, "stats") ||
+            !strcmp(word, "conns") || !strcmp(word, "help")) {
+            allowed = 1;
+        } else if (!strcmp(word, "module") && arg &&
+                   (!strncmp(arg, "list", 4) || !strncmp(arg, "info", 4) ||
+                    !strncmp(arg, "validate", 8))) {
+            allowed = 1;
+        } else if (!strcmp(word, "acme") &&
+                   (!arg || !strncmp(arg, "list", 4))) {
+            allowed = 1;
+        }
+        if (!allowed) {
+            buffer_printf(out, "ERR forbidden: admin identity %s is read-only",
+                          admin_last_actor);
+            return 0;
+        }
+    }
 
     if (!mf_ctl && strcmp(word, "ping") && strcmp(word, "help")) {
         buffer_puts(out, "ERR runtime control unavailable (no control block)");
@@ -1756,8 +1780,8 @@ static void admin_audit_command(const char *line, const char *reply) {
         while (*q == ' ' || *q == '\t') q++;
         p = q;
     }
-    result_ok = reply && strncmp(reply, "OK", 2) == 0;
     result_err = reply && strncmp(reply, "ERR", 3) == 0;
+    result_ok = reply && reply[0] && !result_err;
     o = (size_t)snprintf(detail, sizeof(detail), "result=%s command=",
                          result_ok ? "ok" : (result_err ? "error" : "other"));
     for (i = 0; p[i] && o + 2 < sizeof(detail) && i < 200; i++) {

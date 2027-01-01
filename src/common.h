@@ -349,6 +349,7 @@ typedef struct {
     unsigned admin_user_count;    /* named admin socket identities */
     char admin_user_names[MF_MAX_ADMIN_USERS][64];
     char admin_user_tokens[MF_MAX_ADMIN_USERS][128];
+    unsigned char admin_user_roles[MF_MAX_ADMIN_USERS]; /* 0=admin, 1=readonly */
     size_t log_rotate_size;       /* 0 = disabled */
     unsigned log_rotate_count;   /* number of rotated backups */
     /* Upstream health probing (global; shared by every proxy backend). */

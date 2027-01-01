@@ -3,15 +3,18 @@
 ## Unreleased
 
 - Named Arremon admin identities for the runtime admin socket: repeatable
-  global `admin_user <name> <token>` (max 8, validated/unique names) are
-  authenticated in constant time before the legacy `admin_token` fallback.
-  Core audit `admin_command` records now append `actor=<name>` (`legacy`,
-  `local`, or `unauthenticated` as appropriate) while still stripping the auth
-  prefix and never persisting tokens; named admin config is validated,
-  reloaded into workers and round-tripped by dump-config (like admin_token,
-  `-T` output includes auth values and is sensitive). core_audit_probe
-  covers named-token auth, actor attribution, secret redaction and invalid
-  config rejection (14 checks); CONFIG/OPERATIONS docs updated.
+  global `admin_user <name> <token> [admin|readonly]` (max 8, validated/unique
+  names, role defaults to `admin`) are authenticated in constant time before
+  the legacy `admin_token` fallback. `readonly` identities are restricted to
+  inspection commands (ping/list/status/stats/conns/help, module
+  list/info/validate, acme list) and rejected with `ERR forbidden` otherwise.
+  Core audit `admin_command` records append `actor=<name>` (`legacy`, `local`,
+  or `unauthenticated` as appropriate) while still stripping the auth prefix
+  and never persisting tokens; named admin config is validated, reloaded into
+  workers and round-tripped by dump-config (like admin_token, `-T` output
+  includes auth values and is sensitive). core_audit_probe covers named-token
+  auth, readonly enforcement, actor attribution, secret redaction and invalid
+  config rejection (16 checks); CONFIG/OPERATIONS docs updated.
 - Dedicated internal metrics listener (JT-064 slice): new global
   `metrics_listen 127.0.0.1:PORT` / `[::1]:PORT` (or `off`/`none`) binds a
   loopback-only listener serving only `GET`/`HEAD /metrics` with the full

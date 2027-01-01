@@ -131,6 +131,7 @@ def main():
     port = free_port()
     token = 'audit-secret-token-value'
     named_token = 'named-admin-secret-value'
+    viewer_token = 'readonly-admin-secret-value'
     conf = os.path.join(tmp, 'arremon.conf')
     tls_port = None
     openssl = ('/usr/bin/openssl' if os.path.exists('/usr/bin/openssl')
@@ -160,6 +161,7 @@ def main():
 admin_listen %s
 admin_token %s
 admin_user ops %s
+admin_user viewer %s readonly
 audit_log %s
 core_audit 1
 log_level error
@@ -170,7 +172,7 @@ server {
     api_key auditkey audit-key-secret
     metrics_path /metrics
 }
-%s''' % (sock, token, named_token, audit, port, tmp, tls_block)
+%s''' % (sock, token, named_token, viewer_token, audit, port, tmp, tls_block)
     with open(conf, 'w') as f:
         f.write(conf_text)
     p = subprocess.Popen([WS, conf], stdout=subprocess.PIPE,
@@ -196,7 +198,8 @@ server {
                              stderr=subprocess.DEVNULL).returncode
         check('core audit: dump-config round-trips audit_log and core_audit',
               rc == 0 and vrc == 0 and 'core_audit 1' in dumped and
-              'audit_log' in dumped and 'admin_user ops' in dumped,
+              'audit_log' in dumped and 'admin_user ops' in dumped and
+              'admin_user viewer' in dumped and 'readonly' in dumped,
               'rc=%d vrc=%d' % (rc, vrc))
         bad_conf = os.path.join(tmp, 'bad-admin-user.conf')
         with open(bad_conf, 'w') as f:
@@ -215,6 +218,15 @@ server {
                               stderr=subprocess.DEVNULL).returncode
         check('core audit: duplicate or block-scoped admin_user rejected',
               brc != 0 and brc2 != 0, 'rc=%d,%d' % (brc, brc2))
+        bad_conf3 = os.path.join(tmp, 'bad-admin-role.conf')
+        with open(bad_conf3, 'w') as f:
+            f.write('listen 127.0.0.1:%d\nroot %s\nadmin_user a x superuser\n'
+                    % (free_port(), tmp))
+        brc3 = subprocess.run([WS, '-t', bad_conf3],
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode
+        check('core audit: unknown admin_user role rejected',
+              brc3 != 0, 'rc=%d' % brc3)
 
         # Missing / wrong token -> denied and audited without the secret.
         r1 = admin_cmd(sock, 'ping')
@@ -237,6 +249,18 @@ server {
               r9.startswith('OK') and r10.startswith('OK') and
               r11.startswith('ERR auth failed'),
               'replies=%r' % ([r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11],))
+        r12 = admin_cmd(sock, 'token %s list' % viewer_token)
+        r13 = admin_cmd(sock, 'token %s module list' % viewer_token)
+        r14 = admin_cmd(sock, 'token %s pause 0' % viewer_token)
+        r15 = admin_cmd(sock, 'token %s reload %s' % (viewer_token, conf))
+        r16 = admin_cmd(sock, 'token %s cache flush' % viewer_token)
+        r17 = admin_cmd(sock, 'token %s module load /tmp/x.so' % viewer_token)
+        r18 = admin_cmd(sock, 'token %s acme clear' % viewer_token)
+        check('core audit: readonly admin restricted to inspection commands',
+              r12.startswith('idx state') and 'no modules loaded' in r13 and
+              all(r.startswith('ERR forbidden') for r in
+                  (r14, r15, r16, r17, r18)),
+              'replies=%r' % ([r12[:20], r13, r14, r15, r16, r17, r18],))
 
         # Give the admin thread a moment to append the final records.
         time.sleep(0.2)
@@ -247,6 +271,7 @@ server {
         check('core audit: admin secret never persisted',
               token.encode() not in raw and
               named_token.encode() not in raw and
+              viewer_token.encode() not in raw and
               b'wrong-secret-value' not in raw and
               b'wrong-named-secret' not in raw)
         events = []
@@ -274,7 +299,11 @@ server {
                   d.endswith(' actor=ops') for d in details) and
               any(d.startswith('result=error command=ping') and
                   d.endswith(' actor=unauthenticated') for d in details) and
-              repr(details[:12]))
+              any(d.startswith('result=ok command=list') and
+                  d.endswith(' actor=viewer') for d in details) and
+              any(d.startswith('result=error command=pause 0') and
+                  d.endswith(' actor=viewer') for d in details),
+              repr(details[:16]))
 
         # Gateway auth failures: metrics count every request, core audit
         # records carry request context and rate-limit bursts with suppressed=.

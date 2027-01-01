@@ -940,10 +940,17 @@ static int apply_directive(Parser *ps, char **words, int n) {
             cfg->metrics_listen = 1;
         }
     } else if (!strcmp(words[0], "admin_user")) {
-        /* Named admin socket identities: admin_user <name> <token>. */
+        /* Named admin socket identities: admin_user <name> <token> [readonly]. */
         unsigned ui;
         size_t ti;
-        REQUIRE(3);
+        unsigned char role = 0;
+        if (n != 3 && n != 4) FAIL("wrong argument count");
+        if (n == 4) {
+            if (!strcmp(words[3], "readonly") || !strcmp(words[3], "read"))
+                role = 1;
+            else if (strcmp(words[3], "admin") && strcmp(words[3], "write"))
+                BAD_VALUE();
+        }
         if (strlen(words[1]) >= sizeof(cfg->admin_user_names[0]) ||
             strlen(words[2]) >= sizeof(cfg->admin_user_tokens[0]) ||
             cfg->admin_user_count >= MF_MAX_ADMIN_USERS)
@@ -964,6 +971,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
                  sizeof(cfg->admin_user_names[0]), "%s", words[1]);
         snprintf(cfg->admin_user_tokens[cfg->admin_user_count],
                  sizeof(cfg->admin_user_tokens[0]), "%s", words[2]);
+        cfg->admin_user_roles[cfg->admin_user_count] = role;
         cfg->admin_user_count++;
     } else if (!strcmp(words[0], "log_file")) {
         /* Global scope: append-only log destination (default stderr). */
