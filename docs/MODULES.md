@@ -801,11 +801,12 @@ with TLS ALPN h2, `MF_HTTP_FLAG_HTTP2`, `MF_HTTP_FLAG_INSECURE`/`ca_file`,
 pooled connections, HPACK, flow control, GOAWAY retirement, streaming
 status/header/body/trailer callbacks and `cancel_flag`).
 
-### `otel` — OpenTelemetry metrics exporter
+### `otel` — OpenTelemetry metrics and traces exporter
 
 ```nginx
 module otel {
     endpoint http://127.0.0.1:4318/v1/metrics   # OTLP/HTTP JSON
+    traces_endpoint http://127.0.0.1:4318/v1/traces  # optional
     service_name arremon
     interval_ms 1000
     timeout_ms 2000
@@ -816,6 +817,20 @@ Counts requests, 4xx/5xx errors, response bytes, latency and exporter
 success/failure via the log hook and posts OTLP/HTTP JSON metrics from a
 background thread with a bounded timeout. Exporter never runs on the event
 loop. Each worker exports its own counters.
+
+When `traces_endpoint` is configured (or derived automatically from an
+`endpoint` ending in `/v1/metrics` by replacing the suffix with `/v1/traces`;
+set `traces_endpoint off` to disable), the module also exports OTLP/HTTP JSON
+spans (`resourceSpans`/`scopeSpans`, HTTP `POST` with `application/json`).
+Each sampled request emits a `SPAN_KIND_SERVER` span using the request W3C
+trace context (incoming `traceparent`/`tracestate` or generated context) with
+method/path/status/body-size attributes and OK/ERROR status; child spans
+created by modules through the host tracing API are exported as
+`SPAN_KIND_INTERNAL` spans parented to the request span. Spans are buffered in
+a bounded per-worker queue (64 spans per export batch, 128 queued; overflow
+drops new spans rather than blocking the event loop) and failed exports are
+retried on the next interval. Metrics and traces share the same timeout and
+background thread.
 
 ### `codec_brotli`, `codec_zstd` — dynamic compression modules
 

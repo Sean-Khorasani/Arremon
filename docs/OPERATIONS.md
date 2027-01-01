@@ -221,7 +221,13 @@ API gateway authentication and rate limits.
 Arremon accepts W3C `traceparent`/`tracestate` request headers, generates a
 request trace context when absent and propagates it to proxy/FastCGI
 upstreams. Modules can create child spans and attach attributes through the
-host tracing API; the `otel` module can export metrics through OTLP/HTTP JSON.
+host tracing API; the `otel` module exports metrics to OTLP/HTTP JSON and,
+with `traces_endpoint` (or an endpoint ending in `/v1/metrics`, which derives
+`/v1/traces`), exports sampled request server spans plus module child spans as
+OTLP/HTTP JSON traces suitable for Tempo/Jaeger/OTel Collector ingestion.
+Spans carry trace/span/parent IDs, kind, start/end Unix nanoseconds, HTTP
+method/path/status/response-size attributes and OK/ERROR status; export runs
+in the module background thread with a bounded span queue.
 
 ## Deployment and process supervision
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- OTLP traces in the `otel` module: `traces_endpoint` (or automatic
+  `/v1/metrics` -> `/v1/traces` derivation, `off` to disable) exports
+  OTLP/HTTP JSON `resourceSpans` from the module background thread. Sampled
+  requests emit a server span from the W3C trace context with
+  method/path/status/body-size attributes, and module-created child spans are
+  exported as internal spans parented to the request span through a bounded
+  per-worker span queue (64-span batches, failed exports retried). Module
+  probe adds trace export assertions; MODULES/OPERATIONS docs updated.
 - Observability expansion (JT-064 slice): added shared per-site metrics
   `arremon_rate_limited_total{scope}` (gateway `rate_limit` 429s),
   `arremon_auth_failures_total{reason}` (API-key/signature denial codes),

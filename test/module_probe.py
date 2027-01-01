@@ -3814,17 +3814,23 @@ server {
 
 
 def test_otel():
-    out_path = os.path.join(TMP, 'otel.jsonl')
     posts = []
+    trace_posts = []
     lock = threading.Lock()
 
     def collector(method, path, headers, body):
+        text = body.decode(errors='replace')
         with lock:
-            posts.append(body.decode(errors='replace'))
+            if path.rstrip('/').endswith('/v1/traces'):
+                trace_posts.append(text)
+            else:
+                posts.append(text)
         return 200, {'Content-Type': 'application/json'}, b'{}'
     cp = free_port()
     start_http_backend(cp, collector)
-    mod = '''module otel {
+    mod = '''module test_obs {
+}
+module otel {
     endpoint http://127.0.0.1:%d/v1/metrics
     service_name arremon-modprobe
     interval_ms 150
@@ -3838,10 +3844,59 @@ def test_otel():
         return
     for _ in range(3):
         request(p, '/')
-    time.sleep(0.7)
-    check('otel: collector received OTLP JSON export',
+    trace = 'bb' * 16
+    parent = 'cc' * 8
+    st, _, _ = request(p, '/obs/trace',
+                       headers={'traceparent': '00-%s-%s-01' % (trace, parent)})
+    time.sleep(0.8)
+    check('otel: collector received OTLP JSON metric export',
           len(posts) > 0 and 'resourceMetrics' in posts[-1] and 'arremon-modprobe' in posts[-1] and 'arremon_requests_total' in posts[-1],
           (len(posts), posts[-1][:120] if posts else ''))
+    spans = []
+    parsed_ok = bool(trace_posts)
+    for raw in trace_posts:
+        try:
+            doc = json.loads(raw)
+            for rs in doc.get('resourceSpans', []):
+                for ss in rs.get('scopeSpans', []):
+                    spans.extend(ss.get('spans', []))
+        except Exception:
+            parsed_ok = False
+    check('otel: collector received OTLP JSON trace export',
+          parsed_ok and len(spans) >= 2 and
+          any('arremon-modprobe' in raw for raw in trace_posts),
+          (len(trace_posts), len(spans)))
+    server_span = next((s for s in spans
+                        if s.get('name') == 'HTTP GET /obs/trace'), {})
+    child = next((s for s in spans
+                  if s.get('name') == 'fixture.child' and
+                  s.get('traceId') == trace), {})
+    attrs = {a.get('key'): a.get('value', {}).get('stringValue',
+             a.get('value', {}).get('intValue'))
+             for a in server_span.get('attributes', [])}
+    check('otel: server span carries trace context, parent, status and attributes',
+          st == 200 and
+          server_span.get('traceId') == trace and
+          server_span.get('parentSpanId') == parent and
+          len(server_span.get('spanId', '')) == 16 and
+          server_span.get('kind') == 2 and
+          server_span.get('status', {}).get('code') == 1 and
+          attrs.get('http.request.method') == 'GET' and
+          attrs.get('url.path') == '/obs/trace' and
+          str(attrs.get('http.response.status_code')) == '200' and
+          int(server_span.get('startTimeUnixNano', '0')) > 0 and
+          int(server_span.get('endTimeUnixNano', '0')) >=
+          int(server_span.get('startTimeUnixNano', '0')),
+          (st, server_span))
+    check('otel: module child span exported with server span parent',
+          child.get('traceId') == trace and
+          child.get('parentSpanId') == server_span.get('spanId') and
+          len(child.get('spanId', '')) == 16 and
+          child.get('kind') == 1 and
+          child.get('status', {}).get('code') == 1 and
+          int(child.get('endTimeUnixNano', '0')) >=
+          int(child.get('startTimeUnixNano', '0')),
+          child)
     srv.stop()
 
 
