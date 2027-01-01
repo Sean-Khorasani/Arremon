@@ -2,22 +2,32 @@
  *
  * Speaks the client side of HTTP/2 to a single upstream (stream 1) for proxy
  * routes declared as `proxy /prefix h2c://host:port`. Request headers are
- * HPACK-encoded and the body sent in flow-controlled DATA frames; response
- * HEADERS/DATA (and trailers) are decoded and returned as an HTTP/1.1-style
- * response buffer. Responses are buffered (unary RPCs and normal HTTP/2
- * responses); streaming responses are not translated incrementally. */
+ * HPACK-encoded and the body sent in flow-controlled DATA frames (supports
+ * incremental upload streaming from HTTP/2/HTTP/3 clients and request
+ * trailers); response HEADERS/DATA (and trailers) are decoded.
+ *
+ * gRPC and Server-Sent Events responses (content-type application/grpc* or
+ * text/event-stream) are streamed incrementally to the client through the
+ * backend sink with backpressure and HTTP/2 trailers; ordinary responses are
+ * buffered and returned as an HTTP/1.1-style response buffer. */
 #include "proxy_h2.h"
 #include "proxy_h2.h"
 #include "hpack.h"
 #include "http.h"
 #include "http2.h"
+#include "logging.h"
 #include "resolver.h"
+#include "tls_api.h"
+
+/* Global runtime configuration (upstream TLS verification / mTLS material). */
+extern Config cfg;
 
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include <arpa/inet.h>
@@ -47,14 +57,27 @@ typedef struct H2Upstream {
     Buffer body;
     Buffer trailers;
     Buffer response;       /* head + body once complete */
-    const char *req_body;
-    size_t req_body_len;
-    size_t req_body_off;
-    int connected;
-    int req_end_sent;
+    Buffer upload;         /* request DATA bytes queued for the upstream */
+    size_t upload_off;
+    int req_end;           /* request body complete (END_STREAM or trailers pending) */
+    int req_end_sent;      /* END_STREAM emitted on the request stream */
+    Buffer req_trailers;   /* HTTP/1-style request trailer lines */
     int resp_headers_done;
     int end_received;
     int settings_received;
+    int streaming;         /* 1 = response head/body streamed via client sink */
+    Buffer out;            /* streaming bytes pending for the client sink */
+    size_t out_off;
+    /* Upstream TLS (h2s:// routes, ALPN h2, optional mTLS client cert). */
+    int tls;
+    int tls_ready;
+    int tls_verify;
+    char tls_host[MF_NAME_LEN];
+    char tls_ca[MF_PATH_LEN];
+    char tls_cert[MF_PATH_LEN];
+    char tls_key[MF_PATH_LEN];
+    MfTlsClient *tc;
+    int connected;
     int failed;
     int done;
     int status;
@@ -124,6 +147,7 @@ static int h2u_connect(const Address *address) {
 static void h2u_destroy(Backend *b) {
     H2Upstream *u = (H2Upstream *)b;
     if (!u) return;
+    if (u->tc) mf_tls_client_free(u->tc);
     if (u->fd >= 0) close(u->fd);
     hpack_destroy(&u->enc);
     hpack_destroy(&u->dec);
@@ -134,29 +158,113 @@ static void h2u_destroy(Backend *b) {
     buffer_free(&u->body);
     buffer_free(&u->trailers);
     buffer_free(&u->response);
+    buffer_free(&u->upload);
+    buffer_free(&u->req_trailers);
+    buffer_free(&u->out);
     free(u);
+}
+
+/* Drive the upstream TLS handshake (ALPN must negotiate h2). Returns
+ * 0 = ready/continue, 1 = waiting for socket readiness, -1 = error. */
+static int h2u_tls_advance(H2Upstream *u) {
+    int hr;
+    if (!u->tls || u->tls_ready) return 0;
+    if (!u->tc) {
+        char terr[160] = "";
+        u->tc = mf_tls_client_new(u->fd,
+                                  u->tls_host[0] ? u->tls_host : NULL,
+                                  u->tls_verify,
+                                  u->tls_ca[0] ? u->tls_ca : NULL,
+                                  terr, sizeof(terr));
+        if (!u->tc) {
+            mf_log(MF_LOG_WARN, "h2 upstream TLS init failed: %s", terr);
+            return -1;
+        }
+        if (u->tls_cert[0] && u->tls_key[0] &&
+            mf_tls_client_set_client_cert(u->tc, u->tls_cert, u->tls_key,
+                                          terr, sizeof(terr)) != 0) {
+            mf_log(MF_LOG_WARN, "h2 upstream TLS client cert failed: %s",
+                   terr);
+            mf_tls_client_free(u->tc);
+            u->tc = NULL;
+            return -1;
+        }
+        if (mf_tls_client_set_alpn(u->tc, "h2") != 0) {
+            mf_log(MF_LOG_WARN, "h2 upstream TLS ALPN init failed");
+            mf_tls_client_free(u->tc);
+            u->tc = NULL;
+            return -1;
+        }
+    }
+    hr = mf_tls_client_handshake(u->tc);
+    if (hr > 0) return 1;
+    if (hr < 0) {
+        mf_log(MF_LOG_WARN, "h2 upstream TLS handshake failed for %s",
+               u->tls_host[0] ? u->tls_host : "(no sni)");
+        return -1;
+    }
+    {
+        const char *alpn = mf_tls_client_alpn(u->tc);
+        if (!alpn || strcmp(alpn, "h2") != 0) {
+            mf_log(MF_LOG_WARN, "h2 upstream TLS ALPN mismatch: %s",
+                   alpn ? alpn : "(none)");
+            return -1;
+        }
+    }
+    u->tls_ready = 1;
+    return 0;
+}
+
+static ssize_t h2u_write_upstream(H2Upstream *u, const char *data,
+                                  size_t len) {
+    if (u->tls) return mf_tls_client_write(u->tc, data, len);
+    return write(u->fd, data, len);
+}
+
+static ssize_t h2u_read_upstream(H2Upstream *u, void *buf, size_t cap) {
+    if (u->tls) return mf_tls_client_read(u->tc, buf, cap);
+    return read(u->fd, buf, cap);
+}
+
+static int h2u_out_blocked(const H2Upstream *u) {
+    return u->streaming && u->out_off < u->out.len;
 }
 
 static int h2u_want(const Backend *b) {
     const H2Upstream *u = (const H2Upstream *)b;
     if (u->done || u->failed) return 0;
+    if (u->tls && !u->tls_ready) {
+        if (u->connected && u->tc) {
+            int w = 0;
+            if (mf_tls_client_want_read(u->tc)) w |= BEV_READ;
+            if (mf_tls_client_want_write(u->tc)) w |= BEV_WRITE;
+            if (w) return w;
+        }
+        return BEV_WRITE;
+    }
     if (u->send.len || !u->connected) return BEV_WRITE;
+    if (h2u_out_blocked(u)) return 0; /* client backpressure: stop reading */
     return BEV_READ;
 }
 
 static const Buffer *h2u_response(const Backend *b) {
     const H2Upstream *u = (const H2Upstream *)b;
-    return (u->done && !u->failed) ? &u->response : NULL;
+    return (!u->streaming && u->done && !u->failed) ? &u->response : NULL;
 }
 
 static int h2u_status(const Backend *b) {
     const H2Upstream *u = (const H2Upstream *)b;
+    if (u->streaming) return 0;
     return (u->failed || !u->done) ? (u->status ? u->status : 502) : 0;
 }
 
 static int h2u_fd(const Backend *b) { return ((const H2Upstream *)b)->fd; }
-static int h2u_streams(const Backend *b) { (void)b; return 0; }
-static int h2u_client_blocked(const Backend *b) { (void)b; return 0; }
+static int h2u_streams(const Backend *b) {
+    return ((const H2Upstream *)b)->streaming;
+}
+static int h2u_client_blocked(const Backend *b) {
+    return h2u_out_blocked((const H2Upstream *)b);
+}
 static int h2u_finished(const Backend *b) { return ((const H2Upstream *)b)->done; }
 static const Buffer *h2u_trailers(const Backend *b) {
     const H2Upstream *u = (const H2Upstream *)b;
@@ -164,11 +272,14 @@ static const Buffer *h2u_trailers(const Backend *b) {
 }
 
 static int h2u_event(Backend *b, int event);
+static ssize_t h2u_upload_feed(Backend *b, const char *data, size_t len);
+static int h2u_upload_finish(Backend *b, const char *trailers,
+                             size_t trailers_len);
 
 static const BackendOps h2u_ops = {
     h2u_want, h2u_event, h2u_response, h2u_status, h2u_fd, h2u_destroy,
     h2u_streams, h2u_client_blocked, h2u_finished, h2u_trailers, NULL, NULL,
-    NULL, NULL, NULL, NULL
+    h2u_upload_feed, h2u_upload_finish, NULL, NULL
 };
 
 static const char *h2u_reason(int status) {
@@ -184,30 +295,197 @@ static const char *h2u_reason(int status) {
     }
 }
 
+#define H2U_UPLOAD_HIGH_WATER (256u * 1024u)
+
+static int h2u_append_out(H2Upstream *u, const char *data, size_t len) {
+    if (!len) return 0;
+    if (buffer_append(&u->out, data, len)) {
+        u->failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+/* Apply the optional STREAM-phase body filter to response body bytes before
+ * queueing them for the client sink (head bytes bypass it). */
+static int h2u_append_body(H2Upstream *u, const char *data, size_t len) {
+    if (!len) return 0;
+    if (u->client && u->client->stream_body) {
+        unsigned char stack[4096];
+        unsigned char *buf = len <= sizeof(stack) ? stack : malloc(len);
+        if (!buf) {
+            u->failed = 1;
+            return -1;
+        }
+        memcpy(buf, data, len);
+        if (u->client->stream_body(u->client->ctx, buf, len)) {
+            if (buf != stack) free(buf);
+            u->failed = 1;
+            return -1;
+        }
+        if (buffer_append(&u->out, (const char *)buf, len)) {
+            if (buf != stack) free(buf);
+            u->failed = 1;
+            return -1;
+        }
+        if (buf != stack) free(buf);
+        return 0;
+    }
+    return h2u_append_out(u, data, len);
+}
+
+/* Drain streaming response bytes into the client sink. On backpressure the
+ * remaining bytes stay queued in u->out and BEV_FLUSH retries after the
+ * client socket becomes writable again. */
+static int h2u_flush_out(H2Upstream *u) {
+    if (!u->streaming) return 0;
+    while (u->out_off < u->out.len) {
+        ssize_t w;
+        if (!u->client || !u->client->write) {
+            u->failed = 1;
+            return -1;
+        }
+        w = u->client->write(u->client->ctx, u->out.data + u->out_off,
+                             u->out.len - u->out_off);
+        if (w > 0) {
+            u->out_off += (size_t)w;
+            continue;
+        }
+        if (w == 0) break; /* backpressure */
+        u->failed = 1;
+        return -1;
+    }
+    if (u->out_off >= u->out.len) {
+        u->out.len = 0;
+        u->out_off = 0;
+        if (u->out.data) u->out.data[0] = 0;
+    } else if (u->out_off > 65536) {
+        size_t rem = u->out.len - u->out_off;
+        memmove(u->out.data, u->out.data + u->out_off, rem);
+        u->out.len = rem;
+        u->out_off = 0;
+        if (u->out.data) u->out.data[rem] = 0;
+    }
+    if (u->streaming && u->end_received && !h2u_out_blocked(u)) u->done = 1;
+    return 0;
+}
+
+/* Send request trailer lines as a trailing HEADERS frame with END_STREAM. */
+static int h2u_send_trailers(H2Upstream *u) {
+    HpackField tf[32];
+    char names[32][72];
+    size_t n = 0, off = 0;
+    const char *data = u->req_trailers.data ? u->req_trailers.data : "";
+    size_t len = u->req_trailers.len;
+    while (off < len && n < 32) {
+        const char *line = data + off;
+        const char *nl = memchr(line, '\n', len - off);
+        size_t ll = nl ? (size_t)(nl - line) : len - off;
+        size_t nlen, vlen, k;
+        const char *colon, *val;
+        off += ll + (nl ? 1 : 0);
+        if (ll && line[ll - 1] == '\r') ll--;
+        if (!ll) break;
+        colon = memchr(line, ':', ll);
+        if (!colon || colon == line) continue;
+        nlen = (size_t)(colon - line);
+        val = colon + 1;
+        vlen = ll - nlen - 1;
+        while (nlen && (line[nlen - 1] == ' ' || line[nlen - 1] == '\t'))
+            nlen--;
+        while (nlen && (*line == ' ' || *line == '\t')) {
+            line++;
+            nlen--;
+        }
+        while (vlen && (*val == ' ' || *val == '\t')) {
+            val++;
+            vlen--;
+        }
+        while (vlen && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+        if (!nlen || nlen >= sizeof(names[0])) continue;
+        for (k = 0; k < nlen; k++) {
+            unsigned char c = (unsigned char)line[k];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            names[n][k] = (char)c;
+        }
+        names[n][nlen] = 0;
+        tf[n] = (HpackField){ names[n], nlen, val, vlen, 0 };
+        n++;
+    }
+    if (!n) return -1;
+    if (http2_pack_headers(&u->enc, &u->send, 1, 1, tf, n,
+                           u->peer_max_frame, 0))
+        return -1;
+    u->req_end_sent = 1;
+    return 0;
+}
+
 /* Send request DATA frames as flow-control windows and the peer's max frame
- * size allow; queue the final END_STREAM when the body is exhausted. */
+ * size allow; queue trailing HEADERS or the final END_STREAM when the body is
+ * exhausted. */
 static void h2u_pump_request(H2Upstream *u) {
-    if (u->req_end_sent) return;
-    while (u->req_body_off < u->req_body_len) {
-        size_t chunk = u->req_body_len - u->req_body_off;
+    if (u->req_end_sent || u->failed) return;
+    while (u->upload_off < u->upload.len) {
+        size_t chunk = u->upload.len - u->upload_off;
         if (chunk > u->peer_max_frame) chunk = u->peer_max_frame;
         if ((int64_t)chunk > u->conn_window) chunk = (size_t)u->conn_window;
         if ((int64_t)chunk > u->stream_window) chunk = (size_t)u->stream_window;
         if (chunk == 0) return; /* wait for WINDOW_UPDATE */
         if (http2_pack_frame(&u->send, H2_FRAME_DATA, 0, 1,
-                             u->req_body + u->req_body_off, chunk)) {
+                             u->upload.data + u->upload_off, chunk)) {
             u->failed = 1;
             return;
         }
-        u->req_body_off += chunk;
+        u->upload_off += chunk;
         u->conn_window -= (int64_t)chunk;
         u->stream_window -= (int64_t)chunk;
     }
+    if (u->upload_off >= u->upload.len) {
+        u->upload.len = 0;
+        u->upload_off = 0;
+        if (u->upload.data) u->upload.data[0] = 0;
+    }
+    if (!u->req_end) return;
+    if (u->req_trailers.len && h2u_send_trailers(u) == 0) return;
     if (http2_pack_frame(&u->send, H2_FRAME_DATA, H2_FLAG_END_STREAM, 1,
                          NULL, 0))
         u->failed = 1;
     else
         u->req_end_sent = 1;
+}
+
+/* Incremental request body streaming from HTTP/2/HTTP/3 clients (decoded
+ * body octets become DATA frames). Backpressure at H2U_UPLOAD_HIGH_WATER. */
+static ssize_t h2u_upload_feed(Backend *b, const char *data, size_t len) {
+    H2Upstream *u = (H2Upstream *)b;
+    size_t queued, room;
+    if (!u || u->failed || u->done || u->req_end || u->req_end_sent) return -1;
+    queued = u->upload.len - u->upload_off;
+    if (queued >= H2U_UPLOAD_HIGH_WATER) return 0;
+    room = H2U_UPLOAD_HIGH_WATER - queued;
+    if (len > room) len = room;
+    if (len && buffer_append(&u->upload, data, len)) {
+        u->failed = 1;
+        return -1;
+    }
+    h2u_pump_request(u);
+    if (u->failed) return -1;
+    return (ssize_t)len;
+}
+
+static int h2u_upload_finish(Backend *b, const char *trailers,
+                             size_t trailers_len) {
+    H2Upstream *u = (H2Upstream *)b;
+    if (!u || u->failed || u->done) return -1;
+    if (u->req_end) return 0;
+    if (trailers && trailers_len &&
+        buffer_append(&u->req_trailers, trailers, trailers_len)) {
+        u->failed = 1;
+        return -1;
+    }
+    u->req_end = 1;
+    h2u_pump_request(u);
+    return u->failed ? -1 : 0;
 }
 
 static void h2u_finish_response(H2Upstream *u) {
@@ -216,6 +494,11 @@ static void h2u_finish_response(H2Upstream *u) {
         /* Stream ended without response headers. */
         u->status = 502;
         u->done = 1;
+        return;
+    }
+    if (u->streaming) {
+        /* Head/body went straight to the client; done once the queue drains. */
+        if (!h2u_out_blocked(u)) u->done = 1;
         return;
     }
     if (buffer_append(&u->response, u->head.data ? u->head.data : "",
@@ -231,11 +514,45 @@ static void h2u_finish_response(H2Upstream *u) {
     u->done = 1;
 }
 
+/* Case-insensitive comma-separated token match for header values. */
+static int h2u_has_token(Slice value, const char *token) {
+    size_t tl = strlen(token), pos = 0;
+    while (pos < value.n) {
+        size_t start, end;
+        while (pos < value.n &&
+               (value.p[pos] == ' ' || value.p[pos] == '\t' ||
+                value.p[pos] == ','))
+            pos++;
+        start = pos;
+        while (pos < value.n && value.p[pos] != ',') pos++;
+        end = pos;
+        while (end > start &&
+               (value.p[end - 1] == ' ' || value.p[end - 1] == '\t'))
+            end--;
+        if (end - start == tl && !strncasecmp(value.p + start, token, tl))
+            return 1;
+    }
+    return 0;
+}
+
+/* Response content types that must stream incrementally instead of buffering
+ * (gRPC/gRPC-Web and Server-Sent Events). */
+static int h2u_ctype_streams(const char *v, size_t n) {
+    while (n && (*v == ' ' || *v == '\t')) {
+        v++;
+        n--;
+    }
+    if (n >= 17 && !strncasecmp(v, "text/event-stream", 17)) return 1;
+    if (n >= 16 && !strncasecmp(v, "application/grpc", 16)) return 1;
+    return 0;
+}
+
 /* Decode a complete response header block (HEADERS or trailer section). */
 static void h2u_decode_headers(H2Upstream *u, const unsigned char *block,
                                size_t len, int end_stream) {
     HHeader hdrs[64];
     size_t cnt = 0, i;
+    int streamed_head = 0;
     if (hpack_decode(&u->dec, block, len, hdrs, 64, &cnt, 65536) != 0) {
         u->failed = 1;
         return;
@@ -251,15 +568,20 @@ static void h2u_decode_headers(H2Upstream *u, const unsigned char *block,
         }
     } else {
         int status = 502;
+        int streaming = 0;
         for (i = 0; i < cnt; i++) {
             if (!strcmp(hdrs[i].name, ":status") && hdrs[i].value_len == 3) {
                 status = (hdrs[i].value[0] - '0') * 100 +
                          (hdrs[i].value[1] - '0') * 10 +
                          (hdrs[i].value[2] - '0');
+            } else if (!strcmp(hdrs[i].name, "content-type") &&
+                       h2u_ctype_streams(hdrs[i].value, hdrs[i].value_len)) {
+                streaming = 1;
             }
         }
         if (status < 100 || status > 599) status = 502;
         u->status = status;
+        if (streaming) u->streaming = 1;
         buffer_printf(&u->head, "HTTP/1.1 %d %s\r\n", status,
                       h2u_reason(status));
         for (i = 0; i < cnt; i++) {
@@ -275,12 +597,32 @@ static void h2u_decode_headers(H2Upstream *u, const unsigned char *block,
             buffer_append(&u->head, hdrs[i].value, hdrs[i].value_len);
             buffer_append(&u->head, "\r\n", 2);
         }
-        /* No upstream Connection semantics: the generic path re-frames and
-         * sets Content-Length from the body. */
-        buffer_append(&u->head, "\r\n", 2);
+        if (streaming) {
+            /* Streaming response body has no upfront length: close-delimited
+             * for HTTP/1 clients; HTTP/2/3 clients get DATA + trailers. */
+            buffer_append(&u->head, "Connection: close\r\n\r\n", 21);
+        } else {
+            /* No upstream Connection semantics: the generic path re-frames and
+             * sets Content-Length from the body. */
+            buffer_append(&u->head, "\r\n", 2);
+        }
         u->resp_headers_done = 1;
+        if (streaming) {
+            if (h2u_append_out(u, u->head.data ? u->head.data : "",
+                               u->head.len)) {
+                hpack_headers_free(hdrs, cnt);
+                return;
+            }
+            u->head.len = 0;
+            if (u->head.data) u->head.data[0] = 0;
+            streamed_head = 1;
+        }
     }
     hpack_headers_free(hdrs, cnt);
+    if (streamed_head) {
+        h2u_flush_out(u);
+        if (u->failed) return;
+    }
     if (end_stream) {
         u->end_received = 1;
         h2u_finish_response(u);
@@ -290,8 +632,9 @@ static void h2u_decode_headers(H2Upstream *u, const unsigned char *block,
 static void h2u_process(H2Upstream *u) {
     while (!u->failed && !u->done &&
            u->recv.len - u->recv_off >= 9) {
-        const unsigned char *p = (const unsigned char *)u->recv.data +
-                                 u->recv_off;
+        const unsigned char *p;
+        if (h2u_out_blocked(u)) break; /* resume after BEV_FLUSH */
+        p = (const unsigned char *)u->recv.data + u->recv_off;
         uint32_t plen = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
         uint8_t type = p[3], flags = p[4];
         uint32_t sid = ((uint32_t)(p[5] & 0x7f) << 24) |
@@ -384,12 +727,15 @@ static void h2u_process(H2Upstream *u) {
             if (off + pad > plen) { u->failed = 1; return; }
             {
                 size_t dlen = plen - off - pad;
-                if (dlen && buffer_append(&u->body,
-                                          (const char *)pl + off, dlen)) {
-                    u->failed = 1;
-                    return;
-                }
                 if (dlen) {
+                    if (u->streaming) {
+                        if (h2u_append_body(u, (const char *)pl + off, dlen))
+                            return;
+                    } else if (buffer_append(&u->body,
+                                             (const char *)pl + off, dlen)) {
+                        u->failed = 1;
+                        return;
+                    }
                     http2_pack_window_update(&u->send, 0, (uint32_t)dlen);
                     http2_pack_window_update(&u->send, 1, (uint32_t)dlen);
                 }
@@ -410,6 +756,11 @@ static void h2u_process(H2Upstream *u) {
             break; /* ignore unknown/priority frames */
         }
         u->recv_off += (size_t)9 + plen;
+        if (u->streaming) {
+            h2u_flush_out(u);
+            if (u->failed) return;
+            if (u->done || u->end_received) break;
+        }
     }
     if (u->recv_off && u->recv_off <= u->recv.len) {
         size_t rem = u->recv.len - u->recv_off;
@@ -423,61 +774,140 @@ static void h2u_process(H2Upstream *u) {
 static int h2u_event(Backend *b, int event) {
     H2Upstream *u = (H2Upstream *)b;
     if (event == BEV_TIMEOUT) {
+        if (u->streaming) {
+            u->failed = 1;
+            u->done = 1;
+            return 1; /* head already sent; close/drain */
+        }
         u->status = 504;
         u->failed = 1;
         u->done = 1;
         return -1;
     }
-    if (u->done || u->failed) return u->failed ? -1 : 1;
+    if (event == BEV_FLUSH) {
+        if (!u->streaming) return 0;
+        h2u_flush_out(u);
+        if (u->failed) {
+            u->done = 1;
+            return 1;
+        }
+        if (h2u_out_blocked(u)) return 0;
+        if (!u->done && u->recv.len - u->recv_off >= 9) {
+            h2u_process(u);
+            if (u->failed) {
+                u->done = 1;
+                return 1;
+            }
+        }
+        if (u->done) return 1;
+        if (u->send.len) return 0;
+        return 0;
+    }
+    if (u->done || u->failed) {
+        if (u->streaming) return 1;
+        return u->failed ? -1 : 1;
+    }
     if (event == BEV_WRITE) {
         if (!u->connected) {
             int error = 0;
             socklen_t elen = sizeof(error);
             getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &error, &elen);
-            if (error) { u->failed = 1; return -1; }
+            if (error) {
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
+            }
             u->connected = 1;
         }
+        if (u->tls && !u->tls_ready) {
+            int tr = h2u_tls_advance(u);
+            if (tr < 0) {
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
+            }
+            if (tr > 0) return 0;
+        }
         while (u->send.len) {
-            ssize_t n = write(u->fd, u->send.data, u->send.len);
+            ssize_t n = h2u_write_upstream(u, u->send.data, u->send.len);
             if (n > 0) {
                 memmove(u->send.data, u->send.data + n,
                         u->send.len - (size_t)n);
                 u->send.len -= (size_t)n;
+            } else if (n == 0) {
+                return 0; /* TLS wants I/O readiness */
+            } else if (n < 0 && u->tls) {
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
             } else if (n < 0 && errno == EINTR) {
                 continue;
             } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 return 0;
             } else {
                 u->failed = 1;
-                return -1;
+                return u->streaming ? 1 : -1;
             }
         }
         return 0;
     }
     if (event == BEV_READ) {
+        if (u->tls && !u->tls_ready) {
+            int tr = h2u_tls_advance(u);
+            if (tr < 0) {
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
+            }
+            if (tr > 0) return 0;
+        }
         for (;;) {
             ssize_t n;
-            if (buffer_reserve(&u->recv, 16384)) { u->failed = 1; return -1; }
-            n = read(u->fd, u->recv.data + u->recv.len,
-                     u->recv.cap - u->recv.len - 1);
+            if (u->streaming && h2u_out_blocked(u)) return 0;
+            if (buffer_reserve(&u->recv, 16384)) {
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
+            }
+            n = h2u_read_upstream(u, u->recv.data + u->recv.len,
+                                  u->recv.cap - u->recv.len - 1);
             if (n > 0) {
                 u->recv.len += (size_t)n;
                 u->recv.data[u->recv.len] = 0;
                 h2u_process(u);
+                if (u->streaming) {
+                    h2u_flush_out(u);
+                    if (u->failed) {
+                        u->done = 1;
+                        return 1;
+                    }
+                    if (u->done) return 1;
+                    if (h2u_out_blocked(u)) return 0;
+                    if (u->send.len) return 0; /* flush WINDOW_UPDATE/ACK */
+                    continue;
+                }
                 if (u->failed) return -1;
                 if (u->done) return 1;
                 if (u->send.len) return 0; /* flush replies (ACK/WINDOW_UPDATE) */
                 continue;
             }
+            if (u->tls) {
+                if (n == 0) {
+                    if (mf_tls_client_want_write(u->tc)) return 0;
+                    break; /* would block (read) */
+                }
+                if (n == -2) { /* clean EOF */
+                    if (u->done) return 1;
+                    u->failed = 1;
+                    return u->streaming ? 1 : -1;
+                }
+                u->failed = 1;
+                return u->streaming ? 1 : -1;
+            }
             if (n == 0) {
                 if (u->done) return 1;
                 u->failed = 1;
-                return -1;
+                return u->streaming ? 1 : -1;
             }
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             u->failed = 1;
-            return -1;
+            return u->streaming ? 1 : -1;
         }
         return 0;
     }
@@ -505,6 +935,12 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
     u->fd = -1;
     u->client = client;
     u->address = route->address;
+    u->tls = route->upstream_tls;
+    u->tls_verify = cfg.proxy_tls_verify;
+    snprintf(u->tls_host, sizeof(u->tls_host), "%s", route->upstream_sni);
+    snprintf(u->tls_ca, sizeof(u->tls_ca), "%s", cfg.proxy_tls_ca);
+    snprintf(u->tls_cert, sizeof(u->tls_cert), "%s", cfg.proxy_tls_client_cert);
+    snprintf(u->tls_key, sizeof(u->tls_key), "%s", cfg.proxy_tls_client_key);
     u->peer_max_frame = 16384;
     u->conn_window = 65535;
     u->stream_window = 65535;
@@ -530,13 +966,19 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
     fields[n++] = (HpackField){ ":authority", 10, auth, strlen(auth), 0 };
     http_header_iter_init(request, raw_headers, &it);
     while (http_header_next(&it, &name, &value) && n < 78) {
-        if (slice_ieq(name, "host") || slice_ieq(name, "connection") ||
-            slice_ieq(name, "keep-alive") || slice_ieq(name, "proxy-connection") ||
-            slice_ieq(name, "transfer-encoding") || slice_ieq(name, "upgrade") ||
-            slice_ieq(name, "expect") || slice_ieq(name, "te") ||
-            slice_ieq(name, "x-forwarded-for") || slice_ieq(name, "x-real-ip") ||
-            slice_ieq(name, "x-forwarded-host") ||
-            slice_ieq(name, "x-forwarded-for-server") || slice_ieq(name, "forwarded"))
+        if (slice_ieq(name, "te")) {
+            /* HTTP/2 permits only "trailers"; gRPC servers expect it. */
+            if (!h2u_has_token(value, "trailers")) continue;
+        } else if (slice_ieq(name, "host") || slice_ieq(name, "connection") ||
+                   slice_ieq(name, "keep-alive") ||
+                   slice_ieq(name, "proxy-connection") ||
+                   slice_ieq(name, "transfer-encoding") ||
+                   slice_ieq(name, "upgrade") || slice_ieq(name, "expect") ||
+                   slice_ieq(name, "x-forwarded-for") ||
+                   slice_ieq(name, "x-real-ip") ||
+                   slice_ieq(name, "x-forwarded-host") ||
+                   slice_ieq(name, "x-forwarded-for-server") ||
+                   slice_ieq(name, "forwarded"))
             continue;
         if (name.n == 0 || name.n >= sizeof(lnames[0])) continue;
         for (i = 0; i < name.n; i++)
@@ -552,20 +994,35 @@ Backend *backend_create_proxy_h2(const Route *route, const HttpRequest *request,
         if (n < 78)
             fields[n++] = (HpackField){ xff, sizeof(xff) - 1, client_addr, strlen(client_addr), 0 };
     }
-    end_stream = (request->body_len == 0);
+    end_stream = (!request->body_incomplete && request->body_len == 0 &&
+                  request->trailers.n == 0);
     if (http2_pack_headers(&u->enc, &u->send, 1, end_stream, fields, n,
                            u->peer_max_frame, 0)) {
         h2u_destroy((Backend *)u);
         return NULL;
     }
-    if (!end_stream) {
-        u->req_body = request->body;
-        u->req_body_len = request->body_len;
-        u->req_body_off = 0;
-        h2u_pump_request(u);
-        if (u->failed) { h2u_destroy((Backend *)u); return NULL; }
-    } else {
+    if (!request->body_incomplete) {
+        if (request->body_len &&
+            buffer_append(&u->upload, request->body, request->body_len)) {
+            h2u_destroy((Backend *)u);
+            return NULL;
+        }
+        if (request->trailers.n &&
+            buffer_append(&u->req_trailers, request->trailers.p,
+                          request->trailers.n)) {
+            h2u_destroy((Backend *)u);
+            return NULL;
+        }
+        u->req_end = 1;
+    }
+    if (end_stream) {
         u->req_end_sent = 1;
+    } else {
+        h2u_pump_request(u);
+        if (u->failed) {
+            h2u_destroy((Backend *)u);
+            return NULL;
+        }
     }
     u->fd = h2u_connect(&u->address);
     if (u->fd < 0) {

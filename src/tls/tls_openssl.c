@@ -3658,6 +3658,40 @@ fail:
     return NULL;
 }
 
+int mf_tls_client_set_client_cert(MfTlsClient *c, const char *cert_file,
+                                  const char *key_file, char *err,
+                                  size_t err_len) {
+    unsigned long e;
+    if (!c || !c->ctx || !cert_file || !cert_file[0] || !key_file ||
+        !key_file[0]) {
+        if (err && err_len) snprintf(err, err_len, "client cert/key not configured");
+        return -1;
+    }
+    /* The SSL handle is already bound to its context in mf_tls_client_new, so
+     * apply the client identity directly to SSL (ctx changes would not
+     * propagate to the existing SSL object). */
+    if (SSL_use_certificate_chain_file(c->ssl, cert_file) != 1) {
+        e = ERR_get_error();
+        if (err && err_len)
+            snprintf(err, err_len, "load client certificate %s: %s", cert_file,
+                     e ? ERR_error_string(e, NULL) : "failed");
+        return -1;
+    }
+    if (SSL_use_PrivateKey_file(c->ssl, key_file, SSL_FILETYPE_PEM) != 1) {
+        e = ERR_get_error();
+        if (err && err_len)
+            snprintf(err, err_len, "load client private key %s: %s", key_file,
+                     e ? ERR_error_string(e, NULL) : "failed");
+        return -1;
+    }
+    if (SSL_check_private_key(c->ssl) != 1) {
+        if (err && err_len)
+            snprintf(err, err_len, "client certificate and private key do not match");
+        return -1;
+    }
+    return 0;
+}
+
 int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols) {
     const char *p, *end;
     size_t len, w = 0;

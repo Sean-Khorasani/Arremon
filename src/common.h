@@ -348,6 +348,8 @@ typedef struct {
     /* Upstream TLS client policy for https:// proxy routes (global). */
     int proxy_tls_verify;         /* 1 = verify peer cert/hostname (default) */
     char proxy_tls_ca[MF_PATH_LEN]; /* optional PEM CA bundle ("" = system) */
+    char proxy_tls_client_cert[MF_PATH_LEN]; /* optional PEM client cert (mTLS) */
+    char proxy_tls_client_key[MF_PATH_LEN];  /* optional PEM client key (mTLS) */
     /* Proxy route-pool load-balancer policy name (global; "" = builtin
      * round_robin). A module registers named policies via register_lb_policy. */
     char lb_policy[64];

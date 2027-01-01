@@ -150,6 +150,8 @@ void config_defaults(Config *cfg) {
     cfg->health_cooldown = 10;
     cfg->proxy_tls_verify = 1;
     cfg->proxy_tls_ca[0] = 0;
+    cfg->proxy_tls_client_cert[0] = 0;
+    cfg->proxy_tls_client_key[0] = 0;
     cfg->lb_policy[0] = 0;
     snprintf(cfg->cache_store, sizeof(cfg->cache_store), "memory");
     cfg->cache_policy[0] = 0;
@@ -707,6 +709,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
+            "proxy_tls_client_cert", "proxy_tls_client_key",
             "lb_policy", "cache_store", "cache_policy", "session_store",
             "module_dir",
             "module_trust_dir", "allow_unsigned_modules",
@@ -759,6 +762,18 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (!words[1][0] ||
             copy_string(cfg->proxy_tls_ca, sizeof(cfg->proxy_tls_ca), words[1]))
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "proxy_tls_client_cert")) {
+        REQUIRE(2);
+        if (!words[1][0] ||
+            copy_string(cfg->proxy_tls_client_cert,
+                        sizeof(cfg->proxy_tls_client_cert), words[1]))
+            BAD_VALUE();
+    } else if (!strcmp(words[0], "proxy_tls_client_key")) {
+        REQUIRE(2);
+        if (!words[1][0] ||
+            copy_string(cfg->proxy_tls_client_key,
+                        sizeof(cfg->proxy_tls_client_key), words[1]))
             BAD_VALUE();
     } else if (!strcmp(words[0], "lb_policy")) {
         size_t li, ln;
@@ -1900,6 +1915,11 @@ static int apply_directive(Parser *ps, char **words, int n) {
             if (kind != 0) BAD_VALUE(); /* TLS scheme only valid for proxy */
             is_https = 1;
             snprintf(addr_text, sizeof(addr_text), "%s", words[2] + 8);
+        } else if (!strncmp(words[2], "h2s://", 6)) {
+            if (kind != 0) BAD_VALUE(); /* h2s upstream only valid for proxy */
+            is_https = 1;
+            is_h2c = 1;
+            snprintf(addr_text, sizeof(addr_text), "%s", words[2] + 6);
         } else if (!strncmp(words[2], "h2c://", 6)) {
             if (kind != 0) BAD_VALUE(); /* h2c upstream only valid for proxy */
             is_h2c = 1;
@@ -2708,6 +2728,27 @@ int config_load(const char *path, Config *cfg, char *error, size_t error_len) {
             resolve_relative(cfg->proxy_tls_ca, sizeof(cfg->proxy_tls_ca),
                              resolve_path)) {
             snprintf(error, error_len, "proxy_tls_ca path is too long");
+            return -1;
+        }
+        if (!!cfg->proxy_tls_client_cert[0] != !!cfg->proxy_tls_client_key[0]) {
+            snprintf(error, error_len,
+                     "proxy_tls_client_cert and proxy_tls_client_key must be set together");
+            return -1;
+        }
+        if (cfg->proxy_tls_client_cert[0] &&
+            resolve_relative(cfg->proxy_tls_client_cert,
+                             sizeof(cfg->proxy_tls_client_cert),
+                             resolve_path)) {
+            snprintf(error, error_len,
+                     "proxy_tls_client_cert path is too long");
+            return -1;
+        }
+        if (cfg->proxy_tls_client_key[0] &&
+            resolve_relative(cfg->proxy_tls_client_key,
+                             sizeof(cfg->proxy_tls_client_key),
+                             resolve_path)) {
+            snprintf(error, error_len,
+                     "proxy_tls_client_key path is too long");
             return -1;
         }
         if (cfg->chroot_dir[0] &&

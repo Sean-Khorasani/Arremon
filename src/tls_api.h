@@ -319,6 +319,12 @@ MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
 /* Configure ALPN offers (comma-separated, e.g. "h2,http/1.1") before the
  * handshake. Returns 0 on success. */
 int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols);
+/* Present a PEM client certificate chain + private key for mTLS upstreams.
+ * Must be called before the handshake. Returns 0 on success; -1 on error with
+ * a short description in err. */
+int mf_tls_client_set_client_cert(MfTlsClient *c, const char *cert_file,
+                                  const char *key_file, char *err,
+                                  size_t err_len);
 /* Negotiated ALPN protocol after a successful handshake, or NULL. */
 const char *mf_tls_client_alpn(const MfTlsClient *c);
 int mf_tls_client_handshake(MfTlsClient *c);

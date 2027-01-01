@@ -2752,6 +2752,34 @@ else
     bad "trusted proxy probe failed ($(printf '%s\n' "$TP_OUT" | grep '^FAIL' | head -3 | tr '\n' ';') $(head -2 "$TMP/tp.err"))"
 fi
 
+# --- HTTP/2 upstream gRPC streaming + h2s/mTLS probe ---------------------
+echo
+echo "--- gRPC/HTTP2 upstream streaming and h2s/mTLS ---"
+GRPC_RC=0
+GRPC_OUT=$(python3 test/grpc_proxy_probe.py "$WS" 2>$TMP/grpc.err) || GRPC_RC=$?
+GRPC_PASSES=0
+GRPC_FAILS=0
+while IFS= read -r gline; do
+    case "$gline" in
+        GRPC-PASS\ *)
+            ok "grpc: ${gline#GRPC-PASS }"
+            GRPC_PASSES=$((GRPC_PASSES + 1))
+            ;;
+        GRPC-FAIL\ *)
+            bad "grpc: ${gline#GRPC-FAIL }"
+            GRPC_FAILS=$((GRPC_FAILS + 1))
+            ;;
+    esac
+done <<EOF
+$GRPC_OUT
+EOF
+if [ "$GRPC_RC" -ne 0 ] && [ "$GRPC_FAILS" -eq 0 ]; then
+    bad "grpc_proxy_probe exited rc=$GRPC_RC ($(head -2 $TMP/grpc.err))"
+fi
+if [ "$GRPC_PASSES" -lt 12 ]; then
+    bad "grpc_proxy_probe emitted too few passing checks ($GRPC_PASSES)"
+fi
+
 # --- Session features probe (WAF, error_page, admin token, rotation, etc.) ---
 echo
 echo "--- Session features (WAF/error_page/admin/rotation/grace/config/H2 push) ---"

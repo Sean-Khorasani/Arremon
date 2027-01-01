@@ -1117,6 +1117,8 @@ struct MfTlsClient {
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     mbedtls_x509_crt cacert;
+    mbedtls_x509_crt client_cert;
+    mbedtls_pk_context client_key;
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
     int fd;
@@ -1156,6 +1158,8 @@ void mf_tls_client_free(MfTlsClient *c) {
     mbedtls_ssl_free(&c->ssl);
     mbedtls_ssl_config_free(&c->conf);
     mbedtls_x509_crt_free(&c->cacert);
+    mbedtls_x509_crt_free(&c->client_cert);
+    mbedtls_pk_free(&c->client_key);
     mbedtls_ctr_drbg_free(&c->drbg);
     mbedtls_entropy_free(&c->entropy);
     free(c);
@@ -1170,6 +1174,8 @@ MfTlsClient *mf_tls_client_new(int fd, const char *host, int verify,
     mbedtls_ssl_init(&c->ssl);
     mbedtls_ssl_config_init(&c->conf);
     mbedtls_x509_crt_init(&c->cacert);
+    mbedtls_x509_crt_init(&c->client_cert);
+    mbedtls_pk_init(&c->client_key);
     mbedtls_entropy_init(&c->entropy);
     mbedtls_ctr_drbg_init(&c->drbg);
     rc = mbedtls_ctr_drbg_seed(&c->drbg, mbedtls_entropy_func, &c->entropy,
@@ -1208,6 +1214,38 @@ fail:
     if (err && err_len) snprintf(err, err_len, "tls client setup failed (%d)", rc);
     mf_tls_client_free(c);
     return NULL;
+}
+
+int mf_tls_client_set_client_cert(MfTlsClient *c, const char *cert_file,
+                                  const char *key_file, char *err,
+                                  size_t err_len) {
+    int rc;
+    if (!c || !cert_file || !cert_file[0] || !key_file || !key_file[0]) {
+        if (err && err_len) snprintf(err, err_len, "client cert/key not configured");
+        return -1;
+    }
+    rc = mbedtls_x509_crt_parse_file(&c->client_cert, cert_file);
+    if (rc) {
+        if (err && err_len)
+            snprintf(err, err_len, "load client certificate %s failed (%d)",
+                     cert_file, rc);
+        return -1;
+    }
+    rc = mbedtls_pk_parse_keyfile(&c->client_key, key_file, NULL,
+                                  mbedtls_ctr_drbg_random, &c->drbg);
+    if (rc) {
+        if (err && err_len)
+            snprintf(err, err_len, "load client private key %s failed (%d)",
+                     key_file, rc);
+        return -1;
+    }
+    rc = mbedtls_ssl_conf_own_cert(&c->conf, &c->client_cert, &c->client_key);
+    if (rc) {
+        if (err && err_len)
+            snprintf(err, err_len, "configure client certificate failed (%d)", rc);
+        return -1;
+    }
+    return 0;
 }
 
 int mf_tls_client_set_alpn(MfTlsClient *c, const char *protocols) {

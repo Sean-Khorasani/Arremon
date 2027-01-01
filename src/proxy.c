@@ -417,6 +417,8 @@ typedef struct Proxy {
     int tls_verify;
     char tls_host[MF_NAME_LEN];
     char tls_ca[MF_PATH_LEN];
+    char tls_cert[MF_PATH_LEN];
+    char tls_key[MF_PATH_LEN];
     MfTlsClient *tc;
 } Proxy;
 
@@ -1175,6 +1177,8 @@ Backend *backend_create_proxy(const Route *route,
     p->tls_verify = cfg.proxy_tls_verify;
     snprintf(p->tls_host, sizeof(p->tls_host), "%s", route->upstream_sni);
     snprintf(p->tls_ca, sizeof(p->tls_ca), "%s", cfg.proxy_tls_ca);
+    snprintf(p->tls_cert, sizeof(p->tls_cert), "%s", cfg.proxy_tls_client_cert);
+    snprintf(p->tls_key, sizeof(p->tls_key), "%s", cfg.proxy_tls_client_key);
     proxy_probe_start_once();
     if (proxy_health_is_down(&p->address)) {
         free(p);
@@ -1378,6 +1382,13 @@ static int proxy_tls_advance(Proxy *p) {
                                   p->tls_ca[0] ? p->tls_ca : NULL,
                                   terr, sizeof(terr));
         if (!p->tc) return -1;
+        if (p->tls_cert[0] && p->tls_key[0] &&
+            mf_tls_client_set_client_cert(p->tc, p->tls_cert, p->tls_key,
+                                          terr, sizeof(terr)) != 0) {
+            mf_tls_client_free(p->tc);
+            p->tc = NULL;
+            return -1;
+        }
     }
     hr = mf_tls_client_handshake(p->tc);
     if (hr > 0) return 1;

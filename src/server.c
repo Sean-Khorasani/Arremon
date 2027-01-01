@@ -5795,8 +5795,7 @@ static int h2_stream_maybe_start_early(Conn *pc, H2Stream *st) {
     if (st->has_content_length && st->content_length > site->max_body)
         return 0;
     route = config_route(site, path);
-    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI) ||
-        route->upstream_h2)
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI))
         return 0;
     if (route->type == ROUTE_FASTCGI && !st->has_content_length)
         return 0;
@@ -11870,8 +11869,7 @@ static int quic_h3_serve_stream(void *arg, const H3Request *req) {
     if (quic_h3_req_content_length(req, &has_cl, &cl) != 0) return 0;
     if (has_cl && cl > site->max_body) return 0;
     route = config_route(site, path);
-    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI) ||
-        route->upstream_h2)
+    if (!route || (route->type != ROUTE_PROXY && route->type != ROUTE_FASTCGI))
         return 0;
     if (route->type == ROUTE_FASTCGI && !has_cl) return 0;
     early = *req;
@@ -15626,6 +15624,16 @@ static void dump_config(FILE *out, const Config *c) {
     if (c->cache_policy[0]) fprintf(out, "cache_policy %s\n", c->cache_policy);
     if (c->session_store[0]) fprintf(out, "session_store %s\n", c->session_store);
     if (!c->proxy_tls_verify) fputs("proxy_tls_verify 0\n", out);
+    if (c->proxy_tls_client_cert[0]) {
+        fputs("proxy_tls_client_cert ", out);
+        dump_quoted(out, c->proxy_tls_client_cert);
+        fputc('\n', out);
+    }
+    if (c->proxy_tls_client_key[0]) {
+        fputs("proxy_tls_client_key ", out);
+        dump_quoted(out, c->proxy_tls_client_key);
+        fputc('\n', out);
+    }
     if (c->proxy_tls_ca[0]) {
         fputs("proxy_tls_ca ", out);
         dump_quoted(out, c->proxy_tls_ca);
@@ -15895,11 +15903,12 @@ static void dump_config(FILE *out, const Config *c) {
                 fprintf(out, "    upstream %s %s %s\n",
                         rt->upstream_protocol, rt->prefix, a);
             } else {
+                const char *scheme = rt->upstream_h2
+                                         ? (rt->upstream_tls ? "h2s://" : "h2c://")
+                                         : (rt->upstream_tls ? "https://" : "");
                 fprintf(out, "    %s %s %s%s", rt->type == ROUTE_PROXY ? "proxy" :
                         (rt->type == ROUTE_FASTCGI ? "fastcgi" : "ws"),
-                        rt->prefix,
-                        rt->upstream_h2 ? "h2c://" :
-                        (rt->upstream_tls ? "https://" : ""), a);
+                        rt->prefix, scheme, a);
                 if (rt->type == ROUTE_FASTCGI && rt->script[0])
                     fprintf(out, " %s", rt->script);
                 fputc('\n', out);
@@ -15907,11 +15916,12 @@ static void dump_config(FILE *out, const Config *c) {
             for (unsigned pk = 0; pk < rt->pool_count && rt->type == ROUTE_PROXY; pk++) {
                 Address pa;
                 char pbuf[80];
+                const char *scheme = rt->upstream_h2
+                                         ? (rt->upstream_tls ? "h2s://" : "h2c://")
+                                         : (rt->upstream_tls ? "https://" : "");
                 pool_address_to(&rt->pool[pk], &pa);
                 config_dump_addr(&pa, pbuf, sizeof(pbuf));
-                fprintf(out, "    proxy %s %s%s\n", rt->prefix,
-                        rt->upstream_h2 ? "h2c://" :
-                        (rt->upstream_tls ? "https://" : ""), pbuf);
+                fprintf(out, "    proxy %s %s%s\n", rt->prefix, scheme, pbuf);
             }
             if (rt->rl_enabled)
                 fprintf(out, "    route_rate_limit %s %u %u\n", rt->prefix,

@@ -52,8 +52,10 @@ directory.
 | `cache_store <name>` | `memory` | Proxy response cache store (built-in `memory`, or a module store registered via ABI v1.10 such as `disk` from `cache_disk`) |
 | `cache_policy <name>` | unset | Proxy response cache policy (unset = core default; module policies via ABI v1.10 such as `respect_headers`/`no_set_cookie` from `cache_policy`) |
 | `session_store <name>` | unset | Asynchronous module session store selected by global name (ABI v1.11; e.g. `redis` from `session_redis`) |
-| `proxy_tls_verify 0|1` | `1` | Verify peer certificates and hostnames for `https://` proxy upstreams |
+| `proxy_tls_verify 0|1` | `1` | Verify peer certificates and hostnames for `https://` and `h2s://` proxy upstreams |
 | `proxy_tls_ca path` | system store | PEM CA bundle used for upstream TLS verification |
+| `proxy_tls_client_cert path` | unset | Optional PEM client certificate chain presented on `https://`/`h2s://` upstream TLS connections (mTLS); must be set together with `proxy_tls_client_key` |
+| `proxy_tls_client_key path` | unset | PEM private key matching `proxy_tls_client_cert` |
 | `module_dir path` | search defaults | Directory searched for module libraries (repeatable, up to 8). Default search also includes `$MF_MODULE_DIR`, `build/modules`, `modules` and `/usr/lib/arremon/modules` |
 | `module_trust_dir path` | `/etc/arremon/trusted-keys.d` | Directory of trusted Ed25519 module-signing keys for validating manifest signatures (repeatable, up to 8) |
 | `require_signed_modules 0\|1` | `0` | Reject hash-only unsigned manifests (unless `allow_unsigned_modules 1`) |
@@ -301,13 +303,21 @@ Pebble-based ACME/PKI simulation.
   the headers arrive before the body (Content-Length and chunked framing are
   relayed as-is with end-to-end backpressure; the total is still capped by
   `max_body`).
-- `proxy <prefix> <address|https://address|h2c://address>` — repeat with the
-  same prefix to add more upstreams to a round-robin pool (up to 5 targets);
-  unhealthy targets are skipped using the global `health_check_*` settings.
-  Prefix the address with `https://` to use TLS (verified against the system
-  trust store or `proxy_tls_ca`, controllable with `proxy_tls_verify`), or
-  with `h2c://` to speak HTTP/2 with prior knowledge (gRPC backends; responses
-  are buffered). HTTP/1.1 `Upgrade` requests (for example WebSocket endpoints
+- `proxy <prefix> <address|https://address|h2c://address|h2s://address>` -
+  repeat with the same prefix to add more upstreams to a round-robin pool (up
+  to 5 targets); unhealthy targets are skipped using the global
+  `health_check_*` settings. Prefix the address with `https://` to use TLS
+  (verified against the system trust store or `proxy_tls_ca`, controllable
+  with `proxy_tls_verify`), with `h2c://` to speak HTTP/2 with prior knowledge,
+  or with `h2s://` to speak HTTP/2 over TLS with ALPN `h2` (TLS verification,
+  `proxy_tls_ca` and optional mTLS client certificates apply). HTTP/2
+  upstreams support gRPC-style bidirectional streaming: request bodies from
+  HTTP/2 or HTTP/3 clients stream as flow-controlled DATA frames (including
+  request trailers), response `application/grpc*` and `text/event-stream`
+  bodies stream incrementally to the client with flow control/backpressure,
+  and HTTP/2 trailers (for example `grpc-status`) are forwarded to HTTP/2 and
+  HTTP/3 clients; other responses are buffered and reframed as before. HTTP/1
+  clients receive streamed bodies close-delimited. HTTP/1.1 `Upgrade` requests (for example WebSocket endpoints
   of Go/Python/Node applications) are proxied end-to-end: `Connection`/
   `Upgrade` are forwarded, a `101 Switching Protocols` response becomes a
   bidirectional raw tunnel with backpressure, and that upstream connection is

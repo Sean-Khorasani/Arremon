@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- HTTP/2 upstream proxy (`h2c://`) now supports gRPC-style streaming:
+  incremental `application/grpc*`/`text/event-stream` responses with client
+  backpressure and HTTP/2 trailers forwarded, streamed request bodies from
+  HTTP/2/HTTP/3 clients with flow control and request trailers, `te: trailers`
+  forwarding, and `http2` `Connection: close` close-delimited streaming for
+  HTTP/1 clients; ordinary responses remain buffered. Added `h2s://` upstreams
+  (HTTP/2 over TLS with required ALPN `h2`), mTLS client certificates via
+  `proxy_tls_client_cert`/`proxy_tls_client_key` (new
+  `mf_tls_client_set_client_cert` API for OpenSSL and mbedTLS profiles),
+  `dump-config` scheme/client-cert round-trip and
+  `test/grpc_proxy_probe.py` (16 checks, wired into `test/run_tests.sh`).
 - Added tenant-aware trusted-proxy client IP resolution (`trusted_proxies`,
   `real_ip_header`) with upstream forwarding-header overwrite semantics,
   documented in `docs/CONFIG.md`.
