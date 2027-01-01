@@ -50,3 +50,21 @@ server {
     proxy /api @JANUS_BIND@:@JANUS_HTTP_PORT_1@
     proxy /api @JANUS_BIND@:@JANUS_HTTP_PORT_2@
 }
+
+# Agent gRPC data plane: TLS with a required client certificate (mTLS), HTTP/2,
+# pooling the two loopback Janus gRPC replicas over h2c with streaming. The
+# agent edge key is file-based so it works even though the dashboard listener
+# uses a PKCS#11 key.
+server {
+    tls_listen @JANUS_BIND@:@ARREMON_GRPC_PORT@
+    server_name localhost
+    tls_cert @AGENT_EDGE_CERT@
+    tls_key @AGENT_EDGE_KEY@
+    tls_min_version 1.2
+    tls_verify_client required
+    tls_client_ca @AGENT_CA_CERT@
+    tls_alpn h2,http/1.1
+    http2 1
+    proxy / h2c://127.0.0.1:@JANUS_GRPC_PORT_1@
+    proxy / h2c://127.0.0.1:@JANUS_GRPC_PORT_2@
+}

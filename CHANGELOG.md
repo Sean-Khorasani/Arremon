@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `examples/janus` now routes agent gRPC through Arremon: a second TLS
+  listener (`ARREMON_GRPC_PORT`, default `28444`) requires a client certificate
+  (mTLS), serves HTTP/2 and streams to loopback-only Janus gRPC replicas over
+  `h2c://`; `setup.sh` generates the agent-edge CA/server/client PKI, agent
+  configs use `https://<host>:28444` with `tls_ca_cert`/`tls_client_cert`/
+  `tls_client_key`, and the README/tutorial/enterprise docs describe the
+  Windows/Linux flow. Verified end-to-end with the real Rust agent registering
+  and uploading telemetry through Arremon (access log shows HTTP/2
+  `RegisterAgent`/`StreamTelemetry` 200), `probe.py` 23/23 checks.
 - HTTP/2 upstream proxy (`h2c://`) now supports gRPC-style streaming:
   incremental `application/grpc*`/`text/event-stream` responses with client
   backpressure and HTTP/2 trailers forwarded, streamed request bodies from

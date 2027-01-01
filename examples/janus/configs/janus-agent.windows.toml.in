@@ -1,8 +1,13 @@
 # Rendered by examples/janus/scripts/render-conf.py for Windows agents.
 # Contains the generated demo signing key: copy it to the Windows machine,
 # keep it private, and never commit it.
-controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_GRPC_PORT_1@"
+controller_endpoint = "https://@JANUS_PUBLIC_HOST@:@ARREMON_GRPC_PORT@"
 http_controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_HTTP_PORT_1@"
+# Copy runtime/tls/agent-ca.crt, agent-client.crt and agent-client.key from the
+# Arremon host into C:\ProgramData\JanusAgent\tls\ (keep the key private).
+tls_ca_cert = "C:\\ProgramData\\JanusAgent\\tls\\agent-ca.crt"
+tls_client_cert = "C:\\ProgramData\\JanusAgent\\tls\\agent-client.crt"
+tls_client_key = "C:\\ProgramData\\JanusAgent\\tls\\agent-client.key"
 execution_mode = "passive"
 cache_path = "C:\\ProgramData\\JanusAgent\\agent.sqlite3"
 host_uuid_path = "C:\\ProgramData\\JanusAgent\\host-id"

@@ -43,7 +43,7 @@ except OSError:
     sys.exit(1)
 PY
 }
-for p in "$ARREMON_HTTPS_PORT" "$JANUS_HTTP_PORT_1" "$JANUS_HTTP_PORT_2" "$JANUS_GRPC_PORT_1" "$JANUS_GRPC_PORT_2"; do
+for p in "$ARREMON_HTTPS_PORT" "$ARREMON_GRPC_PORT" "$JANUS_HTTP_PORT_1" "$JANUS_HTTP_PORT_2" "$JANUS_GRPC_PORT_1" "$JANUS_GRPC_PORT_2"; do
     if port_busy "$p"; then
         echo "start.sh: port $p is already in use; stop the other process or override the port in config.env" >&2
         sh "$HERE/stop-all.sh" >/dev/null 2>&1 || true
@@ -92,12 +92,11 @@ launch_janus() {
             env \
             JANUS_DATABASE_URL_FILE="$DB_URL_FILE" \
             JANUS_HTTP_ADDR="${JANUS_BIND}:${http_port}" \
-            JANUS_GRPC_ADDR="${JANUS_BIND}:${grpc_port}" \
+            JANUS_GRPC_ADDR="127.0.0.1:${grpc_port}" \
             JANUS_COMMAND_SIGNING_KEY_FILE="$SIGN_FILE" \
             JANUS_JWT_SECRET_FILE="$JWT_FILE" \
             JANUS_AGENT_KEY_MASTER_FILE="$AGENT_KEY_MASTER_FILE" \
             JANUS_ADMIN_PASSWORD_FILE="$ADMIN_PASSWORD_FILE" \
-            JANUS_ALLOW_INSECURE_GRPC=true \
             JANUS_UI_DIR="$UI_DIR" \
             JANUS_CORS_ORIGIN="https://localhost:${ARREMON_HTTPS_PORT},https://127.0.0.1:${ARREMON_HTTPS_PORT}" \
             JANUS_API_RATE_LIMIT_PER_MIN="$JANUS_API_RATE_LIMIT_PER_MIN" \
@@ -163,7 +162,8 @@ echo
 echo "Janus CryptoBOM behind Arremon is up:"
 echo "  Dashboard (HTTPS): https://localhost:${ARREMON_HTTPS_PORT}/  (self-signed local cert)"
 echo "  Janus replicas:    http://127.0.0.1:${JANUS_HTTP_PORT_1}/  http://127.0.0.1:${JANUS_HTTP_PORT_2}/"
-echo "  Janus gRPC:        127.0.0.1:${JANUS_GRPC_PORT_1}  /  ${JANUS_GRPC_PORT_2}"
+echo "  Janus gRPC:        127.0.0.1:${JANUS_GRPC_PORT_1} / 127.0.0.1:${JANUS_GRPC_PORT_2} (loopback only, behind Arremon)"
+echo "  Agent gRPC (mTLS): https://localhost:${ARREMON_GRPC_PORT}/  (client cert: $AGENT_CLIENT_CERT)"
 echo "  Admin login:       admin (password file: $ADMIN_PASSWORD_FILE)"
 echo "  Rendered config:   $ARREMON_CONF"
 echo "  Logs:              $LOGS/"

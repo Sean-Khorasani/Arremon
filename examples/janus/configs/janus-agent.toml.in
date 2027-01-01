@@ -1,8 +1,11 @@
 # Rendered by examples/janus/scripts/render-conf.py. The Linux runtime config
 # references the chmod-600 signing key file instead of embedding the secret;
 # the Windows copy below contains the key for manual transfer.
-controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_GRPC_PORT_1@"
+controller_endpoint = "https://@JANUS_PUBLIC_HOST@:@ARREMON_GRPC_PORT@"
 http_controller_endpoint = "http://@JANUS_PUBLIC_HOST@:@JANUS_HTTP_PORT_1@"
+tls_ca_cert = "@AGENT_CA_CERT@"
+tls_client_cert = "@AGENT_CLIENT_CERT@"
+tls_client_key = "@AGENT_CLIENT_KEY@"
 execution_mode = "passive"
 cache_path = "@RUNTIME@/agent/agent.sqlite3"
 host_uuid_path = "@RUNTIME@/agent/host-id"

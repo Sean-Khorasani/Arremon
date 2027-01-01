@@ -91,8 +91,11 @@ isolation, pair the edge with the application's own row-level authorization
 
 ## Multi-tenant Janus + Arremon checklist
 
-1. Terminate TLS at Arremon; keep Janus HTTP/API on a private network and
-   expose gRPC to agents over TLS/mTLS or a controlled L4 path.
+1. Terminate browser TLS at Arremon; keep Janus HTTP/API on a private
+   network and expose agent gRPC through a dedicated Arremon listener with
+   `proxy /grpc h2s://janus-grpc:port` plus `proxy_tls_ca` and (when Janus
+   requires client certificates) `proxy_tls_client_cert`/`proxy_tls_client_key`
+   so HTTP/2 streaming runs over verified TLS/mTLS.
 2. Configure Janus tenants/users/OIDC/API tokens and set per-tenant policies,
    retention, notifications and quotas (`/api/tenant/settings`).
 3. Front the Janus SPA and `/api` pool with Arremon round-robin health checks;

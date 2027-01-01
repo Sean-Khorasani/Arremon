@@ -166,6 +166,55 @@ else
 fi
 printf '%s\n' "$ARREMON_TLS_MODE" > "$RUNTIME/tls-mode"
 
+# --- Agent gRPC edge mTLS PKI ------------------------------------------------
+# Arremon terminates TLS+mTLS for agents (HTTP/2 streaming proxy to loopback
+# Janus gRPC). Generate a small demo CA, server cert (SAN localhost/127.0.0.1
+# plus JANUS_PUBLIC_HOST when it differs) and one client cert for the agent.
+if [ ! -s "$AGENT_CA_CERT" ] || [ ! -s "$AGENT_CA_KEY" ] || \
+   [ ! -s "$AGENT_EDGE_CERT" ] || [ ! -s "$AGENT_EDGE_KEY" ] || \
+   [ ! -s "$AGENT_CLIENT_CERT" ] || [ ! -s "$AGENT_CLIENT_KEY" ]; then
+    OPENSSL_CLI=/usr/bin/openssl
+    [ -x "$OPENSSL_CLI" ] || OPENSSL_CLI=$(command -v openssl)
+    echo "setup.sh: generating agent gRPC mTLS CA, edge and client certificates ..."
+    mkdir -p "$TLS_DIR"
+    "$OPENSSL_CLI" req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+        -keyout "$AGENT_CA_KEY" -out "$AGENT_CA_CERT" \
+        -subj "/CN=Janus Example Agent CA" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1 || {
+            echo "setup.sh: failed to generate agent CA (OpenSSL with -addext required)" >&2; exit 1; }
+    SAN="DNS:localhost,IP:127.0.0.1"
+    case "$JANUS_PUBLIC_HOST" in
+        ""|127.0.0.1|localhost) ;;
+        *[!0-9.]*) SAN="$SAN,DNS:$JANUS_PUBLIC_HOST" ;;
+        *) SAN="$SAN,IP:$JANUS_PUBLIC_HOST" ;;
+    esac
+    "$OPENSSL_CLI" req -newkey rsa:2048 -nodes -sha256 \
+        -keyout "$AGENT_EDGE_KEY" -out "$TLS_DIR/agent-edge.csr" \
+        -subj "/CN=localhost" >/dev/null 2>&1 || {
+            echo "setup.sh: failed to generate agent edge key/csr" >&2; exit 1; }
+    printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$SAN" > "$TLS_DIR/agent-edge.ext"
+    "$OPENSSL_CLI" x509 -req -in "$TLS_DIR/agent-edge.csr" \
+        -CA "$AGENT_CA_CERT" -CAkey "$AGENT_CA_KEY" -set_serial 2 \
+        -days 365 -sha256 -extfile "$TLS_DIR/agent-edge.ext" \
+        -out "$AGENT_EDGE_CERT" >/dev/null 2>&1 || {
+            echo "setup.sh: failed to sign agent edge certificate" >&2; exit 1; }
+    "$OPENSSL_CLI" req -newkey rsa:2048 -nodes -sha256 \
+        -keyout "$AGENT_CLIENT_KEY" -out "$TLS_DIR/agent-client.csr" \
+        -subj "/CN=janus-agent" >/dev/null 2>&1 || {
+            echo "setup.sh: failed to generate agent client key/csr" >&2; exit 1; }
+    printf 'extendedKeyUsage=clientAuth\n' > "$TLS_DIR/agent-client.ext"
+    "$OPENSSL_CLI" x509 -req -in "$TLS_DIR/agent-client.csr" \
+        -CA "$AGENT_CA_CERT" -CAkey "$AGENT_CA_KEY" -set_serial 3 \
+        -days 365 -sha256 -extfile "$TLS_DIR/agent-client.ext" \
+        -out "$AGENT_CLIENT_CERT" >/dev/null 2>&1 || {
+            echo "setup.sh: failed to sign agent client certificate" >&2; exit 1; }
+    rm -f "$TLS_DIR/agent-edge.csr" "$TLS_DIR/agent-edge.ext" \
+          "$TLS_DIR/agent-client.csr" "$TLS_DIR/agent-client.ext"
+    chmod 600 "$AGENT_CA_KEY" "$AGENT_EDGE_KEY" "$AGENT_CLIENT_KEY"
+    chmod 644 "$AGENT_CA_CERT" "$AGENT_EDGE_CERT" "$AGENT_CLIENT_CERT"
+fi
+
 if [ "$JANUS_HSM_REQ" = "1" ]; then
     sh "$HERE/janus-hsm-setup.sh"
 fi

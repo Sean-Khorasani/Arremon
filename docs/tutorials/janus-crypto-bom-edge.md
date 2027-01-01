@@ -8,18 +8,22 @@ optional PKCS#11/HSM-backed TLS. A complete runnable lab lives in
 ## Architecture
 
 ```
-browser ──HTTPS──▶ Arremon :28443 ──┬── SPA (ui/dist history fallback)
-                                    └── /api pool ──▶ Janus replica 1 :28081
-                                                      Janus replica 2 :28082
-agents ──gRPC/HTTP──▶ Janus controllers (private network / TLS)
-                         │
-                         └── PostgreSQL (shared state, notifications, WS tickets)
+browser ──HTTPS──► Arremon :28443 ──┬── SPA (ui/dist history fallback)
+                                 └── /api pool ─► Janus replica 1 :28081
+                                                    Janus replica 2 :28082
+agent (mTLS) ──gRPC──► Arremon :28444 ──h2c stream──► Janus gRPC :29443/:29444
+                                                        (loopback only)
+                              │
+                              └── PostgreSQL (shared state, notifications, WS tickets)
 ```
 
 Arremon serves the React dashboard and proxies `/api/*` to multiple Janus
 replicas with active health checks; WebSocket `/api/ws` upgrades are proxied
-end-to-end using Janus's short-lived ticket auth. Agents talk directly to a
-Janus HTTP/gRPC controller, not through the browser edge.
+end-to-end using Janus's short-lived ticket auth. Agents connect to Arremon's
+separate HTTP/2 listener (`:28444` in the lab) with TLS and a required client
+certificate; Arremon streams the gRPC calls (registration, telemetry,
+control/migration commands) to the loopback Janus gRPC replicas over `h2c://`,
+including incremental request/response data and trailers.
 
 ## Quick lab
 
@@ -75,9 +79,10 @@ see [`TLS_PROFILES.md`](../TLS_PROFILES.md) and
 - Tenant branding/quotas are managed via `GET/PUT /api/tenant/settings`;
   per-tenant retention, notifications, SIEM webhooks, fleet config and policy
   profiles keep tenant A's changes isolated from tenant B.
-- Do not expose the Janus gRPC ports to the public internet; use TLS/mTLS or a
-  private network. The local example sets `JANUS_ALLOW_INSECURE_GRPC=true`
-  only for its Docker/demo loopback-network convenience.
+- Do not expose the Janus gRPC ports to the public internet. The local example
+  binds Janus gRPC to loopback and routes agents through Arremon's mTLS HTTP/2
+  listener (`proxy / h2c://127.0.0.1:29443` / `:29444`), so the agent never
+  needs plaintext gRPC access to Janus.
 
 ## Verification checklist
 
