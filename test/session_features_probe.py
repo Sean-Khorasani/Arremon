@@ -51,6 +51,26 @@ def check(name, cond, detail=''):
         bad(name, detail)
 
 
+def metric_value(text, name, labels=None):
+    """Return the sample value for name{labels} in Prometheus text, or -1."""
+    labels = labels or {}
+    for line in text.splitlines():
+        if not line.startswith(name + '{'):
+            continue
+        ok_labels = True
+        for k, v in labels.items():
+            if ('%s="%s"' % (k, v)) not in line:
+                ok_labels = False
+                break
+        if not ok_labels:
+            continue
+        try:
+            return int(float(line.rsplit(' ', 1)[1]))
+        except Exception:
+            return -1
+    return -1
+
+
 def free_port():
     s = socket.socket()
     s.bind(('127.0.0.1', 0))
@@ -1479,6 +1499,7 @@ server {
     root %s
     proxy /api 127.0.0.1:%d
     proxy_cache 30
+    metrics_path /metrics
 }
 ''' % (sock, port, tmp, be.server_port)
     proc = start(conf, name='pcache')
@@ -1494,11 +1515,26 @@ server {
         check('proxy_cache preserves X-Request-Id on hits',
               r2.headers.get('x-request-id') not in (None, '-', ''),
               'headers=%r' % (r2.headers,))
+        mt = http1(port, '/metrics').body.decode('latin1', 'replace')
+        hits = metric_value(mt, 'arremon_proxy_cache_requests_total',
+                            {'site': '0', 'result': 'hit'})
+        misses = metric_value(mt, 'arremon_proxy_cache_requests_total',
+                              {'site': '0', 'result': 'miss'})
+        check('proxy_cache exposes hit/miss Prometheus counters',
+              hits == 1 and misses == 1, 'hits=%r misses=%r' % (hits, misses))
         out = admin_cmd(sock, 'cache flush')
         check('cache flush purges the proxy cache', 'OK' in out, 'got %r' % out)
         r3 = http1(port, '/api/x')
         check('proxy_cache refetches after purge', r3.body != r1.body,
               'r1=%r r3=%r' % (r1.body[:20], r3.body[:20]))
+        mt2 = http1(port, '/metrics').body.decode('latin1', 'replace')
+        hits2 = metric_value(mt2, 'arremon_proxy_cache_requests_total',
+                             {'site': '0', 'result': 'hit'})
+        misses2 = metric_value(mt2, 'arremon_proxy_cache_requests_total',
+                               {'site': '0', 'result': 'miss'})
+        check('proxy_cache counters track purge refetch as a second miss',
+              hits2 == 1 and misses2 == 2,
+              'hits=%r misses=%r' % (hits2, misses2))
     finally:
         stop(proc)
         try:
@@ -1888,6 +1924,83 @@ server {
           rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
 
 
+def scenario_tls_metrics(tmp):
+    """TLS handshake success/failure counters exposed on /metrics."""
+    import ssl
+    openssl = '/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else shutil.which('openssl')
+    if not openssl:
+        bad('tls metrics: openssl CLI missing')
+        return
+    cert = os.path.join(tmp, 'tls-metrics-cert.pem')
+    key = os.path.join(tmp, 'tls-metrics-key.pem')
+    rc = subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048',
+                         '-keyout', key, '-out', cert, '-days', '1', '-nodes',
+                         '-subj', '/CN=localhost',
+                         '-addext', 'subjectAltName=DNS:localhost'],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if rc.returncode != 0:
+        bad('tls metrics: could not generate test certificate')
+        return
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+server {
+    tls_listen 127.0.0.1:%d
+    tls_cert %s
+    tls_key %s
+    root %s
+    metrics_path /metrics
+    log_level silent
+}
+''' % (port, cert, key, tmp)
+    proc = start(conf, name='tlsmetrics')
+    try:
+        if not wait_port(port):
+            bad('tls metrics: server did not start')
+            return
+
+        def tls_get_metrics():
+            ctx = ssl._create_unverified_context()
+            s = socket.create_connection(('127.0.0.1', port), 5)
+            ss = ctx.wrap_socket(s, server_hostname='localhost')
+            try:
+                ss.sendall(b'GET /metrics HTTP/1.1\r\nHost: localhost\r\n'
+                           b'Connection: close\r\n\r\n')
+                data = b''
+                while True:
+                    b = ss.recv(65536)
+                    if not b:
+                        break
+                    data += b
+                return data
+            finally:
+                ss.close()
+
+        first = tls_get_metrics()
+        text1 = first.split(b'\r\n\r\n', 1)[-1].decode('latin1', 'replace')
+        check('tls metrics: successful handshake is counted',
+              first.startswith(b'HTTP/1.1 200') and
+              metric_value(text1, 'arremon_tls_handshakes_total',
+                           {'site': '0'}) >= 1 and
+              metric_value(text1, 'arremon_tls_handshake_failures_total',
+                           {'site': '0'}) >= 0,
+              first[:120])
+        # Plaintext bytes on the TLS port must fail the handshake and count.
+        s = socket.create_connection(('127.0.0.1', port), 5)
+        s.sendall(b'GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n')
+        time.sleep(0.2)
+        s.close()
+        second = tls_get_metrics()
+        text2 = second.split(b'\r\n\r\n', 1)[-1].decode('latin1', 'replace')
+        hs = metric_value(text2, 'arremon_tls_handshakes_total', {'site': '0'})
+        hf = metric_value(text2, 'arremon_tls_handshake_failures_total', {'site': '0'})
+        check('tls metrics: failed handshake is counted',
+              second.startswith(b'HTTP/1.1 200') and hs >= 2 and hf >= 1,
+              'handshakes=%r failures=%r' % (hs, hf))
+    finally:
+        stop(proc)
+
+
 def main():
     global TMPDIR
     TMPDIR = tempfile.mkdtemp(prefix='mf-session-features-')
@@ -1905,6 +2018,7 @@ def main():
         scenario_upstream_pool,
         scenario_route_limits_metrics,
         scenario_proxy_cache,
+        scenario_tls_metrics,
         scenario_upstream_tls,
         scenario_streaming_upload,
         scenario_dynamic_compression,

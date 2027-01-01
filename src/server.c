@@ -2950,6 +2950,52 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                 buffer_printf(&body, "\"} %llu\n", (unsigned long long)n);
             }
         }
+        buffer_puts(&body,
+                    "# HELP arremon_tls_handshakes_total Completed TLS handshakes.\n"
+                    "# TYPE arremon_tls_handshakes_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t n = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].tls_handshakes,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_tls_handshakes_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body, "} %llu\n", (unsigned long long)n);
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_tls_handshake_failures_total Failed TLS handshakes.\n"
+                    "# TYPE arremon_tls_handshake_failures_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t n = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].tls_handshake_failures,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_tls_handshake_failures_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body, "} %llu\n", (unsigned long long)n);
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_proxy_cache_requests_total Proxy cache lookups by result.\n"
+                    "# TYPE arremon_proxy_cache_requests_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t hits = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].proxy_cache_hits,
+                                  __ATOMIC_RELAXED) : 0;
+            uint64_t misses = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].proxy_cache_misses,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_proxy_cache_requests_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body,
+                          ",result=\"hit\"} %llu\n",
+                          (unsigned long long)hits);
+            buffer_puts(&body, "arremon_proxy_cache_requests_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body,
+                          ",result=\"miss\"} %llu\n",
+                          (unsigned long long)misses);
+        }
         mf_metrics_render(&body);
         conn_out_reset(c);
         buffer_printf(&c->out,
@@ -3235,6 +3281,16 @@ static void response_insert_reqid(Buffer *out, const char *reqid) {
     out->len += (size_t)hl;
 }
 
+/* Increment a per-site counter in the shared control block. */
+#define SITE_STAT_INC(c, field) do {                                          \
+    Conn *_sc = (c);                                                          \
+    if (mf_ctl && _sc && _sc->site) {                                         \
+        unsigned _si = (unsigned)(_sc->site - cfg.sites);                     \
+        if (_si < cfg.site_count)                                             \
+            __atomic_fetch_add(&mf_ctl->sites[_si].field, 1, __ATOMIC_RELAXED); \
+    }                                                                         \
+} while (0)
+
 /* Reply from the proxy cache when a fresh entry exists for this request. */
 static int proxy_cache_send(Conn *c) {
     unsigned site_idx = (unsigned)(c->site - cfg.sites);
@@ -3250,7 +3306,10 @@ static int proxy_cache_send(Conn *c) {
     uint64_t body_bytes = 0;
     const char *sp;
     const char *hend;
-    if (request_target_string(c, target, sizeof(target))) return 0;
+    if (request_target_string(c, target, sizeof(target))) {
+        SITE_STAT_INC(c, proxy_cache_misses);
+        return 0;
+    }
     if (ext) {
         int grc = mf_modules_cache_store_get(ext, site_idx, target,
                                              strlen(target), &ext_data,
@@ -3259,16 +3318,21 @@ static int proxy_cache_send(Conn *c) {
             if (grc < 0)
                 mf_log(MF_LOG_WARN, "cache_store %s: get failed", ext);
             if (ext_data) mf_modules_cache_store_release(ext, ext_data);
+            SITE_STAT_INC(c, proxy_cache_misses);
             return 0;
         }
         cached_data = (const char *)ext_data;
         cached_len = ext_len;
     } else {
         e = proxy_cache_lookup(site_idx, target, now_ms());
-        if (!e) return 0;
+        if (!e) {
+            SITE_STAT_INC(c, proxy_cache_misses);
+            return 0;
+        }
         cached_data = e->data;
         cached_len = e->len;
     }
+    SITE_STAT_INC(c, proxy_cache_hits);
     conn_out_reset(c);
     if (buffer_append(out, cached_data, cached_len)) {
         if (ext) mf_modules_cache_store_release(ext, ext_data);
@@ -7555,6 +7619,7 @@ static void handle_tls_progress(Conn *c, int can_read) {
     if (!c->tls_ready) {
         if (can_read) {
             if (tls_read_socket(c)) {
+                SITE_STAT_INC(c, tls_handshake_failures);
                 conn_close(c);
                 return;
             }
@@ -7563,12 +7628,14 @@ static void handle_tls_progress(Conn *c, int can_read) {
             int r = mf_tls_handshake(c->tls);
             if (r == MF_TLS_OK) {
                 c->tls_ready = 1;
+                SITE_STAT_INC(c, tls_handshakes);
                 tls_select_site(c);
                 if (c->closing) return;
             } else if (r == MF_TLS_WANT_READ || r == MF_TLS_WANT_WRITE) {
                 conn_update(c);
                 return;
             } else {
+                SITE_STAT_INC(c, tls_handshake_failures);
                 conn_close(c);
                 return;
             }

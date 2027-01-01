@@ -143,6 +143,10 @@ typedef struct {
         volatile uint64_t err_4xx;
         volatile uint64_t err_5xx;
         volatile uint64_t bytes_out;
+        volatile uint64_t tls_handshakes;
+        volatile uint64_t tls_handshake_failures;
+        volatile uint64_t proxy_cache_hits;
+        volatile uint64_t proxy_cache_misses;
         volatile uint32_t route_rl_count[MF_MAX_ROUTES];
         volatile uint64_t route_rl_window[MF_MAX_ROUTES];
         volatile uint64_t route_requests[MF_MAX_ROUTES];

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Built-in Prometheus metrics now include per-site `arremon_tls_handshakes_total`
+  and `arremon_tls_handshake_failures_total` (TCP TLS handshake outcomes) and
+  `arremon_proxy_cache_requests_total{result="hit"|"miss"}` for proxy response
+  cache lookups; counters live in the shared control block, `session_features_probe`
+  covers TLS metrics and cache hit/miss counters with purge refetch.
 - Added hash-chained JSONL audit logging for module and core control-plane
   events: `audit_log` records now include `seq`, `prev_hash` and `hash`
   (`SHA-256(prev_hash + payload)`, exclusive-lock serialized across workers);

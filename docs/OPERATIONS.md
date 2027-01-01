@@ -181,7 +181,10 @@ metrics_path /metrics
   or draining.
 - `metrics_path` exposes Prometheus text metrics including `arremon_up`,
   `arremon_workers`, `arremon_build_info`, request/status/byte/connection
-  counters, request-duration histograms, per-route counters and
+  counters, request-duration histograms, per-route counters,
+  `arremon_tls_handshakes_total` / `arremon_tls_handshake_failures_total`
+  (TCP TLS handshakes, site-labelled), `arremon_proxy_cache_requests_total`
+  with `result="hit"|"miss"` for `proxy_cache` lookups and
   `arremon_module_*` series registered by modules.
 
 The endpoints bypass pause/redirect/response transforms and remain subject to
