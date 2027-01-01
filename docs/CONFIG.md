@@ -45,9 +45,10 @@ directory.
 | `chroot path` | unset | Chroot workers after startup (requires root; workers only) |
 | `pid_file path` | unset | Write and remove the master PID file |
 | `acme_renew_hook "command"` | unset | Shell command run by the master when the first site’s `tls_cert` mtime changes; quote multi-word commands (for example `"systemctl reload arremon"`) |
-| `health_check_interval S` | `5` | Seconds between TCP health probes for proxy upstreams (`0` disables active probing) |
-| `health_check_failures N` | `8` | Consecutive connect failures before an upstream is marked down (`1..100`) |
+| `health_check_interval S` | `5` | Seconds between active health probes for proxy upstreams (`0` disables active probing) |
+| `health_check_failures N` | `8` | Consecutive probe failures before an upstream is marked down (`1..100`) |
 | `health_check_cooldown S` | `10` | Seconds a failed upstream stays marked down (`1..3600`) |
+| `health_check_path /path` | unset | Optional plaintext HTTP probe path for active health checks (must start with `/`); requests `GET <path> HTTP/1.0` and requires a `2xx`/`3xx` status. Without it probes are TCP-connect only; TLS upstreams continue to use TCP-connect probes |
 | `lb_policy <name>` | `round_robin` | Load-balancer policy for multi-upstream proxy route pools (built-in `round_robin`/`rr`, or a module policy registered via ABI v1.9 such as `least_conn`/`hash`) |
 | `cache_store <name>` | `memory` | Proxy response cache store (built-in `memory`, or a module store registered via ABI v1.10 such as `disk` from `cache_disk`) |
 | `cache_policy <name>` | unset | Proxy response cache policy (unset = core default; module policies via ABI v1.10 such as `respect_headers`/`no_set_cookie` from `cache_policy`) |

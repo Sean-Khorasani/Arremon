@@ -709,7 +709,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
-            "health_check_cooldown", "proxy_tls_verify", "proxy_tls_ca",
+            "health_check_cooldown", "health_check_path", "proxy_tls_verify", "proxy_tls_ca",
             "proxy_tls_client_cert", "proxy_tls_client_key",
             "lb_policy", "cache_store", "cache_policy", "session_store",
             "module_dir",
@@ -754,6 +754,14 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (parse_uint(words[1], 3600, &cfg->health_cooldown) ||
             !cfg->health_cooldown) BAD_VALUE();
+    } else if (!strcmp(words[0], "health_check_path")) {
+        REQUIRE(2);
+        if (words[1][0] != '/' || strlen(words[1]) >= sizeof(cfg->health_probe_path))
+            BAD_VALUE();
+        for (const char *hp = words[1]; *hp; hp++)
+            if ((unsigned char)*hp <= 0x20 || (unsigned char)*hp >= 0x7f)
+                BAD_VALUE();
+        snprintf(cfg->health_probe_path, sizeof(cfg->health_probe_path), "%s", words[1]);
     } else if (!strcmp(words[0], "proxy_tls_verify")) {
         unsigned v;
         REQUIRE(2);

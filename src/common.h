@@ -342,9 +342,10 @@ typedef struct {
     size_t log_rotate_size;       /* 0 = disabled */
     unsigned log_rotate_count;   /* number of rotated backups */
     /* Upstream health probing (global; shared by every proxy backend). */
-    unsigned health_interval;    /* seconds between TCP probes; 0 = off */
-    unsigned health_failures;    /* consecutive connect failures to mark down */
+    unsigned health_interval;    /* seconds between probes; 0 = off */
+    unsigned health_failures;    /* consecutive probe failures to mark down */
     unsigned health_cooldown;    /* seconds an upstream stays marked down */
+    char health_probe_path[MF_PATH_LEN]; /* HTTP probe path; "" = TCP connect */
     /* Upstream TLS client policy for https:// proxy routes (global). */
     int proxy_tls_verify;         /* 1 = verify peer cert/hostname (default) */
     char proxy_tls_ca[MF_PATH_LEN]; /* optional PEM CA bundle ("" = system) */

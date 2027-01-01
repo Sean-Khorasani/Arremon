@@ -1384,6 +1384,101 @@ server {
           rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
 
 
+def scenario_proxy_health_http(tmp):
+    """Optional HTTP health_check_path marks non-2xx/3xx backends down."""
+    lock = threading.Lock()
+    seen = {'healthy': [], 'broken': []}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            with lock:
+                seen[self.server.tag].append(self.path)
+            status = 200 if self.server.tag == 'healthy' else 500
+            body = (self.server.tag + '-body').encode()
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    servers = []
+    for tag in ('healthy', 'broken'):
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        srv.tag = tag
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+    pa, pb = servers[0].server_port, servers[1].server_port
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+health_check_interval 1
+health_check_failures 1
+health_check_cooldown 5
+health_check_path /health
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy /api 127.0.0.1:%d
+}
+''' % (port, tmp, pa, pb)
+    proc = start(conf, name='healthhttp')
+    try:
+        if not wait_port(port):
+            bad('http health probe: server did not start')
+            return
+        # First request creates the backends and starts the probe thread.
+        http1(port, '/api/x')
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            with lock:
+                if seen['healthy'] and seen['broken']:
+                    break
+            time.sleep(0.1)
+        with lock:
+            healthy_probes = [p for p in seen['healthy'] if p == '/health']
+            broken_probes = [p for p in seen['broken'] if p == '/health']
+        check('http health probe: both upstreams receive configured path',
+              len(healthy_probes) >= 1 and len(broken_probes) >= 1,
+              'seen=%r' % (seen,))
+        # Give the failure marking a moment, then only the healthy backend
+        # should receive traffic during the cooldown window.
+        time.sleep(0.3)
+        results = [http1(port, '/api/x') for _ in range(5)]
+        check('http health probe: 500 upstream is ejected from the pool',
+              all(r.status == 200 and r.body == b'healthy-body' for r in results),
+              'results=%r' % ([(r.status, r.body[:20]) for r in results],))
+        # dump-config round-trips health_check_path and validation rejects
+        # relative probe paths.
+        dump_path = os.path.join(tmp, 'healthhttp-dump.conf')
+        with open(dump_path, 'w') as f:
+            rc = subprocess.run([WS, '-T', os.path.join(TMPDIR, 'healthhttp.conf')],
+                                stdout=f, stderr=subprocess.DEVNULL).returncode
+        with open(dump_path) as f:
+            dumped = f.read()
+        vrc = subprocess.run([WS, '-t', dump_path],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).returncode
+        check('http health probe: dump-config round-trips health_check_path',
+              rc == 0 and vrc == 0 and 'health_check_path /health' in dumped,
+              'rc=%d vrc=%d' % (rc, vrc))
+        bad_conf = os.path.join(tmp, 'healthhttp-bad.conf')
+        with open(bad_conf, 'w') as f:
+            f.write('server {\n    listen 127.0.0.1:%d\n    root %s\n}\n'
+                    'health_check_path relative\n' % (free_port(), tmp))
+        rr = subprocess.run([WS, '-t', bad_conf], capture_output=True, text=True)
+        check('http health probe: relative path is rejected',
+              rr.returncode != 0,
+              'rc=%r out=%r' % (rr.returncode, (rr.stderr + rr.stdout)[:160]))
+    finally:
+        stop(proc)
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+
+
 def scenario_route_limits_metrics(tmp):
     # Per-client route_rate_limit buckets with Retry-After, plus latency
     # histogram and per-route series on metrics_path.
@@ -2016,6 +2111,7 @@ def main():
         scenario_compat_features,
         scenario_config_language,
         scenario_upstream_pool,
+        scenario_proxy_health_http,
         scenario_route_limits_metrics,
         scenario_proxy_cache,
         scenario_tls_metrics,

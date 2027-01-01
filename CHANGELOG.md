@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Active upstream health checks support `health_check_path /path` (global
+  directive): plaintext proxy upstreams are probed with
+  `GET <path> HTTP/1.0` and require a 2xx/3xx status (5xx/connection failures
+  count toward `health_check_failures` and eject the target for
+  `health_check_cooldown`); TLS upstreams keep TCP-connect probes; dump-config
+  round-trips the path and validation rejects non-absolute/control-char values.
+  `session_features_probe` covers healthy/500 backend ejection, probe paths and
+  dump-config round-trip.
 - Built-in Prometheus metrics now include per-site `arremon_tls_handshakes_total`
   and `arremon_tls_handshake_failures_total` (TCP TLS handshake outcomes) and
   `arremon_proxy_cache_requests_total{result="hit"|"miss"}` for proxy response

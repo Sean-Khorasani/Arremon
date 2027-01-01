@@ -81,7 +81,7 @@ static int proxy_random_bytes(unsigned char *buf, size_t len) {
 #define PROXY_HEALTH_MAX 64
 #define PROXY_HEALTH_FAIL_DEFAULT 8
 #define PROXY_HEALTH_COOLDOWN_DEFAULT 10
-typedef struct { Address addr; int failures; uint64_t down_until; int used; } ProxyHealth;
+typedef struct { Address addr; int failures; uint64_t down_until; int used; int tls; } ProxyHealth;
 static ProxyHealth proxy_health[PROXY_HEALTH_MAX];
 /* Shared between the worker event loop and the background probe thread. */
 static pthread_mutex_t proxy_health_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -101,6 +101,18 @@ static ProxyHealth *proxy_health_of_locked(const Address *a) {
             return &proxy_health[i];
         }
     return NULL;
+}
+
+/* Record whether an upstream speaks TLS so the probe thread only sends
+ * plaintext HTTP health requests to non-TLS backends. */
+static void proxy_health_note_tls(const Address *a, int tls) {
+    if (!a) return;
+    pthread_mutex_lock(&proxy_health_mu);
+    {
+        ProxyHealth *h = proxy_health_of_locked(a);
+        if (h) h->tls = tls ? 1 : 0;
+    }
+    pthread_mutex_unlock(&proxy_health_mu);
 }
 
 static int proxy_health_is_down(const Address *a) {
@@ -146,7 +158,7 @@ static void proxy_health_ok(const Address *a) {
 #define PROXY_PROBE_INTERVAL_MS 5000
 #define PROXY_PROBE_TIMEOUT_MS  1000
 
-static int probe_connect(const Address *a, int timeout_ms) {
+static int probe_open(const Address *a, int timeout_ms) {
     int fd, rc;
     struct pollfd pfd;
     struct sockaddr_storage storage;
@@ -194,8 +206,76 @@ static int probe_connect(const Address *a, int timeout_ms) {
             return -1;
         }
     }
+    return fd;
+}
+
+static int probe_connect(const Address *a, int timeout_ms) {
+    int fd = probe_open(a, timeout_ms);
+    if (fd < 0) return -1;
     close(fd);
     return 0;
+}
+
+/* Plaintext HTTP health probe: send GET <path> HTTP/1.0 and require a
+ * 2xx/3xx response status within timeout_ms. */
+static int probe_http(const Address *a, const char *path, int timeout_ms) {
+    int fd = probe_open(a, timeout_ms);
+    uint64_t deadline;
+    char req[MF_PATH_LEN + 64];
+    char buf[160];
+    size_t off = 0, len, total = 0;
+    if (fd < 0) return -1;
+    snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nConnection: close\r\n\r\n",
+             path ? path : "/");
+    len = strlen(req);
+    deadline = proxy_now_ms() + (uint64_t)timeout_ms;
+    while (off < len) {
+        ssize_t w = send(fd, req + off, len - off, MSG_NOSIGNAL);
+        if (w > 0) { off += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            uint64_t now = proxy_now_ms();
+            if (now >= deadline || poll(&pfd, 1, (int)(deadline - now)) <= 0) {
+                close(fd);
+                return -1;
+            }
+            continue;
+        }
+        close(fd);
+        return -1;
+    }
+    for (;;) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        uint64_t now = proxy_now_ms();
+        ssize_t n;
+        int rc;
+        if (now >= deadline) { close(fd); return -1; }
+        rc = poll(&pfd, 1, (int)(deadline - now));
+        if (rc <= 0) { close(fd); return -1; }
+        n = recv(fd, buf + total, sizeof(buf) - 1 - total, 0);
+        if (n <= 0) { close(fd); return -1; }
+        total += (size_t)n;
+        buf[total] = 0;
+        if (total >= 12 && !memcmp(buf, "HTTP/", 5)) {
+            const char *sp = memchr(buf, ' ', total);
+            if (sp && (size_t)(sp - buf) + 4 <= total) {
+                size_t ci = (size_t)(sp - buf) + 1;
+                if (buf[ci] >= '0' && buf[ci] <= '9' &&
+                    buf[ci + 1] >= '0' && buf[ci + 1] <= '9' &&
+                    buf[ci + 2] >= '0' && buf[ci + 2] <= '9') {
+                    int code = (buf[ci] - '0') * 100 +
+                               (buf[ci + 1] - '0') * 10 +
+                               (buf[ci + 2] - '0');
+                    close(fd);
+                    return (code >= 200 && code < 400) ? 0 : -1;
+                }
+                close(fd);
+                return -1;
+            }
+        }
+        if (total >= sizeof(buf) - 1) { close(fd); return -1; }
+    }
 }
 
 static void *proxy_probe_thread(void *arg);
@@ -210,7 +290,8 @@ static void *proxy_probe_thread(void *arg) {
     (void)arg;
     for (;;) {
         unsigned i, n = 0;
-        Address addrs[PROXY_HEALTH_MAX];
+        ProxyHealth probes[PROXY_HEALTH_MAX];
+        char probe_path[MF_PATH_LEN];
         unsigned interval = cfg.health_interval;
         if (!interval) { /* active probing disabled */
             usleep(200000);
@@ -224,15 +305,25 @@ static void *proxy_probe_thread(void *arg) {
         }
         if (cfg.health_interval != interval || !cfg.health_interval)
             continue;
+        mf_cfg_lock();
+        snprintf(probe_path, sizeof(probe_path), "%s", cfg.health_probe_path);
+        mf_cfg_unlock();
         pthread_mutex_lock(&proxy_health_mu);
         for (i = 0; i < PROXY_HEALTH_MAX; i++)
-            if (proxy_health[i].used) addrs[n++] = proxy_health[i].addr;
+            if (proxy_health[i].used) probes[n++] = proxy_health[i];
         pthread_mutex_unlock(&proxy_health_mu);
         for (i = 0; i < n; i++) {
-            if (probe_connect(&addrs[i], PROXY_PROBE_TIMEOUT_MS) == 0)
-                proxy_health_ok(&addrs[i]);
+            int ok;
+            if (!probes[i].tls && probe_path[0])
+                ok = probe_http(&probes[i].addr, probe_path,
+                                PROXY_PROBE_TIMEOUT_MS) == 0;
             else
-                proxy_health_fail(&addrs[i]);
+                ok = probe_connect(&probes[i].addr,
+                                   PROXY_PROBE_TIMEOUT_MS) == 0;
+            if (ok)
+                proxy_health_ok(&probes[i].addr);
+            else
+                proxy_health_fail(&probes[i].addr);
         }
     }
     return NULL;
@@ -1096,6 +1187,7 @@ Backend *backend_create_proxy(const Route *route,
             for (i = 0; i < total; i++) {
                 if (i == 0) addrs[i] = route->address;
                 else pool_address_to(&route->pool[i - 1], &addrs[i]);
+                proxy_health_note_tls(&addrs[i], route->upstream_tls);
             }
             if (custom_lb) {
                 mf_lb_candidate mcs[5];
@@ -1169,6 +1261,8 @@ Backend *backend_create_proxy(const Route *route,
                 }
             }
             if (!found) { free(p); return NULL; }
+        } else {
+            proxy_health_note_tls(&route->address, route->upstream_tls);
         }
     }
     p->tls = route->upstream_tls;
