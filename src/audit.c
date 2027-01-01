@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,16 @@
 #include <time.h>
 #include <unistd.h>
 
-extern Config cfg;
+static pthread_mutex_t audit_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
+static char audit_cfg_path[MF_PATH_LEN];
+static int audit_cfg_core;
+
+void mf_audit_configure(const char *path, int core_audit) {
+    pthread_mutex_lock(&audit_cfg_mu);
+    snprintf(audit_cfg_path, sizeof(audit_cfg_path), "%s", path ? path : "");
+    audit_cfg_core = core_audit ? 1 : 0;
+    pthread_mutex_unlock(&audit_cfg_mu);
+}
 
 static void audit_escape(Buffer *b, const char *s) {
     const unsigned char *p = (const unsigned char *)(s ? s : "");
@@ -126,9 +136,13 @@ int mf_audit_write(const char *kind, const char *module, const char *event,
     char hex[65];
     Sha256 sh;
     int fd, rc = -1;
+    char path_buf[MF_PATH_LEN];
     if (!event || !event[0]) return -1;
-    if (!cfg.audit_log[0]) return 0;
-    fd = open(cfg.audit_log, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
+    pthread_mutex_lock(&audit_cfg_mu);
+    snprintf(path_buf, sizeof(path_buf), "%s", audit_cfg_path);
+    pthread_mutex_unlock(&audit_cfg_mu);
+    if (!path_buf[0]) return 0;
+    fd = open(path_buf, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
     if (fd < 0) return -1;
     if (flock(fd, LOCK_EX) != 0) {
         close(fd);
@@ -195,6 +209,10 @@ done:
 }
 
 int mf_audit_core(const char *event, const char *detail) {
-    if (!cfg.core_audit) return 0;
+    int enabled;
+    pthread_mutex_lock(&audit_cfg_mu);
+    enabled = audit_cfg_core && audit_cfg_path[0] != 0;
+    pthread_mutex_unlock(&audit_cfg_mu);
+    if (!enabled) return 0;
     return mf_audit_write("core", "arremon", event, detail, NULL, NULL, NULL);
 }

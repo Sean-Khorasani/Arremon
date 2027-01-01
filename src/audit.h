@@ -14,6 +14,11 @@
  * global `core_audit 1` directive is enabled, so module-only audit_log
  * consumers keep seeing only module events unless they opt in. */
 
+/* Update the thread-safe snapshot of audit settings. Called after initial
+ * config load and whenever a config reload commits (audit_log path and the
+ * core_audit flag can change). */
+void mf_audit_configure(const char *path, int core_audit);
+
 /* Append one record. kind/module/event are required non-empty strings;
  * detail/client_ip/method/path may be NULL. Returns 0 on success (including
  * when audit_log is unset), -1 on I/O or framing error. */

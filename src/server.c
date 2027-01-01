@@ -25,6 +25,7 @@
 #include "quic_recovery.h"
 #include "slab.h"
 #include "runtime.h"
+#include "audit.h"
 #include "tls_api.h"
 #include "util.h"
 #include "ws.h"
@@ -15042,6 +15043,7 @@ static void cfg_commit_pending(PendingReload *p) {
     memcpy(cfg.session_store, nc->session_store, sizeof(cfg.session_store));
     memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
     cfg.core_audit = nc->core_audit;
+    mf_audit_configure(cfg.audit_log, cfg.core_audit);
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
@@ -16124,6 +16126,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "config error: %s\n", err);
         return 1;
     }
+    mf_audit_configure(cfg.audit_log, cfg.core_audit);
     if (test_config || dump_config_out) {
         if (mf_modules_validate_only(&cfg, err, sizeof(err))) {
             fprintf(stderr, "module error: %s\n", err);
