@@ -153,6 +153,7 @@ def main():
     tls_cert %s
     tls_key %s
     root %s
+    tenant_label audit-tenant
     metrics_path /metrics
     log_level error
 }
@@ -168,6 +169,7 @@ log_level error
 server {
     listen 127.0.0.1:%d
     root %s
+    tenant_label audit-tenant
     api_auth 1
     api_key auditkey audit-key-secret
     metrics_path /metrics
@@ -356,15 +358,17 @@ server {
             except Exception:
                 events2.append({})
         auth_events = [e for e in events2 if e.get('event') == 'auth_failure']
-        check('core audit: auth_failure records include request context',
+        check('core audit: auth_failure records include request context and tenant',
               any(e.get('detail', '').startswith(
                   'kind=api_key reason=missing_api_key') and
+                  e.get('detail', '').endswith(' tenant=audit-tenant') and
                   e.get('client_ip') == '127.0.0.1' and
                   e.get('method') == 'GET' and e.get('path') == '/'
                   for e in auth_events) and
               any(e.get('detail', '').startswith(
                   'kind=api_key reason=invalid_api_key') and
-                  'suppressed=1' in e.get('detail', '')
+                  'suppressed=1' in e.get('detail', '') and
+                  e.get('detail', '').endswith(' tenant=audit-tenant')
                   for e in auth_events),
               repr([(e.get('detail'), e.get('client_ip'), e.get('method'),
                      e.get('path')) for e in auth_events]))
@@ -375,9 +379,11 @@ server {
         if tls_port:
             tls_events = [e for e in events2
                           if e.get('event') == 'tls_handshake_failure']
-            check('core audit: tls_handshake_failure recorded with client IP',
+            check('core audit: tls_handshake_failure recorded with client IP and tenant',
                   len(tls_events) >= 1 and
-                  any(e.get('client_ip') == '127.0.0.1' for e in tls_events),
+                  any(e.get('client_ip') == '127.0.0.1' and
+                      e.get('detail', '').endswith(' tenant=audit-tenant')
+                      for e in tls_events),
                   repr([(e.get('detail'), e.get('client_ip'))
                         for e in tls_events[:3]]))
 

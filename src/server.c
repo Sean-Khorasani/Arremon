@@ -941,7 +941,7 @@ static const char *const gateway_auth_failure_reason_names[9] = {
  * audit-log fsyncs. */
 static void audit_security_event(const char *event, const char *detail,
                                  const char *client_ip, const char *method,
-                                 const char *path) {
+                                 const char *path, const char *tenant) {
     static struct {
         char event[32];
         uint64_t last_ms;
@@ -965,8 +965,13 @@ static void audit_security_event(const char *event, const char *detail,
         return;
     }
     snprintf(buckets[slot].event, sizeof(buckets[slot].event), "%s", event);
-    snprintf(full, sizeof(full), "%s suppressed=%u",
-             detail ? detail : "", buckets[slot].suppressed);
+    if (tenant && tenant[0]) {
+        snprintf(full, sizeof(full), "%s suppressed=%u tenant=%.63s",
+                 detail ? detail : "", buckets[slot].suppressed, tenant);
+    } else {
+        snprintf(full, sizeof(full), "%s suppressed=%u",
+                 detail ? detail : "", buckets[slot].suppressed);
+    }
     buckets[slot].suppressed = 0;
     buckets[slot].last_ms = now;
     (void)mf_audit_core_ex(event, full, client_ip, method, path);
@@ -1014,7 +1019,8 @@ static void gateway_record_auth_failure(Conn *c, const char *kind,
     snprintf(detail, sizeof(detail), "kind=%s reason=%s", kind, err);
     audit_security_event("auth_failure", detail, c->client,
                          req_slice_cstr(mbuf, sizeof(mbuf), &c->req.method),
-                         target[0] ? target : NULL);
+                         target[0] ? target : NULL,
+                         c->site ? c->site->tenant_label : NULL);
 }
 
 static void gateway_record_rate_limited(Conn *c, const MfGatewayResult *res) {
@@ -7845,7 +7851,8 @@ static void handle_tls_progress(Conn *c, int can_read) {
             if (tls_read_socket(c)) {
                 SITE_STAT_INC(c, tls_handshake_failures);
                 audit_security_event("tls_handshake_failure", "stage=read",
-                                     c->client, NULL, NULL);
+                                     c->client, NULL, NULL,
+                                     c->site ? c->site->tenant_label : NULL);
                 conn_close(c);
                 return;
             }
@@ -7863,7 +7870,8 @@ static void handle_tls_progress(Conn *c, int can_read) {
             } else {
                 SITE_STAT_INC(c, tls_handshake_failures);
                 audit_security_event("tls_handshake_failure",
-                                     "stage=handshake", c->client, NULL, NULL);
+                                     "stage=handshake", c->client, NULL, NULL,
+                                     c->site ? c->site->tenant_label : NULL);
                 conn_close(c);
                 return;
             }
