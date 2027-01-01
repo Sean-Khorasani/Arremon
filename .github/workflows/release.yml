@@ -1,0 +1,139 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (for example vx.y.z)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Release artifacts (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Install release build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl zip unzip python3 \
+            rpm dpkg-dev lintian ruby
+
+      - name: Validate version and tag
+        run: |
+          V=$(sed -n 's/^#define MF_VERSION "\([^"]*\)".*/\1/p' src/common.h | head -n1)
+          test -n "$V"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then TAG="${{ inputs.tag }}"; fi
+          if [ "$TAG" != "v$V" ]; then
+            echo "tag $TAG does not match v$V" >&2
+            exit 1
+          fi
+
+      - name: Build, smoke-test and package release
+        env:
+          SOURCE_DATE_EPOCH: "1704067200"
+          JOBS: "4"
+        run: bash scripts/build_releases.sh
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/*.zip
+            release/*/packages/*.deb
+            release/*/packages/*.rpm
+            release/arremon-*-SBOM.json
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate combined checksums
+        run: |
+          (
+            cd release
+            find . -type f \
+              ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.sigstore.json' \
+              ! -name 'README.md' \
+              -print0 | sort -z | xargs -0 sha256sum
+          ) > release/SHA256SUMS
+          test -s release/SHA256SUMS
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign combined checksums (keyless)
+        run: |
+          cosign sign-blob --yes \
+            --bundle release/SHA256SUMS.sigstore.json \
+            release/SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.zip release/SHA256SUMS \
+              release/SHA256SUMS.sigstore.json \
+              release/arremon-*-SBOM.json release/arremon-*-SBOM.json.sha256 \
+              --clobber
+            find release -path '*/packages/*' -type f \( -name '*.deb' -o -name '*.rpm' \) \
+              -exec gh release upload "$TAG" {} --clobber \;
+          else
+            gh release create "$TAG" --generate-notes --verify-tag \
+              release/*.zip release/SHA256SUMS release/SHA256SUMS.sigstore.json \
+              release/arremon-*-SBOM.json release/arremon-*-SBOM.json.sha256
+            find release -path '*/packages/*' -type f \( -name '*.deb' -o -name '*.rpm' \) \
+              -exec gh release upload "$TAG" {} --clobber \;
+          fi

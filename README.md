@@ -127,10 +127,13 @@ defense-in-depth layer, not a guarantee against every attack. See
 ### Download binaries and packages
 
 The [latest release](https://github.com/Sean-Khorasani/Arremon/releases/latest)
-publishes Linux x86_64 binary variants (vendored mbedTLS and OpenSSL builds),
-self-contained example bundles (including `llm-guard`), `.deb`/`.rpm`
-packages, `SHA256SUMS`, and a combined CycloneDX SBOM
-(`arremon-x.y.z-SBOM.json`) with a `.sha256` sidecar. Verify downloads with
+publishes Linux x86_64 and arm64 binary variants (vendored mbedTLS and OpenSSL
+builds), self-contained example bundles (including `llm-guard`), `.deb`/`.rpm`
+packages, `SHA256SUMS`, a keyless-signed `SHA256SUMS.sigstore.json` bundle and
+BuildKit/SLSA provenance attestations, plus a combined CycloneDX SBOM
+(`arremon-x.y.z-SBOM.json`) with a `.sha256` sidecar. Tag pushes run the
+`.github/workflows/release.yml` workflow (build, smoke-test, attest, checksum,
+cosign-sign and publish). Verify downloads with
 `sha256sum -c SHA256SUMS` and `sha256sum -c arremon-x.y.z-SBOM.json.sha256`
 (replace `x.y.z` with the downloaded release version); see
 [`docs/TESTING.md`](docs/TESTING.md) for release verification and
