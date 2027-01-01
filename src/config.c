@@ -1423,6 +1423,19 @@ static int apply_directive(Parser *ps, char **words, int n) {
             return parser_fail_at(ps, ps->line_no,
                                   "unknown log format: %s", words[1]);
         site->log_format = (unsigned)fmt;
+    } else if (!strcmp(words[0], "tenant_label")) {
+        if (!site) site = &cfg->sites[0];
+        size_t ti;
+        if (n != 2 || !words[1][0] || strlen(words[1]) >= sizeof(site->tenant_label))
+            BAD_VALUE();
+        for (ti = 0; words[1][ti]; ti++) {
+            unsigned char ch = (unsigned char)words[1][ti];
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' ||
+                  ch == '.' || ch == ':'))
+                BAD_VALUE();
+        }
+        snprintf(site->tenant_label, sizeof(site->tenant_label), "%s", words[1]);
     } else if (!strcmp(words[0], "tls_ech_config") ||
                !strcmp(words[0], "tls_ech_key")) {
         if (!site) site = &cfg->sites[0];

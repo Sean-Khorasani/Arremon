@@ -806,6 +806,7 @@ void mf_log(MfLogLevel level, const char *fmt, ...) {
 }
 
 void mf_log_request(const char *req_id, const char *client,
+                    const char *tenant,
                     Slice method, Slice target, const char *proto,
                     int status, uint64_t bytes,
                     Slice referer, Slice user_agent,
@@ -866,7 +867,13 @@ void mf_log_request(const char *req_id, const char *client,
         logb_json_field(&b, req_id, req_id ? strlen(req_id) : 0, 64);
         logb_str(&b, "\",\"client\":\"");
         logb_json_field(&b, client, client ? strlen(client) : 0, 64);
-        logb_str(&b, "\",\"method\":\"");
+        logb_str(&b, "\"");
+        if (tenant && tenant[0]) {
+            logb_str(&b, ",\"tenant\":\"");
+            logb_json_field(&b, tenant, strlen(tenant), 64);
+            logb_str(&b, "\"");
+        }
+        logb_str(&b, ",\"method\":\"");
         logb_json_field(&b, method.p, method.n, 64);
         logb_str(&b, "\",\"target\":\"");
         logb_json_field(&b, t_p, t_n, 1024);
@@ -922,6 +929,10 @@ void mf_log_request(const char *req_id, const char *client,
     logb_clf_field(&b, user_agent.p, user_agent.n, 512);
     logb_str(&b, "\" req_id=");
     logb_clf_field(&b, req_id, req_id ? strlen(req_id) : 0, 64);
+    if (tenant && tenant[0]) {
+        logb_str(&b, " tenant=");
+        logb_clf_field(&b, tenant, strlen(tenant), 64);
+    }
     b.data[b.len++] = '\n';
     log_emit(b.data, b.len);
 }

@@ -1506,6 +1506,82 @@ server {
           'rcs=%r' % (invalid_results,))
 
 
+def scenario_tenant_labels(tmp):
+    """Per-site tenant_label tags access logs and Prometheus site metrics."""
+    log_path = os.path.join(tmp, 'tenant-labels.log')
+    port1, port2 = free_port(), free_port()
+    conf_path = os.path.join(tmp, 'tenant-labels.conf')
+    conf = '''workers 1
+admin_listen none
+health_check_interval 0
+log_file %s
+log_level info
+server {
+    listen 127.0.0.1:%d
+    root %s
+    tenant_label finance
+    log_format json
+    metrics_path /metrics
+}
+server {
+    listen 127.0.0.1:%d
+    root %s
+    tenant_label ops
+    log_format common
+}
+''' % (log_path, port1, tmp, port2, tmp)
+    with open(conf_path, 'w') as f:
+        f.write(conf)
+    proc = start(conf, name='tenant-labels')
+    try:
+        if not wait_port(port1) or not wait_port(port2):
+            bad('tenant labels: server did not start')
+            return
+        r1 = http1(port1, '/tenant-finance')
+        metrics1 = http1(port1, '/metrics')
+        r2 = http1(port2, '/tenant-ops')
+        check('tenant labels: requests complete on both sites',
+              r1.status == 404 and r2.status == 404, '%s/%s' % (r1.status, r2.status))
+        time.sleep(0.25)
+        raw = open(log_path, encoding='utf-8', errors='replace').read()
+        check('tenant labels: JSON and common access logs include tenant',
+              '"tenant":"finance"' in raw and ' tenant=ops' in raw,
+              raw[-400:])
+        check('tenant labels: Prometheus site metrics include tenant label',
+              b'tenant="finance"' in metrics1.body,
+              'metrics sample=%r' % (metrics1.body[:300],))
+    finally:
+        stop(proc)
+        if os.path.exists(log_path):
+            os.remove(log_path)
+    dump_path = os.path.join(tmp, 'tenant-dump.conf')
+    with open(dump_path, 'w') as f:
+        drc = subprocess.run([WS, '-T', conf_path], stdout=f,
+                             stderr=subprocess.DEVNULL).returncode
+    with open(dump_path) as f:
+        dumped = f.read()
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('tenant labels: dump-config round-trips tenant_label',
+          drc == 0 and vrc == 0 and 'tenant_label finance' in dumped and
+          'tenant_label ops' in dumped, 'drc=%d vrc=%d' % (drc, vrc))
+    invalid_results = []
+    for bad_line in ('tenant_label', 'tenant_label bad label', 'tenant_label a/b',
+                     'tenant_label a"b'):
+        bad_conf = os.path.join(tmp, 'bad-tenant-label-%d.conf' % len(invalid_results))
+        with open(bad_conf, 'w') as f:
+            f.write('workers 1\nserver {\n    listen 127.0.0.1:%d\n'
+                    '    root %s\n    %s\n}\n' %
+                    (free_port(), tmp, bad_line))
+        invalid_results.append(subprocess.run(
+            [WS, '-t', bad_conf], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL).returncode)
+    check('tenant labels: invalid labels rejected',
+          all(rc != 0 for rc in invalid_results),
+          'rcs=%r' % (invalid_results,))
+
+
 def scenario_proxy_health_http(tmp):
     """Optional HTTP health_check_path marks non-2xx/3xx backends down."""
     lock = threading.Lock()
@@ -2443,6 +2519,7 @@ def main():
         scenario_config_language,
         scenario_upstream_pool,
         scenario_weighted_pool,
+        scenario_tenant_labels,
         scenario_proxy_health_http,
         scenario_proxy_retry,
         scenario_proxy_passive_health,

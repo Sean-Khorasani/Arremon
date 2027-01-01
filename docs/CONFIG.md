@@ -371,6 +371,10 @@ hostnames.
 
 - `log_level silent|error|warn|info|debug` (default `info`)
 - `log_format common|json` (default `common`)
+- `tenant_label <label>` — optional sanitized tenant identifier (`[A-Za-z0-9_.:-]`,
+  ≤63 chars, block scope with global default inheritance) added to JSON access
+  logs as `"tenant"`, to common logs as `tenant=<label>`, and to per-site
+  Prometheus metric label sets as `tenant="<label>"` (omitted when unset)
 
 Both may be set globally or per `server { }` block; runtime overrides set
 through the admin socket take precedence until restart.

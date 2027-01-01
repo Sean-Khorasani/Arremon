@@ -686,6 +686,7 @@ static void conn_close(Conn *c) {
         if (c->req_id[0]) {
             const char *proto = c->req.minor ? "HTTP/1.1" : "HTTP/1.0";
             mf_log_request(c->req_id, c->client,
+                           c->site ? c->site->tenant_label : NULL,
                            c->req.method, c->req.target, proto,
                            log_status, log_bytes,
                            c->req.referer, c->req.user_agent,
@@ -2819,6 +2820,11 @@ static void metrics_site_labels(Buffer *b, unsigned idx, const Site *site) {
     buffer_printf(b, "site=\"%u\",server_name=\"", idx);
     metrics_label_escape(b, nm);
     buffer_puts(b, "\"");
+    if (site && site->tenant_label[0]) {
+        buffer_puts(b, ",tenant=\"");
+        metrics_label_escape(b, site->tenant_label);
+        buffer_puts(b, "\"");
+    }
 }
 
 static void builtin_site_stats(unsigned idx, uint64_t *req, uint64_t *e4,
@@ -5036,7 +5042,9 @@ static void h2_reset_conn_request(Conn *c, int log_and_stat) {
     }
     if (log_and_stat && c->req_id[0]) {
         uint64_t lat_us = c->req_start_us ? now_us() - c->req_start_us : 0;
-        mf_log_request(c->req_id, c->client, c->req.method, c->req.target,
+        mf_log_request(c->req_id, c->client,
+                       c->site ? c->site->tenant_label : NULL,
+                       c->req.method, c->req.target,
                        "HTTP/2", c->ctl_status, c->ctl_bytes,
                        c->req.referer, c->req.user_agent,
                        c->site ? c->site->log_level : (unsigned)MF_LOG_INFO,
@@ -8011,6 +8019,7 @@ static void finish_request(Conn *c) {
             const char *proto = c->req.minor ? "HTTP/1.1" : "HTTP/1.0";
             uint64_t lat_us = finish_lat_us;
             mf_log_request(c->req_id, c->client,
+                           c->site ? c->site->tenant_label : NULL,
                            c->req.method, c->req.target, proto,
                            c->ctl_status, c->ctl_bytes,
                            c->req.referer, c->req.user_agent,
@@ -16060,6 +16069,8 @@ static void dump_config(FILE *out, const Config *c) {
                 fprintf(out, "    server_name %s\n", s->names[k].name);
         if (default_idx >= 0) fputs("    default_server\n", out);
         if (s->strict_host) fputs("    strict_host 1\n", out);
+        if (s->tenant_label[0])
+            fprintf(out, "    tenant_label %s\n", s->tenant_label);
         fputs("    root ", out);
         dump_quoted(out, s->root);
         fputc('\n', out);

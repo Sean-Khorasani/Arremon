@@ -129,7 +129,10 @@ certificate material fails closed.
 
 ### Access and error logs
 
-Set `log_level` and `log_format` globally or per site:
+Set `log_level` and `log_format` globally or per site (and optionally
+`tenant_label <label>` to tag access logs and per-site Prometheus metrics with
+a tenant identifier; JSON log `"tenant"` field, common `tenant=` suffix,
+and `tenant="..."` metric label):
 
 - `log_level`: `silent`, `error`, `warn`, `info`, `debug`
 - `log_format`: `common` or `json`

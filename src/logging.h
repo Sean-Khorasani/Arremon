@@ -99,6 +99,7 @@ void mf_log(MfLogLevel level, const char *fmt, ...)
  * becomes U+FFFD). latency_us/latency_ms are numeric request durations.
  */
 void mf_log_request(const char *req_id, const char *client,
+                    const char *tenant,
                     Slice method, Slice target, const char *proto,
                     int status, uint64_t bytes,
                     Slice referer, Slice user_agent,

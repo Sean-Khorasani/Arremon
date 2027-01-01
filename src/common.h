@@ -248,6 +248,7 @@ typedef struct {
     /* Logging: per-site verbosity and format (inherit from global defaults). */
     unsigned log_level;            /* MF_LOG_SILENT/ERROR/WARN/INFO/DEBUG */
     unsigned log_format;           /* MF_LOG_FORMAT_COMMON or MF_LOG_FORMAT_JSON */
+    char tenant_label[64];         /* optional tenant label for logs/metrics */
 
     int http2_max_header_list_line;
     /* Dynamic compression and precompressed sidecars (per-site, inheritable). */

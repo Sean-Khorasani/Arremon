@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Per-site tenant labels for logs and metrics (JT-062 slice): new
+  `tenant_label <label>` directive (chars `[A-Za-z0-9_.:-]`, ≤63 chars,
+  validated, inheritable per-site default, dump-config round-trip) tags JSON
+  access logs with `"tenant":"<label>"`, common logs with `tenant=<label>`, and
+  all per-site Prometheus metric label sets with `tenant="<label>"` (omitted
+  when unset). `session_features_probe` verifies both log formats, metrics
+  labeling, dump/validate round-trip and invalid-label rejection (132 passed);
+  CONFIG/OPERATIONS docs updated.
 - Weighted proxy upstream pools (JT-065 slice): `proxy <prefix> <address>
   [weight=N]` accepts an optional per-target `weight=1..1000` (default 1) on
   the primary and repeated pool lines. Built-in round-robin uses a per-route
