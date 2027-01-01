@@ -320,8 +320,9 @@ def run_failover(host, port, ctx, state, token):
     st, _, _, _ = request(host, port, ctx, "GET", "/api/overview",
                           headers={"Authorization": "Bearer " + token})
     check("failover: authenticated API works via remaining replica", st == 200, st)
-    # Restore the full two-replica stack for subsequent use.
-    start = Path(state["runtime"]).parent / "scripts" / "start.sh"
+    # Restore the full two-replica stack for subsequent use. Resolve start.sh
+    # from the example root so custom JANUS_EXAMPLE_RUNTIME paths work too.
+    start = EX_ROOT / "scripts" / "start.sh"
     r = subprocess.run(["sh", str(start)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     check("failover: stack restarted after test", r.returncode == 0, r.stderr[:200])
 
