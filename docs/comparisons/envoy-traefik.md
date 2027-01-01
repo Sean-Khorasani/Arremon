@@ -18,7 +18,7 @@ is a compact single-host web server and reverse proxy configured from files.
 | HTTP/1.1, HTTP/2, HTTP/3 | Yes; HTTP/3 requires a QUIC-capable OpenSSL build | Yes, including gRPC/HTTP/3 | HTTP/1.1, HTTP/2 and HTTP/3 |
 | TLS and PKCS#11 | mbedTLS or OpenSSL; SNI, ALPN, mTLS/CRL, backend-dependent OCSP/PQ/ECH; PKCS#11 external keys on OpenSSL builds | Rich TLS, mTLS and certificate discovery via xDS/SDS | Automatic ACME (DNS-01/TLS-ALPN-01/HTTP-01) and TLS/mTLS configuration |
 | Static files, FastCGI, WebSocket, SSE | Yes, with FastCGI and bounded static cache | Not a static-file or FastCGI application gateway | Not a static-file or FastCGI application gateway; reverse proxy focus |
-| Load balancing and resilience | Up to 5 targets per prefix; round-robin, `least_conn`/`hash` via module; active TCP health checks | Advanced balancing, retries, timeouts, circuit breaking and outlier detection | Load balancing, health checks and middleware chains |
+| Load balancing and resilience | Up to 16 targets per prefix; round-robin, `least_conn`/`hash` via module; active TCP health checks | Advanced balancing, retries, timeouts, circuit breaking and outlier detection | Load balancing, health checks and middleware chains |
 | API gateway and guardrails | API keys, rate limits, HMAC signing, transforms; WAF and LLM guard modules | Filters, external authorization and WASM; policy assembled by the control plane | Middlewares and plugins |
 | Extensibility | Native C modules with signed manifests, optional WASM host, HTTP `extproc` | Rich HTTP/L7 filters and Proxy-Wasm (including async/control-plane hostcalls) | Go plugins and middleware ecosystem |
 | Platform | Linux | Linux and containers | Linux and containers |

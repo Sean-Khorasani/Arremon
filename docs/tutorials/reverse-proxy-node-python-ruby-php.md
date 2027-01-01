@@ -93,7 +93,7 @@ proxy /api 127.0.0.1:4003
 proxy /r/  127.0.0.1:4003
 ```
 
-Repeat `proxy` with the same prefix to add more upstreams to a pool (up to 5),
+Repeat `proxy` with the same prefix to add more upstreams to a pool (up to 16),
 with active health checks and `lb_policy` (for example `least_conn` from the
 optional `lb_policy` module).
 

@@ -50,11 +50,13 @@ typedef struct {
     char path[112];
 } PoolAddress;
 
+#define MF_MAX_ROUTE_UPSTREAMS 16
+
 typedef struct {
     RouteType type;
     char prefix[MF_NAME_LEN];
     Address address;
-    PoolAddress pool[4];      /* additional upstreams for load balancing */
+    PoolAddress pool[MF_MAX_ROUTE_UPSTREAMS - 1]; /* additional upstreams for load balancing */
     unsigned pool_count;
     int upstream_tls;         /* 1 = https:// upstream (TLS client) */
     char upstream_sni[MF_NAME_LEN]; /* SNI / verification name ("" = none) */

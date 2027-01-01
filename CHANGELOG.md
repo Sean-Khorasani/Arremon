@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Proxy pools support up to 16 upstream targets per proxy prefix (previously
+  5); repeated `proxy` lines round-robin across all targets, custom
+  `lb_policy` modules receive the full candidate list, and retry failover
+  tracks all 16 targets. Validation rejects a 17th target with a `max 16`
+  error; config dump/round-trip and docs updated and `session_features_probe`
+  covers 16-target round-robin plus rejection.
 - gRPC proxy probe's mock HTTP/2 upstream now respects outbound flow-control
   windows when echoing request data and defers response trailers until pending
   echo data drains, removing intermittent timeouts under load; `h2_request`

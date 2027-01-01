@@ -22,7 +22,7 @@ large migration.
 | `listen 443 ssl;` | `tls_listen host:port` | Requires `tls_cert` and `tls_key` in the same scope |
 | `server_name`, `root`, `index` | `server_name`, `root`, `index` | Same concepts; one server nesting level |
 | `location /api/ { proxy_pass ...; }` | `proxy /api/ 127.0.0.1:9001` | Longest-prefix routes; no nested `location` blocks |
-| `upstream` block | Repeated `proxy` lines | Up to 5 targets per prefix; global `health_check_*`; `least_conn`/`hash` via the `lb_policy` module |
+| `upstream` block | Repeated `proxy` lines | Up to 16 targets per prefix; global `health_check_*`; `least_conn`/`hash` via the `lb_policy` module |
 | `fastcgi_pass` + params | `fastcgi /php/ 127.0.0.1:9000 /path/script.php` | Script path is a required route argument; no `fastcgi_params` include |
 | `proxy_set_header` | `request_header_set` / `request_header_remove` | Bounded transform rules; no nginx `$variable` template language |
 | `add_header` | `response_header_set` / `response_header_remove` | `add_header <name> <value>` is an alias for `response_header_set` |

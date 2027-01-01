@@ -16,7 +16,7 @@ and [when not to use Arremon](when-not-to-use-arremon.md) first.
 | `root * /var/www/example` | `root /var/www/example` | Relative paths resolve against the config file's directory |
 | `file_server` | Default static serving with `index index.html` | Bounded in-memory cache; ranges, conditionals and precompressed sidecars |
 | `try_files {path} /index.html` | `try_files /fallback.html =404` | No `{path}` placeholder; list up to 8 URIs, last is URI fallback or `=NNN` |
-| `reverse_proxy /api/* 127.0.0.1:9001` | `proxy /api/ 127.0.0.1:9001` | Prefix routes; repeated `proxy` lines add targets (max 5) |
+| `reverse_proxy /api/* 127.0.0.1:9001` | `proxy /api/ 127.0.0.1:9001` | Prefix routes; repeated `proxy` lines add targets (max 16) |
 | `reverse_proxy` with multiple upstreams | Repeated `proxy` lines plus `lb_policy` | Round-robin built in; `least_conn`/`hash` need the `lb_policy` module; active TCP health checks use global `health_check_*` |
 | `reverse_proxy` WebSocket upgrade | `ws /ws 127.0.0.1:4000` | Dedicated WebSocket tunnel route |
 | `php_fastcgi` | `fastcgi /php/ 127.0.0.1:9000 /path/script.php` | Script path is explicit; no wrapper or parameter block |

@@ -1383,6 +1383,50 @@ server {
     check('dump-config round-trips proxy pool and health_check globals',
           rc == 0 and vrc == 0, 'dump_rc=%d validate_rc=%d' % (rc, vrc))
 
+    # Up to 16 targets are supported and all receive round-robin traffic;
+    # a 17th target is rejected at config validation.
+    many = []
+    for idx in range(16):
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        srv.tag = 'm%02d' % idx
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        many.append(srv)
+    conf16 = ['workers 1', 'admin_listen none', 'health_check_interval 0',
+              'server {', '    listen 127.0.0.1:%d' % free_port(),
+              '    root %s' % tmp]
+    for srv in many:
+        conf16.append('    proxy /api 127.0.0.1:%d' % srv.server_port)
+    conf16.append('}')
+    port16 = int(conf16[4].split(':')[1])
+    proc16 = start('\n'.join(conf16) + '\n', name='pool16')
+    try:
+        if not wait_port(port16):
+            bad('proxy pool16: server did not start')
+        else:
+            bodies = []
+            for _ in range(16):
+                bodies.append(http1(port16, '/api/x').body.decode(errors='replace'))
+            expected = set('pool-' + srv.tag for srv in many)
+            check('proxy pool supports 16 upstream targets (round-robin covers all)',
+                  set(bodies) == expected and len(bodies) == 16,
+                  'bodies=%r' % (bodies,))
+    finally:
+        stop(proc16)
+        for srv in many:
+            srv.shutdown()
+            srv.server_close()
+    conf17 = os.path.join(tmp, 'pool17.conf')
+    with open(conf17, 'w') as f:
+        f.write('workers 1\nserver {\n    listen 127.0.0.1:%d\n    root %s\n' %
+                (free_port(), tmp))
+        for idx in range(17):
+            f.write('    proxy /api 127.0.0.1:%d\n' % (20000 + idx))
+        f.write('}\n')
+    rr = subprocess.run([WS, '-t', conf17], capture_output=True, text=True)
+    check('proxy pool rejects a 17th upstream with max 16 error',
+          rr.returncode != 0 and 'max 16' in (rr.stderr + rr.stdout),
+          'rc=%r out=%r' % (rr.returncode, (rr.stderr + rr.stdout)[:160]))
+
 
 def scenario_proxy_health_http(tmp):
     """Optional HTTP health_check_path marks non-2xx/3xx backends down."""

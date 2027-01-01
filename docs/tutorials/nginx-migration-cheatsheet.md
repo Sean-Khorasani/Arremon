@@ -44,7 +44,7 @@ features with no direct equivalent before migrating.
 | `limit_conn` | `max_connections` | Global, not per-IP connection limiting. |
 | `access_log` / `error_log` | `log_file`, `log_level`, `log_format common\|json` | One log destination; rotation via `log_rotate_*` or SIGHUP reopen. |
 | `add_header` / `proxy_set_header` | `response_header_set`, `request_header_set` / `_remove` | Limited header rules; no arbitrary nginx variables. |
-| `upstream backend { server ...; }` | Repeated `proxy /prefix host:port` | Up to 5 targets per prefix; `lb_policy` module for `least_conn`. |
+| `upstream backend { server ...; }` | Repeated `proxy /prefix host:port` | Up to 16 targets per prefix; `lb_policy` module for `least_conn`. |
 | `proxy_cache` + `proxy_cache_path` | `proxy_cache <seconds>`, `module cache_disk` + `cache_store disk` | Optional modules and `cache_policy`. |
 
 ## No direct equivalent

@@ -17,7 +17,7 @@ platform.
 | HTTP/1.1, HTTP/2, HTTP/3 | Yes; HTTP/3 requires a QUIC-capable OpenSSL build | HTTP/1.1 and HTTP/2; HTTP/3 support depends on version/build |
 | L4 TCP/UDP proxying | No general-purpose L4 proxy (WebTransport UDP proxying is a specialized module) | Core capability |
 | Routing and ACLs | Longest-prefix routes for proxy, FastCGI, WebSocket and upstream protocols; CIDR/path deny lists | Rich ACL language, content switching and multi-backend routing |
-| Load balancing | Up to 5 targets per proxy prefix; round-robin built in, `least_conn`/`hash` via module; active TCP health probes | Broad balancing algorithms, stickiness, stick tables and health checks |
+| Load balancing | Up to 16 targets per proxy prefix; round-robin built in, `least_conn`/`hash` via module; active TCP health probes | Broad balancing algorithms, stickiness, stick tables and health checks |
 | TLS and PKCS#11 | mbedTLS or OpenSSL; SNI, ALPN, mTLS/CRL; OCSP/PQ/ECH/QUIC depend on backend; PKCS#11 external keys on OpenSSL builds | TLS termination/offload, passthrough and mTLS with mature tuning options |
 | API gateway and guardrails | API keys, rate limits, HMAC signing, transforms; WAF and LLM guard modules | Authentication/ACL features and Lua; WAF/guardrails via external services |
 | Operations | Admin Unix socket, staged config/module reload, pause/drain, metrics | Runtime API, seamless reload, extensive stats and operational tooling |

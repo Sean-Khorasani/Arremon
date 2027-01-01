@@ -1944,7 +1944,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (words[1][0] != '/' || address_parse(addr_text, &parsed)) BAD_VALUE();
         if (kind == 0) {
             /* A repeated proxy prefix adds another upstream to the same
-             * route pool (round-robin, up to 4 extra targets). */
+             * route pool (up to MF_MAX_ROUTE_UPSTREAMS total targets). */
             unsigned ri;
             for (ri = 0; ri < site->route_count; ri++)
                 if (site->routes[ri].type == ROUTE_PROXY &&
@@ -1956,8 +1956,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
                 if (route->upstream_tls != is_https ||
                     route->upstream_h2 != is_h2c)
                     FAIL("conflicting upstream scheme for proxy prefix");
-                if (route->pool_count >= 4)
-                    FAIL("too many upstreams for proxy prefix (max 5)");
+                if (route->pool_count >= MF_MAX_ROUTE_UPSTREAMS - 1)
+                    FAIL("too many upstreams for proxy prefix (max 16)");
                 if (pool_address_from(&parsed,
                                       &route->pool[route->pool_count]) != 0)
                     BAD_VALUE();

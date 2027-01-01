@@ -19,7 +19,7 @@ configuration and extension models are unrelated.
 | TLS and PKCS#11 | mbedTLS or OpenSSL; OCSP, PQ, ECH and QUIC depend on backend; PKCS#11 external keys on OpenSSL builds | Go TLS with ecosystem modules |
 | HTTP/1.1, HTTP/2, HTTP/3 | Yes; HTTP/3 requires a QUIC-capable OpenSSL build | HTTP/1.1, HTTP/2 and HTTP/3 |
 | Static files and FastCGI | Yes, with bounded cache, precompressed sidecars and ranges | Yes |
-| Reverse proxy and load balancing | HTTP/HTTPS/h2c; up to 5 targets per prefix; round-robin, plus `least_conn`/`hash` modules; active TCP health checks | Reverse proxy with health checks, load-balancing policies and streaming |
+| Reverse proxy and load balancing | HTTP/HTTPS/h2c; up to 16 targets per prefix; round-robin, plus `least_conn`/`hash` modules; active TCP health checks | Reverse proxy with health checks, load-balancing policies and streaming |
 | API gateway and guardrails | Built-in API keys, rate limits, HMAC signing, transforms; WAF and LLM guard modules | Middlewares/plugins; guardrails via ecosystem or external services |
 | Extensibility | C ABI modules with signed manifests, optional WASM host, HTTP `extproc` | Go module plugins |
 | Platform | Linux | Cross-platform binaries |

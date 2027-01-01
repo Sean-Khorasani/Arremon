@@ -15,7 +15,7 @@ interchangeable; see the [migration guide](migration-nginx.md).
 | Static files, caching, ranges, conditionals | Yes; bounded in-memory cache, precompressed sidecars, RFC 9842 dictionaries | Yes; mature caching and static feature set |
 | HTTP/1.1, HTTP/2, HTTP/3 | Yes; HTTP/3 requires a QUIC-capable OpenSSL build | Recent builds support HTTP/2 and HTTP/3 |
 | TLS backends and PKCS#11 | mbedTLS or OpenSSL; PKCS#11 external keys on OpenSSL builds | OpenSSL and other TLS modules; PKCS#11 via OpenSSL engines/providers or modules |
-| Reverse proxy and load balancing | HTTP/HTTPS/h2c upstreams; up to 5 targets per prefix; round-robin built in, `least_conn`/`hash` via module; active TCP health checks | Broad proxy and upstream balancing options |
+| Reverse proxy and load balancing | HTTP/HTTPS/h2c upstreams; up to 16 targets per prefix; round-robin built in, `least_conn`/`hash` via module; active TCP health checks | Broad proxy and upstream balancing options |
 | FastCGI, WebSocket, SSE | Core FastCGI, WebSocket and SSE; SCGI/uWSGI/AJP via modules | Core support, including third-party protocol modules |
 | Compression | Built-in gzip; dynamic Brotli/Zstd via modules; precompressed sidecars | gzip core with Brotli/Zstd through builds/modules |
 | Rewrites and access control | Prefix `rewrite`/routes, PCRE2 `regex` module, CIDR/IP and path deny lists | Rich `location`, regex, maps, `if`, ACL and rewrite language |

@@ -498,7 +498,7 @@ typedef struct Proxy {
     int from_pool;     /* current fd came from the keep-alive pool */
     int retried;       /* stale pooled connection already retried */
     int retryable;     /* idempotent fully-buffered request may switch upstream */
-    Address retry_addrs[5]; /* route pool candidates for failover retry */
+    Address retry_addrs[MF_MAX_ROUTE_UPSTREAMS]; /* route pool candidates for failover retry */
     unsigned retry_count;
     unsigned retry_tried; /* bitmask of attempted candidate indexes */
     int upstream_close;/* upstream asked for Connection: close */
@@ -1162,7 +1162,7 @@ static void proxy_slice_nul(Slice s, char *out, size_t cap) {
 static int proxy_retry_select(Proxy *p, Address *out) {
     unsigned i;
     if (!p || !out) return -1;
-    for (i = 0; i < p->retry_count && i < 5; i++) {
+    for (i = 0; i < p->retry_count && i < MF_MAX_ROUTE_UPSTREAMS; i++) {
         if (p->retry_tried & (1u << i)) continue;
         p->retry_tried |= 1u << i;
         if (proxy_health_is_down(&p->retry_addrs[i])) continue;
@@ -1203,15 +1203,15 @@ Backend *backend_create_proxy(const Route *route,
             unsigned i;
             unsigned selected_idx = 0;
             int found = 0;
-            Address addrs[5];
+            Address addrs[MF_MAX_ROUTE_UPSTREAMS];
             for (i = 0; i < total; i++) {
                 if (i == 0) addrs[i] = route->address;
                 else pool_address_to(&route->pool[i - 1], &addrs[i]);
                 proxy_health_note_tls(&addrs[i], route->upstream_tls);
             }
             if (custom_lb) {
-                mf_lb_candidate mcs[5];
-                char addrbuf[5][160];
+                mf_lb_candidate mcs[MF_MAX_ROUTE_UPSTREAMS];
+                char addrbuf[MF_MAX_ROUTE_UPSTREAMS][160];
                 char method[32], target[2048], path[MF_PATH_LEN], host[512];
                 mf_lb_request lreq;
                 uint32_t sel = 0;
@@ -1284,7 +1284,7 @@ Backend *backend_create_proxy(const Route *route,
                 }
             }
             if (!found) { free(p); return NULL; }
-            p->retry_count = total < 5 ? total : 5;
+            p->retry_count = total < MF_MAX_ROUTE_UPSTREAMS ? total : MF_MAX_ROUTE_UPSTREAMS;
             for (i = 0; i < p->retry_count; i++) p->retry_addrs[i] = addrs[i];
             p->retry_tried = 1u << selected_idx;
         } else {

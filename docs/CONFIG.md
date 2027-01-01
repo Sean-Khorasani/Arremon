@@ -307,7 +307,7 @@ Pebble-based ACME/PKI simulation.
   `max_body`).
 - `proxy <prefix> <address|https://address|h2c://address|h2s://address>` -
   repeat with the same prefix to add more upstreams to a round-robin pool (up
-  to 5 targets); unhealthy targets are skipped using the global
+  to 16 targets); unhealthy targets are skipped using the global
   `health_check_*` settings. Idempotent fully-buffered requests (GET/HEAD/PUT/
   DELETE/OPTIONS/TRACE) are retried once against the next untried healthy
   target when the selected upstream fails to connect or closes/errors before

@@ -905,7 +905,7 @@ server {
 `lb_policy` registers named upstream-selection policies through the public
 ABI v1.9 `register_lb_policy` interface. The global `lb_policy` directive
 selects the policy for proxy routes that have multiple upstreams (repeated
-`proxy <prefix> <addr>` lines, max 5 candidates). Built-in `round_robin` (and
+`proxy <prefix> <addr>` lines, max 16 candidates). Built-in `round_robin` (and
 `rr`/empty) remains the default and is unchanged; `least_conn` chooses the
 healthy candidate with the fewest in-flight proxy requests in the worker
 (deterministic earliest tie-break); `hash` consistently maps client IP + host
