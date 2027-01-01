@@ -86,6 +86,9 @@ typedef struct {
     pid_t master_pid;
     uint32_t worker_count;
     pid_t workers[MF_CTL_MAX_WORKERS];
+    /* Cross-worker offload pool metrics (offload.c). */
+    volatile uint64_t offload_jobs;
+    volatile uint64_t offload_queue_depth;
     /* Zero-downtime config reload: the config file path and a
      * generation counter. A reload sets the path (once) and bumps
      * config_gen; every worker notices the change in its loop,
@@ -147,6 +150,11 @@ typedef struct {
         volatile uint64_t tls_handshake_failures;
         volatile uint64_t proxy_cache_hits;
         volatile uint64_t proxy_cache_misses;
+        volatile uint64_t rate_limited[3];      /* per MfRateScope */
+        volatile uint64_t auth_failures[9];     /* gateway auth failure reason */
+        volatile uint64_t proxy_upstream_failures;
+        volatile uint64_t proxy_upstream_retries;
+        volatile uint64_t proxy_upstream_5xx;
         volatile uint32_t route_rl_count[MF_MAX_ROUTES];
         volatile uint64_t route_rl_window[MF_MAX_ROUTES];
         volatile uint64_t route_requests[MF_MAX_ROUTES];

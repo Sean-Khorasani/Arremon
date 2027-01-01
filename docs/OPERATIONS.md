@@ -160,6 +160,22 @@ and never written. Core auditing is opt-in so existing module-only audit
 consumers keep receiving only module events; without `audit_log`, audit
 writes are no-ops.
 
+Broader core security events emitted when `core_audit 1` is enabled:
+
+- `auth_failure` — gateway API-key or request-signature denials
+  (`kind=api_key|signature`, `reason=<error code>`), with client IP, HTTP
+  method and request path; raw keys/signatures are never written.
+- `tls_handshake_failure` — failed frontend TLS handshakes
+  (`stage=read|handshake`), with client IP.
+- `tls_cert_reload` — the master detected a certificate file mtime change and
+  triggered a zero-downtime reload/renewal hook.
+
+`auth_failure` and `tls_handshake_failure` are rate-limited to one record per
+event kind per worker per second; burst counts are folded into the next
+record's `suppressed=<n>` detail so attackers cannot force unbounded audit
+fsyncs. The records share the same `seq`/`prev_hash`/`hash` chain and are
+verified by `scripts/verify-audit-log.py`.
+
 Verify the chain (and detect tampering, truncation-order errors or malformed
 records) with:
 
@@ -184,8 +200,18 @@ metrics_path /metrics
   counters, request-duration histograms, per-route counters,
   `arremon_tls_handshakes_total` / `arremon_tls_handshake_failures_total`
   (TCP TLS handshakes, site-labelled), `arremon_proxy_cache_requests_total`
-  with `result="hit"|"miss"` for `proxy_cache` lookups and
-  `arremon_module_*` series registered by modules.
+  with `result="hit"|"miss"` for `proxy_cache` lookups,
+  `arremon_rate_limited_total{scope="ip"|"api_key"|"client"}` for gateway
+  `rate_limit` rejections, `arremon_auth_failures_total{reason=...}` for
+  gateway API-key/signature denials (`missing_api_key`, `invalid_api_key`,
+  `missing_signature`, `invalid_signature`, `unknown_signing_key`,
+  `stale_timestamp`, `replay_detected`, `replay_cache_full`, `other`),
+  `arremon_route_rate_limited_total{route=...}` for route limits,
+  `arremon_proxy_upstream_failures_total`,
+  `arremon_proxy_upstream_retries_total` and
+  `arremon_proxy_upstream_5xx_total` for proxy pool health/failover,
+  `arremon_offload_jobs_total` / `arremon_offload_queue_depth` for the shared
+  worker offload pool, and `arremon_module_*` series registered by modules.
 
 The endpoints bypass pause/redirect/response transforms and remain subject to
 API gateway authentication and rate limits.

@@ -1576,6 +1576,7 @@ server {
     root %s
     proxy /api 127.0.0.1:%d
     proxy /api 127.0.0.1:%d
+    metrics_path /metrics
 }
 ''' % (port, tmp, bad_port, good.server_port)
     proc = start(conf, name='retry')
@@ -1592,6 +1593,14 @@ server {
               'results=%r' % (results,))
         check('proxy retry: broken upstream was actually attempted first',
               bad_state['count'] >= 1, 'bad_accepts=%r' % bad_state['count'])
+        mt = http1(port, '/metrics').body.decode('latin1', 'replace')
+        fails = metric_value(mt, 'arremon_proxy_upstream_failures_total',
+                             {'site': '0'})
+        retries = metric_value(mt, 'arremon_proxy_upstream_retries_total',
+                               {'site': '0'})
+        check('proxy retry: failure and retry counters exposed',
+              fails >= 1 and retries >= 1,
+              'failures=%r retries=%r' % (fails, retries))
     finally:
         stop(proc)
     # Non-idempotent POST is not retried onto a second dead upstream.
@@ -1671,6 +1680,7 @@ server {
     root %s
     proxy /api 127.0.0.1:%d
     proxy /api 127.0.0.1:%d
+    metrics_path /metrics
 }
 ''' % (port, tmp, bad_srv.server_port, good_srv.server_port)
     proc = start(conf, name='passive-health')
@@ -1697,6 +1707,11 @@ server {
         check('passive health: cooldown expiry retries ejected upstream',
               all(code == 200 for code in after) and recovered_hits > ejected_hits,
               'codes=%r hits=%r->%r' % (after, ejected_hits, recovered_hits))
+        mt = http1(port, '/metrics').body.decode('latin1', 'replace')
+        u5 = metric_value(mt, 'arremon_proxy_upstream_5xx_total',
+                          {'site': '0'})
+        check('passive health: upstream 5xx responses counted in metrics',
+              u5 == 2, 'upstream_5xx=%r' % u5)
     finally:
         stop(proc)
         bad_srv.shutdown(); bad_srv.server_close()

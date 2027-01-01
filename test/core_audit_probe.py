@@ -96,6 +96,34 @@ def admin_cmd(path, line):
     return buf.decode('utf-8', 'replace').strip()
 
 
+def http_get(port, path, headers=None, timeout=5.0):
+    s = socket.create_connection(('127.0.0.1', port), timeout)
+    s.settimeout(timeout)
+    req = 'GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n' % path
+    for k, v in (headers or []):
+        req += '%s: %s\r\n' % (k, v)
+    req += '\r\n'
+    s.sendall(req.encode())
+    data = b''
+    while True:
+        try:
+            d = s.recv(65536)
+        except socket.timeout:
+            break
+        if not d:
+            break
+        data += d
+    s.close()
+    head, _, body = data.partition(b'\r\n\r\n')
+    status = 0
+    if head.startswith(b'HTTP/'):
+        try:
+            status = int(head.split(b' ')[1])
+        except (IndexError, ValueError):
+            status = 0
+    return status, head.decode('latin1', 'replace'), body
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='arremon-audit-')
     sock = os.path.join(tmp, 'a.sock')
@@ -103,6 +131,30 @@ def main():
     port = free_port()
     token = 'audit-secret-token-value'
     conf = os.path.join(tmp, 'arremon.conf')
+    tls_port = None
+    openssl = ('/usr/bin/openssl' if os.path.exists('/usr/bin/openssl')
+               else shutil.which('openssl'))
+    tls_block = ''
+    if openssl:
+        cert = os.path.join(tmp, 'cert.pem')
+        key = os.path.join(tmp, 'key.pem')
+        grc = subprocess.run(
+            [openssl, 'req', '-x509', '-newkey', 'rsa:2048',
+             '-keyout', key, '-out', cert, '-days', '1', '-nodes',
+             '-subj', '/CN=localhost',
+             '-addext', 'subjectAltName=DNS:localhost'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if grc.returncode == 0:
+            tls_port = free_port()
+            tls_block = '''server {
+    tls_listen 127.0.0.1:%d
+    tls_cert %s
+    tls_key %s
+    root %s
+    metrics_path /metrics
+    log_level error
+}
+''' % (tls_port, cert, key, tmp)
     conf_text = '''workers 1
 admin_listen %s
 admin_token %s
@@ -112,8 +164,11 @@ log_level error
 server {
     listen 127.0.0.1:%d
     root %s
+    api_auth 1
+    api_key auditkey audit-key-secret
+    metrics_path /metrics
 }
-''' % (sock, token, audit, port, tmp)
+%s''' % (sock, token, audit, port, tmp, tls_block)
     with open(conf, 'w') as f:
         f.write(conf_text)
     p = subprocess.Popen([WS, conf], stdout=subprocess.PIPE,
@@ -185,6 +240,82 @@ server {
               any(d.startswith('result=error command=bogus-verb') for d in details) and
               any(d.startswith('result=error command=ping') for d in details),
               repr(details[:8]))
+
+        # Gateway auth failures: metrics count every request, core audit
+        # records carry request context and rate-limit bursts with suppressed=.
+        st1, _, b1 = http_get(port, '/')
+        st2, _, b2 = http_get(port, '/', [('X-API-Key', 'wrong-secret-1')])
+        time.sleep(1.1)
+        st3, _, b3 = http_get(port, '/', [('X-API-Key', 'wrong-secret-2')])
+        check('core audit: gateway auth failures return 401',
+              st1 == 401 and b'missing_api_key' in b1 and
+              st2 == 401 and b'invalid_api_key' in b2 and
+              st3 == 401 and b'invalid_api_key' in b3,
+              'statuses=%r' % ([st1, st2, st3],))
+        stm, _, bm = http_get(port, '/metrics',
+                              [('X-API-Key', 'audit-key-secret')])
+        mt = bm.decode('latin1', 'replace')
+
+        def metric_sum(name, needle):
+            total = 0
+            found = False
+            for line in mt.splitlines():
+                if line.startswith(name + '{') and needle in line:
+                    try:
+                        total += int(float(line.rsplit(' ', 1)[1]))
+                        found = True
+                    except ValueError:
+                        pass
+            return total if found else -1
+
+        check('core audit: auth failure metrics distinguish reasons',
+              stm == 200 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="missing_api_key"') == 1 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="invalid_api_key"') == 2,
+              'status=%r metrics_tail=%r' % (stm, mt[-400:]))
+
+        # TLS handshake failure core audit event.
+        if tls_port:
+            s = socket.create_connection(('127.0.0.1', tls_port), 5)
+            s.sendall(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            time.sleep(0.25)
+            s.close()
+        time.sleep(0.2)
+        raw2 = open(audit, 'rb').read()
+        lines2 = [ln for ln in raw2.splitlines() if ln.strip()]
+        events2 = []
+        for ln in lines2:
+            try:
+                events2.append(json.loads(ln))
+            except Exception:
+                events2.append({})
+        auth_events = [e for e in events2 if e.get('event') == 'auth_failure']
+        check('core audit: auth_failure records include request context',
+              any(e.get('detail', '').startswith(
+                  'kind=api_key reason=missing_api_key') and
+                  e.get('client_ip') == '127.0.0.1' and
+                  e.get('method') == 'GET' and e.get('path') == '/'
+                  for e in auth_events) and
+              any(e.get('detail', '').startswith(
+                  'kind=api_key reason=invalid_api_key') and
+                  'suppressed=1' in e.get('detail', '')
+                  for e in auth_events),
+              repr([(e.get('detail'), e.get('client_ip'), e.get('method'),
+                     e.get('path')) for e in auth_events]))
+        check('core audit: API key secrets never persisted',
+              b'audit-key-secret' not in raw2 and
+              b'wrong-secret-1' not in raw2 and
+              b'wrong-secret-2' not in raw2)
+        if tls_port:
+            tls_events = [e for e in events2
+                          if e.get('event') == 'tls_handshake_failure']
+            check('core audit: tls_handshake_failure recorded with client IP',
+                  len(tls_events) >= 1 and
+                  any(e.get('client_ip') == '127.0.0.1' for e in tls_events),
+                  repr([(e.get('detail'), e.get('client_ip'))
+                        for e in tls_events[:3]]))
 
         vr = subprocess.run([sys.executable, VERIFY, audit],
                             capture_output=True, text=True)

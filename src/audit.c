@@ -208,11 +208,22 @@ done:
     return rc;
 }
 
-int mf_audit_core(const char *event, const char *detail) {
+int mf_audit_core_enabled(void) {
     int enabled;
     pthread_mutex_lock(&audit_cfg_mu);
     enabled = audit_cfg_core && audit_cfg_path[0] != 0;
     pthread_mutex_unlock(&audit_cfg_mu);
-    if (!enabled) return 0;
-    return mf_audit_write("core", "arremon", event, detail, NULL, NULL, NULL);
+    return enabled;
+}
+
+int mf_audit_core_ex(const char *event, const char *detail,
+                     const char *client_ip, const char *method,
+                     const char *path) {
+    if (!mf_audit_core_enabled()) return 0;
+    return mf_audit_write("core", "arremon", event, detail, client_ip,
+                          method, path);
+}
+
+int mf_audit_core(const char *event, const char *detail) {
+    return mf_audit_core_ex(event, detail, NULL, NULL, NULL);
 }

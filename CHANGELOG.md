@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Observability expansion (JT-064 slice): added shared per-site metrics
+  `arremon_rate_limited_total{scope}` (gateway `rate_limit` 429s),
+  `arremon_auth_failures_total{reason}` (API-key/signature denial codes),
+  `arremon_proxy_upstream_failures_total`, `arremon_proxy_upstream_retries_total`
+  and `arremon_proxy_upstream_5xx_total` (failover/health accounting), plus
+  `arremon_offload_jobs_total` and `arremon_offload_queue_depth` for the
+  cross-worker offload pool. Core audit (`core_audit 1`) now records
+  rate-limited `auth_failure` events with client IP/method/path (no secrets),
+  `tls_handshake_failure` events, and master `tls_cert_reload` events on
+  certificate mtime changes; `mf_audit_core_ex`/`mf_audit_core_enabled` added.
+  Probe coverage extends core_audit_probe, gateway_probe and
+  session_features_probe; a companion Grafana dashboard and Arremon alert
+  rules ship in the Janus repository (`deploy/observability`). Docs updated.
 - CI: added the `janus-example` job that builds Arremon and a fresh Janus
   CryptoBOM checkout, runs `examples/janus/scripts/setup.sh`/`start.sh` with a
   disposable PostgreSQL container, verifies `probe.py --failover` (TLS/SPA,

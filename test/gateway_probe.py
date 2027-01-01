@@ -183,7 +183,7 @@ def main():
         with open(os.path.join(d, 'index.html'), 'w') as f:
             f.write('hello hello\n')
     echo_srv, echo_port = start_echo_backend()
-    ports = [18190, 18191, 18192, 18193, 18194]
+    ports = [18190, 18191, 18192, 18193, 18194, 18195]
     conf = os.path.join(tmp, 'gateway.conf')
     with open(conf, 'w') as f:
         f.write('''workers 1
@@ -246,7 +246,14 @@ server {
     rate_limit 5 60 ip
     response_header_set X-Combo yes
 }
-''' % (root_a, echo_port, root_r, root_root, root_root, echo_port, root_root))
+
+server {
+    listen 127.0.0.1:18195
+    root %s
+    metrics_path /metrics
+}
+''' % (root_a, echo_port, root_r, root_root, root_root, echo_port, root_root,
+       root_root))
     log = open(os.path.join(tmp, 'server.log'), 'wb')
     proc = subprocess.Popen([WS, conf], stdout=log, stderr=log,
                             start_new_session=True)
@@ -483,6 +490,51 @@ server {
         check('combo-valid-200',
               st == 200 and h.get('x-combo') == 'yes' and
               b'hello hello' in b, 'status=%d headers=%s body=%r' % (st, h, b))
+
+        # --- gateway auth/rate-limit metrics ---
+        st, h, b = raw_request(18195, path='/metrics')
+        mt = b.decode('latin1', 'replace')
+        check('metrics-endpoint-200',
+              st == 200 and 'arremon_auth_failures_total{' in mt,
+              'status=%d body=%r' % (st, b[:120]))
+
+        def metric_sum(name, needle=''):
+            total = 0
+            found = False
+            for line in mt.splitlines():
+                if line.startswith(name + '{') and needle in line:
+                    try:
+                        total += int(float(line.rsplit(' ', 1)[1]))
+                        found = True
+                    except ValueError:
+                        pass
+            return total if found else -1
+
+        check('metrics-gateway-auth-failure-reasons',
+              metric_sum('arremon_auth_failures_total',
+                         'reason="missing_api_key"') >= 3 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="invalid_api_key"') >= 2 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="missing_signature"') >= 2 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="invalid_signature"') >= 4 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="replay_detected"') >= 1 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="stale_timestamp"') >= 1 and
+              metric_sum('arremon_auth_failures_total',
+                         'reason="unknown_signing_key"') >= 1,
+              mt[-1200:])
+        check('metrics-gateway-rate-limited-by-scope',
+              metric_sum('arremon_rate_limited_total', 'scope="api_key"') >= 1
+              and metric_sum('arremon_rate_limited_total',
+                             'scope="ip"') >= 1,
+              mt[-1200:])
+        check('metrics-offload-series-present',
+              'arremon_offload_jobs_total ' in mt and
+              'arremon_offload_queue_depth ' in mt,
+              mt[-600:])
 
         # --- config fail-closed validation ---
         base = 'listen 127.0.0.1:18199\nroot %s\n' % root_root

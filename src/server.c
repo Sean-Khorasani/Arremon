@@ -927,6 +927,108 @@ static void gateway_make_vars(const Conn *c, MfGatewayVars *v) {
 
 static void gateway_filter_response(Conn *c);
 
+static const char *const gateway_auth_failure_reason_names[9] = {
+    "missing_api_key", "invalid_api_key", "missing_signature",
+    "invalid_signature", "unknown_signing_key", "stale_timestamp",
+    "replay_detected", "replay_cache_full", "other"
+};
+
+/* Core audit events for security-relevant gateway/TLS failures. At most one
+ * record per event kind per second is appended; bursts are folded into the
+ * next record's suppressed= count so an attacker cannot force unbounded
+ * audit-log fsyncs. */
+static void audit_security_event(const char *event, const char *detail,
+                                 const char *client_ip, const char *method,
+                                 const char *path) {
+    static struct {
+        char event[32];
+        uint64_t last_ms;
+        unsigned suppressed;
+    } buckets[4];
+    unsigned i, slot = UINT32_MAX;
+    char full[384];
+    uint64_t now;
+    if (!mf_audit_core_enabled()) return;
+    now = now_ms();
+    for (i = 0; i < 4; i++) {
+        if (buckets[i].event[0] && !strcmp(buckets[i].event, event)) {
+            slot = i;
+            break;
+        }
+        if (!buckets[i].event[0] && slot == UINT32_MAX) slot = i;
+    }
+    if (slot == UINT32_MAX) slot = 0;
+    if (buckets[slot].event[0] && now - buckets[slot].last_ms < 1000) {
+        buckets[slot].suppressed++;
+        return;
+    }
+    snprintf(buckets[slot].event, sizeof(buckets[slot].event), "%s", event);
+    snprintf(full, sizeof(full), "%s suppressed=%u",
+             detail ? detail : "", buckets[slot].suppressed);
+    buckets[slot].suppressed = 0;
+    buckets[slot].last_ms = now;
+    (void)mf_audit_core_ex(event, full, client_ip, method, path);
+}
+
+static int gateway_auth_failure_index(const char *err) {
+    unsigned i;
+    if (!err) return 8;
+    for (i = 0; i < 8; i++)
+        if (!strcmp(gateway_auth_failure_reason_names[i], err)) return (int)i;
+    return 8;
+}
+
+/* Records a gateway authentication/signature denial in the per-site metric
+ * and the core audit log (request context only; never key/signature data). */
+static void gateway_record_auth_failure(Conn *c, const char *kind,
+                                        const MfGatewayResult *res) {
+    const char *err = res && res->error ? res->error : "other";
+    char detail[160], mbuf[16], pbuf[256], pathbuf[256];
+    const char *target = "";
+    int idx = gateway_auth_failure_index(err);
+    if (!c) return;
+    if (mf_ctl && c->site) {
+        unsigned si = (unsigned)(c->site - cfg.sites);
+        if (si < cfg.site_count)
+            __atomic_fetch_add(&mf_ctl->sites[si].auth_failures[idx], 1u,
+                               __ATOMIC_RELAXED);
+    }
+    if (c->path[0]) {
+        size_t n = strnlen(c->path, sizeof(pathbuf) - 1);
+        memcpy(pathbuf, c->path, n);
+        pathbuf[n] = 0;
+        target = pathbuf;
+    } else {
+        const char *raw = req_slice_cstr(pbuf, sizeof(pbuf), &c->req.target);
+        if (raw) {
+            const char *q = strchr(raw, '?');
+            size_t n = q ? (size_t)(q - raw) : strlen(raw);
+            if (n >= sizeof(pathbuf)) n = sizeof(pathbuf) - 1;
+            memcpy(pathbuf, raw, n);
+            pathbuf[n] = 0;
+            target = pathbuf;
+        }
+    }
+    snprintf(detail, sizeof(detail), "kind=%s reason=%s", kind, err);
+    audit_security_event("auth_failure", detail, c->client,
+                         req_slice_cstr(mbuf, sizeof(mbuf), &c->req.method),
+                         target[0] ? target : NULL);
+}
+
+static void gateway_record_rate_limited(Conn *c, const MfGatewayResult *res) {
+    unsigned scope = MF_RATE_IP;
+    unsigned si;
+    if (!c || !c->site || !mf_ctl) return;
+    if (res && res->reason) {
+        if (!strcmp(res->reason, "api_key")) scope = MF_RATE_API_KEY;
+        else if (!strcmp(res->reason, "client")) scope = MF_RATE_CLIENT;
+    }
+    si = (unsigned)(c->site - cfg.sites);
+    if (si < cfg.site_count)
+        __atomic_fetch_add(&mf_ctl->sites[si].rate_limited[scope], 1u,
+                           __ATOMIC_RELAXED);
+}
+
 static void send_gateway_error(Conn *c, const MfGatewayResult *res,
                                const char *www_auth) {
     Buffer *out = &c->out;
@@ -1015,6 +1117,7 @@ static int gateway_apply_request(Conn *c, const char *raw, size_t raw_len) {
     memset(&res, 0, sizeof(res));
     if (c->site->api_auth) {
         if (mf_gateway_authenticate(c->site, raw, raw_len, &res)) {
+            gateway_record_auth_failure(c, "api_key", &res);
             send_gateway_error(c, &res, "ApiKey");
             return -1;
         }
@@ -1032,6 +1135,7 @@ static int gateway_apply_request(Conn *c, const char *raw, size_t raw_len) {
                                             &res);
             if (shared) mf_ctl_gateway_unlock();
             if (limited) {
+                gateway_record_rate_limited(c, &res);
                 send_gateway_error(c, &res, NULL);
                 return -1;
             }
@@ -1046,6 +1150,7 @@ static int gateway_apply_request(Conn *c, const char *raw, size_t raw_len) {
                                              (uint64_t)time(NULL), &res);
             if (shared) mf_ctl_gateway_unlock();
             if (bad) {
+                gateway_record_auth_failure(c, "signature", &res);
                 send_gateway_error(c, &res, "Arremon-Signature");
                 return -1;
             }
@@ -2996,6 +3101,92 @@ static void serve_builtin_endpoint(Conn *c, int kind) {
                           ",result=\"miss\"} %llu\n",
                           (unsigned long long)misses);
         }
+        buffer_puts(&body,
+                    "# HELP arremon_rate_limited_total Requests rejected by gateway rate_limit (429).\n"
+                    "# TYPE arremon_rate_limited_total counter\n");
+        {
+            static const char *const scopes[3] = { "ip", "api_key", "client" };
+            for (i = 0; i < cfg.site_count; i++) {
+                const Site *site = &cfg.sites[i];
+                unsigned si;
+                for (si = 0; si < 3; si++) {
+                    uint64_t n = mf_ctl
+                        ? __atomic_load_n(&mf_ctl->sites[i].rate_limited[si],
+                                          __ATOMIC_RELAXED) : 0;
+                    buffer_puts(&body, "arremon_rate_limited_total{");
+                    metrics_site_labels(&body, i, site);
+                    buffer_printf(&body, ",scope=\"%s\"} %llu\n", scopes[si],
+                                  (unsigned long long)n);
+                }
+            }
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_auth_failures_total Rejected gateway authentication/signature requests by reason.\n"
+                    "# TYPE arremon_auth_failures_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            unsigned ri;
+            for (ri = 0; ri < 9; ri++) {
+                uint64_t n = mf_ctl
+                    ? __atomic_load_n(&mf_ctl->sites[i].auth_failures[ri],
+                                      __ATOMIC_RELAXED) : 0;
+                buffer_puts(&body, "arremon_auth_failures_total{");
+                metrics_site_labels(&body, i, site);
+                buffer_printf(&body, ",reason=\"%s\"} %llu\n",
+                              gateway_auth_failure_reason_names[ri],
+                              (unsigned long long)n);
+            }
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_proxy_upstream_failures_total Proxy upstream connect/request failures.\n"
+                    "# TYPE arremon_proxy_upstream_failures_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t n = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].proxy_upstream_failures,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_proxy_upstream_failures_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body, "} %llu\n", (unsigned long long)n);
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_proxy_upstream_retries_total Proxy failover retry attempts.\n"
+                    "# TYPE arremon_proxy_upstream_retries_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t n = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].proxy_upstream_retries,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_proxy_upstream_retries_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body, "} %llu\n", (unsigned long long)n);
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_proxy_upstream_5xx_total Observed upstream 5xx responses (passive health signal).\n"
+                    "# TYPE arremon_proxy_upstream_5xx_total counter\n");
+        for (i = 0; i < cfg.site_count; i++) {
+            const Site *site = &cfg.sites[i];
+            uint64_t n = mf_ctl
+                ? __atomic_load_n(&mf_ctl->sites[i].proxy_upstream_5xx,
+                                  __ATOMIC_RELAXED) : 0;
+            buffer_puts(&body, "arremon_proxy_upstream_5xx_total{");
+            metrics_site_labels(&body, i, site);
+            buffer_printf(&body, "} %llu\n", (unsigned long long)n);
+        }
+        buffer_puts(&body,
+                    "# HELP arremon_offload_jobs_total Jobs submitted to the worker offload pool.\n"
+                    "# TYPE arremon_offload_jobs_total counter\n");
+        buffer_printf(&body, "arremon_offload_jobs_total %llu\n",
+                      (unsigned long long)(mf_ctl
+                          ? __atomic_load_n(&mf_ctl->offload_jobs,
+                                            __ATOMIC_RELAXED) : 0));
+        buffer_puts(&body,
+                    "# HELP arremon_offload_queue_depth Jobs waiting in the worker offload pool.\n"
+                    "# TYPE arremon_offload_queue_depth gauge\n");
+        buffer_printf(&body, "arremon_offload_queue_depth %llu\n",
+                      (unsigned long long)(mf_ctl
+                          ? __atomic_load_n(&mf_ctl->offload_queue_depth,
+                                            __ATOMIC_RELAXED) : 0));
         mf_metrics_render(&body);
         conn_out_reset(c);
         buffer_printf(&c->out,
@@ -4169,6 +4360,7 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
     if (c->req.body_incomplete) {
         /* Streaming request upload (route type was verified by
          * try_stream_upload): send headers now, relay the body as it arrives. */
+        c->client_io.site_index = (unsigned)(c->site - cfg.sites);
         c->backend = backend_create(route->type, route, &req2, raw_headers,
                                     c->client, c->local_addr, actual_port,
                                     c->path, &c->client_io);
@@ -4209,6 +4401,7 @@ static void dispatch_request_tail(Conn *c, int r, int bep) {
         }
         return;
     }
+    c->client_io.site_index = (unsigned)(c->site - cfg.sites);
     c->backend = backend_create(route->type, route, &req2, raw_headers,
                                 c->client, c->local_addr, actual_port,
                                 c->path, &c->client_io);
@@ -6801,6 +6994,7 @@ static Conn *h2_new_rc(Conn *pc, H2Stream *st) {
     c->client_io.write = client_write_cb;
     c->client_io.read = client_read_cb;
     c->client_io.stream_body = server_stream_body;
+    c->client_io.site_index = (unsigned)(c->site - cfg.sites);
     st->rc = c;
     st->state = H2ST_ACTIVE;
     return c;
@@ -7620,6 +7814,8 @@ static void handle_tls_progress(Conn *c, int can_read) {
         if (can_read) {
             if (tls_read_socket(c)) {
                 SITE_STAT_INC(c, tls_handshake_failures);
+                audit_security_event("tls_handshake_failure", "stage=read",
+                                     c->client, NULL, NULL);
                 conn_close(c);
                 return;
             }
@@ -7636,6 +7832,8 @@ static void handle_tls_progress(Conn *c, int can_read) {
                 return;
             } else {
                 SITE_STAT_INC(c, tls_handshake_failures);
+                audit_security_event("tls_handshake_failure",
+                                     "stage=handshake", c->client, NULL, NULL);
                 conn_close(c);
                 return;
             }
@@ -11210,6 +11408,7 @@ static int quic_h3_dispatch_route(QuicH3Ctx *ctx, const H3Request *req,
             qr->io.write = quic_h3_sink_write;
             qr->io.read = quic_h3_sink_read;
             qr->io.stream_body = quic_h3_stream_body;
+            qr->io.site_index = (unsigned)(fc->site - cfg.sites);
             ws = ws_create_h2(route, (Slice){req->path, req->path_len},
                               fc->client, &qr->io, &stt);
             if (!ws) {
@@ -11301,6 +11500,7 @@ static int quic_h3_dispatch_route(QuicH3Ctx *ctx, const H3Request *req,
             qr->io.write = quic_h3_sink_write;
             qr->io.read = quic_h3_sink_read;
             qr->io.stream_body = quic_h3_stream_body;
+            qr->io.site_index = (unsigned)(fc->site - cfg.sites);
             memset(&qr->rc, 0, sizeof(qr->rc));
             qr->rc.site = fc->site;
             qr->rc.cache = &caches[fc->site - cfg.sites];
@@ -13787,6 +13987,7 @@ static void accept_connections(int listener_index) {
             unsigned initial = ln->tls ? ln->default_site : ln->first_site;
             c->site = &cfg.sites[initial];
             c->cache = &caches[initial];
+            c->client_io.site_index = initial;
         }
         c->is_h2 = 0;
         c->h2s = NULL;
@@ -14301,6 +14502,8 @@ static int run_master(void) {
                 }
                 if (changed) {
                     mf_log(MF_LOG_INFO, "tls cert changed; triggering reload");
+                    (void)mf_audit_core("tls_cert_reload",
+                                        "reason=cert_file_changed");
                     if (cfg.acme_renew_hook[0] && hook_pid == 0) {
                         /* Track the hook child so its exit is reaped here
                          * instead of being mistaken for a dead worker by the

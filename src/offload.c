@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "offload.h"
+#include "runtime.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -67,6 +68,16 @@ static void *offload_worker(void *arg) {
         job = g_off.jobs_head;
         g_off.jobs_head = job->next;
         if (!g_off.jobs_head) g_off.jobs_tail = NULL;
+        if (mf_ctl) {
+            uint64_t cur = __atomic_load_n(&mf_ctl->offload_queue_depth,
+                                           __ATOMIC_RELAXED);
+            while (cur > 0 &&
+                   !__atomic_compare_exchange_n(&mf_ctl->offload_queue_depth,
+                                                &cur, cur - 1, 0,
+                                                __ATOMIC_RELAXED,
+                                                __ATOMIC_RELAXED)) {
+            }
+        }
         pthread_mutex_unlock(&g_off.lock);
         if (job->work) job->work(job->arg);
         if (job->done) {
@@ -145,6 +156,10 @@ int mf_offload_submit(void (*work)(void *), void (*done)(void *),
     if (g_off.jobs_tail) g_off.jobs_tail->next = job;
     else g_off.jobs_head = job;
     g_off.jobs_tail = job;
+    if (mf_ctl) {
+        __atomic_fetch_add(&mf_ctl->offload_jobs, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&mf_ctl->offload_queue_depth, 1u, __ATOMIC_RELAXED);
+    }
     pthread_cond_signal(&g_off.cond);
     pthread_mutex_unlock(&g_off.lock);
     return 0;

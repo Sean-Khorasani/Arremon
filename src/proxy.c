@@ -8,6 +8,7 @@
 #include "backend.h"
 #include "logging.h"
 #include "module_sys.h"
+#include "runtime.h"
 #include "tls_api.h"
 #include <pthread.h>
 
@@ -540,6 +541,29 @@ typedef struct Proxy {
     MfTlsClient *tc;
 } Proxy;
 
+/* Shared per-site proxy upstream counters (exposed on metrics_path). */
+enum {
+    PROXY_STAT_UPSTREAM_FAILURE = 0,
+    PROXY_STAT_UPSTREAM_RETRY,
+    PROXY_STAT_UPSTREAM_5XX
+};
+
+static void proxy_stat_inc(const Proxy *p, int which) {
+    unsigned idx;
+    if (!p || !p->client || !mf_ctl) return;
+    idx = p->client->site_index;
+    if (idx >= cfg.site_count) return;
+    if (which == PROXY_STAT_UPSTREAM_RETRY)
+        __atomic_fetch_add(&mf_ctl->sites[idx].proxy_upstream_retries, 1u,
+                           __ATOMIC_RELAXED);
+    else if (which == PROXY_STAT_UPSTREAM_5XX)
+        __atomic_fetch_add(&mf_ctl->sites[idx].proxy_upstream_5xx, 1u,
+                           __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_add(&mf_ctl->sites[idx].proxy_upstream_failures, 1u,
+                           __ATOMIC_RELAXED);
+}
+
 static void proxy_destroy(Proxy *p) {
     if (p->lb_tracked) {
         proxy_lb_delta(&p->address, -1);
@@ -797,6 +821,7 @@ static void parse_headers(Proxy *p) {
     p->status = parse_status(p->recv.data, (size_t)end);
     if (p->status >= 500 && p->status <= 599) {
         p->passive_failed = 1;
+        proxy_stat_inc(p, PROXY_STAT_UPSTREAM_5XX);
         proxy_health_passive_fail(&p->address);
     }
     {
@@ -1486,10 +1511,12 @@ Backend *backend_create_proxy(const Route *route,
             if (p->fd >= 0) break;
             proxy_health_fail(&p->address);
             proxy_health_passive_fail(&p->address);
+            proxy_stat_inc(p, PROXY_STAT_UPSTREAM_FAILURE);
             if (!p->retryable || proxy_retry_select(p, &next) != 0) {
                 proxy_destroy(p);
                 return NULL;
             }
+            proxy_stat_inc(p, PROXY_STAT_UPSTREAM_RETRY);
             if (p->lb_tracked) {
                 proxy_lb_delta(&p->address, -1);
                 proxy_lb_delta(&next, 1);
@@ -1509,6 +1536,8 @@ static int proxy_try_retry(Proxy *p) {
         p->retried = 1;
         proxy_health_fail(&p->address);
         proxy_health_passive_fail(&p->address);
+        proxy_stat_inc(p, PROXY_STAT_UPSTREAM_FAILURE);
+        proxy_stat_inc(p, PROXY_STAT_UPSTREAM_RETRY);
         if (p->lb_tracked) {
             proxy_lb_delta(&p->address, -1);
             proxy_lb_delta(&next, 1);
@@ -1516,12 +1545,18 @@ static int proxy_try_retry(Proxy *p) {
         p->address = next;
     } else {
         p->retried = 1;
+        proxy_stat_inc(p, PROXY_STAT_UPSTREAM_RETRY);
     }
     if (p->tc) { mf_tls_client_free(p->tc); p->tc = NULL; }
     p->tls_ready = 0;
     if (p->fd >= 0) close(p->fd);
     p->fd = connect_backend(&p->address);
-    if (p->fd < 0) { proxy_health_fail(&p->address); p->fd = -1; return -1; }
+    if (p->fd < 0) {
+        proxy_health_fail(&p->address);
+        proxy_stat_inc(p, PROXY_STAT_UPSTREAM_FAILURE);
+        p->fd = -1;
+        return -1;
+    }
     p->connected = 0;
     p->headers_done = 0;
     p->parsed = 0;

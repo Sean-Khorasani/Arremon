@@ -30,4 +30,13 @@ int mf_audit_write(const char *kind, const char *module, const char *event,
  * core_audit is enabled. Returns 0 when disabled or written, -1 on error. */
 int mf_audit_core(const char *event, const char *detail);
 
+/* 1 when core audit events are configured (core_audit 1 + audit_log path). */
+int mf_audit_core_enabled(void);
+
+/* Like mf_audit_core() but attaches optional request context (client IP,
+ * method, path), used for core auth/TLS security events. */
+int mf_audit_core_ex(const char *event, const char *detail,
+                     const char *client_ip, const char *method,
+                     const char *path);
+
 #endif /* MF_AUDIT_H */
