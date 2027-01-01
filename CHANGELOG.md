@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CI: added the `janus-example` job that builds Arremon and a fresh Janus
+  CryptoBOM checkout, runs `examples/janus/scripts/setup.sh`/`start.sh` with a
+  disposable PostgreSQL container, verifies `probe.py --failover` (TLS/SPA,
+  API pool, WebSocket tickets, forged XFF audit handling, replica failover),
+  and tears the stack down. Example README documents the CI coverage.
 - Janus example edge: pass `JANUS_TRUSTED_PROXIES` (default loopback proxies)
   and re-enable Janus's per-client-IP API rate limit (`JANUS_API_RATE_LIMIT_PER_MIN`,
   default 600) now that Arremon overwrites forwarding headers with the

@@ -101,11 +101,17 @@ python3 examples/janus/scripts/bench.py            # rough local keep-alive benc
 
 `probe.py` uses real TLS connections and a real RFC 6455 handshake through
 Arremon. It verifies SPA fallback, ETag/304, gzip, auth rejection, login,
-authenticated API, `/api/ws` ticket + websocket upgrade, single-use ticket
-replay rejection, direct standalone UI/API on both Janus replicas, and
-cross-replica ticket redemption (ticket issued by replica 2, redeemed on
-replica 1). With `--failover`, it terminates replica 1, confirms the API keeps
-answering through replica 2, and restarts the stack.
+authenticated API, forged `X-Forwarded-For` handling in login audit,
+`/api/ws` ticket + websocket upgrade, single-use ticket replay rejection,
+direct standalone UI/API on both Janus replicas, and cross-replica ticket
+redemption (ticket issued by replica 2, redeemed on replica 1). With
+`--failover`, it terminates replica 1, confirms the API keeps answering
+through replica 2, and restarts the stack.
+
+The Arremon `ci.yml` workflow runs this example end to end in CI
+(`janus-example` job): it checks out Janus CryptoBOM, builds both projects,
+starts the two-replica stack with a disposable PostgreSQL container, runs
+`probe.py --failover`, and removes the stack afterwards.
 
 ### Stop
 

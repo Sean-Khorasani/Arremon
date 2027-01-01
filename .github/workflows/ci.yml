@@ -40,6 +40,49 @@ jobs:
           mkdir -p /tmp/arremon-corpus
           make fuzz-libfuzzer FUZZ_SECONDS=30
           ./test/fuzz_target -max_total_time=30 -artifact_prefix=/tmp/arremon-corpus/ test/fuzz-corpus || true
+  janus-example:
+    name: Janus + Arremon example integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Sean-Khorasani/Janus_CryptoBOM
+          path: janus
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: janus/server/go.mod
+          cache-dependency-path: janus/server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: npm
+          cache-dependency-path: janus/ui/package-lock.json
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev python3
+      - name: Build Arremon
+        run: make -j"$(nproc)"
+      - name: Verify Janus behind Arremon (probe + failover)
+        env:
+          JANUS_REPO: ${{ github.workspace }}/janus
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          export JANUS_EXAMPLE_RUNTIME="$RUNNER_TEMP/janus-example-runtime"
+          export JANUS_EXAMPLE_SOCK_DIR="$RUNNER_TEMP/janus-example-sock"
+          sh examples/janus/scripts/setup.sh --pem
+          sh examples/janus/scripts/start.sh
+          python3 examples/janus/scripts/probe.py --failover
+      - name: Stop example stack
+        if: always()
+        env:
+          JANUS_REPO: ${{ github.workspace }}/janus
+        run: |
+          export JANUS_EXAMPLE_RUNTIME="$RUNNER_TEMP/janus-example-runtime"
+          export JANUS_EXAMPLE_SOCK_DIR="$RUNNER_TEMP/janus-example-sock"
+          sh examples/janus/scripts/stop-all.sh --remove-db || true
+
   wasm-backend:
     runs-on: ubuntu-latest
     steps:
