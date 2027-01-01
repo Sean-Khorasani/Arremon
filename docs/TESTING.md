@@ -54,7 +54,7 @@ failure.
 | `python3 test/module_probe.py ./arremon` | Module ABI, manifests/signatures, lifecycle and reload transactions, filter phases, async/timeout behavior, WAF and third-party WAF bridges, auth modules, PKCS#11/SoftHSM and external-key TLS, handshake offload, kTLS, HTTP/2 module client, shared memory/metrics/trace/audit APIs, codecs, regex, WebAssembly hosts and ACME module |
 | `python3 test/session_features_probe.py ./arremon` | Access controls, error pages, keep-alive limits, route rate limits/mirror, admin token, log rotation, shutdown grace, config hardening, framing validation and HTTP/2 server push |
 | `python3 test/grpc_proxy_probe.py ./arremon` | HTTP/2 upstream (`h2c://`/`h2s://`) gRPC-style streaming: incremental responses and trailers, bidirectional request streaming with flow control and request trailers, buffered fallback, TLS ALPN h2 and mTLS client certificates |
-| `python3 test/core_audit_probe.py ./arremon` | Core control-plane audit: `core_audit 1` admin command records, admin token redaction, hash-chain verification (`scripts/verify-audit-log.py`) and tamper detection, dump-config round-trip |
+| `python3 test/core_audit_probe.py ./arremon` | Core control-plane audit: `core_audit 1` admin command and `config_reload` records, admin token redaction, hash-chain verification (`scripts/verify-audit-log.py`) and tamper detection, dump-config round-trip |
 | `python3 test/endpoint_probe.py` | Built-in health and Prometheus metrics endpoints, including `arremon_build_info` |
 | `python3 test/h2_probe.py` | Wire-level HTTP/2 multiplexing, flow control and abuse handling |
 | `python3 test/http_semantics_probe.py` | HTTP preconditions and ranges over HTTP/1.1, h2c and h2 TLS |

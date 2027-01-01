@@ -1110,6 +1110,7 @@ static void admin_do_reload(Buffer *out, const char *path) {
     if (!path) {
         mf_notify("READY=1\nSTATUS=reload failed: no config path");
         buffer_printf(out, "ERR no config path (pass one)\n");
+        (void)mf_audit_core("config_reload", "result=error reason=no_config_path");
     } else if (mf_cfg_validate(path, err, sizeof(err)) == 0) {
         /* Publish a two-phase transaction: every worker stages config +
          * modules independently, the master coordinates commit/abort based
@@ -1130,20 +1131,25 @@ static void admin_do_reload(Buffer *out, const char *path) {
             if (rw != 0) {
                 mf_notify("READY=1\nSTATUS=configuration reload failed");
                 buffer_printf(out, "ERR reload failed: %s\n", rerr);
+                (void)mf_audit_core("config_reload", "result=error reason=worker_abort");
             } else {
                 mf_notify("READY=1\nSTATUS=configuration published");
                 buffer_printf(out, "OK config reloaded (path=%s)\n", path);
+                (void)mf_audit_core("config_reload", "result=ok");
             }
         }
     } else {
         mf_notify("READY=1\nSTATUS=configuration reload failed");
         buffer_printf(out, "ERR %s\n", err);
+        (void)mf_audit_core("config_reload", "result=error reason=validation_failed");
     }
 }
 
 static void admin_wait_module_txn(Buffer *out, uint64_t tx,
-                                  const char *ok_fmt, const char *name) {
+                                  const char *ok_fmt, const char *name,
+                                  const char *audit_event) {
     char rerr[512] = "";
+    char detail[160];
     int rw = 0;
     mf_cfg_unlock();
     if (mf_ctl && tx && mf_ctl->worker_count)
@@ -1152,8 +1158,12 @@ static void admin_wait_module_txn(Buffer *out, uint64_t tx,
     if (rw != 0) {
         buffer_printf(out, "ERR module transaction failed: %s\n",
                       rerr[0] ? rerr : "aborted");
+        (void)mf_audit_core(audit_event, "result=error");
     } else {
         buffer_printf(out, ok_fmt, name ? name : "");
+        snprintf(detail, sizeof(detail), "result=ok module=%.96s",
+                 name ? name : "");
+        (void)mf_audit_core(audit_event, detail);
     }
 }
 
@@ -1561,7 +1571,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                                                       verr, sizeof(verr)) != 0) {
                 buffer_printf(out, "ERR %s", verr[0] ? verr : "load failed");
             } else {
-                admin_wait_module_txn(out, tx, "OK module %s loaded\n", mname);
+                admin_wait_module_txn(out, tx, "OK module %s loaded\n", mname, "module_load");
             }
         } else if (!strcmp(args[0], "unload")) {
             char verr[256] = "";
@@ -1579,7 +1589,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                                                         sizeof(verr)) != 0) {
                 buffer_printf(out, "ERR %s", verr[0] ? verr : "unload failed");
             } else {
-                admin_wait_module_txn(out, tx, "OK module %s unloaded\n", args[1]);
+                admin_wait_module_txn(out, tx, "OK module %s unloaded\n", args[1], "module_unload");
             }
         } else if (!strcmp(args[0], "reload")) {
             if (na == 1) {
@@ -1605,7 +1615,7 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
                                                           verr, sizeof(verr)) != 0) {
                     buffer_printf(out, "ERR %s", verr[0] ? verr : "reload failed");
                 } else {
-                    admin_wait_module_txn(out, tx, "OK module %s reloaded\n", mname);
+                    admin_wait_module_txn(out, tx, "OK module %s reloaded\n", mname, "module_reload");
                 }
             } else {
                 buffer_puts(out, "ERR usage: module reload [config] | module reload <name> <path>");

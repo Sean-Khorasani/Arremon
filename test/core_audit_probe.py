@@ -282,11 +282,19 @@ server {
                 events.append(json.loads(ln))
             except Exception:
                 events.append({})
-        check('core audit: records carry kind=core module=arremon event=admin_command',
+        admin_events = [e for e in events if e.get('event') == 'admin_command']
+        check('core audit: records carry kind=core module=arremon',
+              len(admin_events) >= 8 and
               all(e.get('kind') == 'core' and e.get('module') == 'arremon'
-                  and e.get('event') == 'admin_command' for e in events),
+                  for e in events),
               repr([(e.get('kind'), e.get('module'), e.get('event'))
                     for e in events[:3]]))
+        check('core audit: config_reload event recorded separately',
+              any(e.get('event') == 'config_reload' and
+                  e.get('detail') == 'result=ok' and
+                  e.get('kind') == 'core' and e.get('module') == 'arremon'
+                  for e in events),
+              repr([(e.get('event'), e.get('detail')) for e in events[:12]]))
         details = [e.get('detail', '') for e in events]
         check('core audit: ok and error results recorded',
               any(d.startswith('result=ok command=pause 0') for d in details) and

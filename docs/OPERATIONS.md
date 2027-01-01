@@ -195,6 +195,11 @@ Broader core security events emitted when `core_audit 1` is enabled:
   (`stage=read|handshake`), with client IP.
 - `tls_cert_reload` — the master detected a certificate file mtime change and
   triggered a zero-downtime reload/renewal hook.
+- `config_reload` — config reload outcome (`result=ok` or
+  `result=error reason=no_config_path|validation_failed|worker_abort`).
+- `module_load` / `module_unload` / `module_reload` — admin module lifecycle
+  outcomes with sanitized module name (`result=ok module=<name>` or
+  `result=error`).
 
 `auth_failure` and `tls_handshake_failure` are rate-limited to one record per
 event kind per worker per second; burst counts are folded into the next

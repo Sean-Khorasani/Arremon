@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Core audit reload/module lifecycle events: `core_audit 1` now emits
+  separate `config_reload` (`result=ok` or sanitized failure reason) and
+  `module_load`/`module_unload`/`module_reload` records alongside
+  `admin_command`, using the same hash-chained JSONL log without secret
+  material. `core_audit_probe.py` verifies the separate `config_reload`
+  record (18 checks); CONFIG/OPERATIONS/TESTING docs updated.
 - Per-site tenant labels for logs and metrics (JT-062 slice): new
   `tenant_label <label>` directive (chars `[A-Za-z0-9_.:-]`, ≤63 chars,
   validated, inheritable per-site default, dump-config round-trip) tags JSON
