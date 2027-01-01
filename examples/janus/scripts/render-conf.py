@@ -77,6 +77,7 @@ agent_values = {
     "JANUS_HTTP_PORT_1": env.get("JANUS_HTTP_PORT_1", "28081"),
     "RUNTIME": str(runtime),
     "COMMAND_SIGNING_KEY": signing_key,
+    "COMMAND_SIGNING_KEY_FILE": str(signing_key_file.resolve()),
     "AGENT_SCAN_ROOT": str(scan_root),
 }
 agent_out = Path(env["AGENT_CONFIG"])
