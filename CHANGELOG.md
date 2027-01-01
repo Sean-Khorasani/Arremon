@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Janus example edge: pass `JANUS_TRUSTED_PROXIES` (default loopback proxies)
+  and re-enable Janus's per-client-IP API rate limit (`JANUS_API_RATE_LIMIT_PER_MIN`,
+  default 600) now that Arremon overwrites forwarding headers with the
+  effective client IP; `probe.py` adds a check that a forged
+  `X-Forwarded-For` header is ignored and login audit records the edge client
+  IP; README/tutorial notes updated for cross-replica WebSocket fan-out and
+  trusted-proxy client IP handling.
 - Refreshed the security whitepaper (January 2027) with the explicit
   mbedTLS-minimal vs OpenSSL-production profile split, `Dockerfile.openssl`
   and HSM/PKCS#11/FIPS container guidance, CI SoftHSM external-key TLS

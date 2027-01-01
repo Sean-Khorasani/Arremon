@@ -155,7 +155,8 @@ def main():
     password = Path(state["admin_password_file"]).read_text().strip()
     status, _, body, _ = request(host, port, ctx, "POST", "/api/auth/login",
                                  body=json.dumps({"username": "admin", "password": password + "-wrong"}),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json",
+                                          "X-Forwarded-For": "203.0.113.250"})
     check("wrong admin password is rejected", status == 401, status)
 
     status, _, body, _ = request(host, port, ctx, "POST", "/api/auth/login",
@@ -170,6 +171,20 @@ def main():
     status, _, body, _ = request(host, port, ctx, "GET", "/api/overview",
                                  headers={"Authorization": "Bearer " + token})
     check("authenticated /api/overview through pool", status == 200, (status, body[:160]))
+
+    # Arremon overwrites inbound X-Forwarded-For with the effective peer IP and
+    # Janus trusts the loopback edge, so a forged header never reaches audit.
+    status, _, body, _ = request(host, port, ctx, "GET", "/api/audit-logs",
+                                 headers={"Authorization": "Bearer " + token})
+    try:
+        audit_rows = json.loads(body)
+    except Exception:
+        audit_rows = []
+    login_failed = [row for row in audit_rows if isinstance(row, dict) and row.get("action") == "LOGIN_FAILED"]
+    audit_detail = str(login_failed[0].get("details", "")) if login_failed else ""
+    check("forged X-Forwarded-For ignored and login audit records edge client IP",
+          status == 200 and "ip=127.0.0.1" in audit_detail and "203.0.113.250" not in audit_detail,
+          audit_detail or (status, body[:160]))
 
     # API responses are not cached by Arremon across auth changes.
     status, _, _, _ = request(host, port, ctx, "GET", "/api/overview")

@@ -94,7 +94,7 @@ finding.
 ### Verify everything
 
 ```sh
-python3 examples/janus/scripts/probe.py            # 23 checks (TLS, SPA, API, WS, standalone)
+python3 examples/janus/scripts/probe.py            # 24 checks (TLS, SPA, API, WS, standalone, client-IP audit)
 python3 examples/janus/scripts/probe.py --failover # also kills replica 1, checks failover, restarts stack
 python3 examples/janus/scripts/bench.py            # rough local keep-alive benchmark
 ```
@@ -190,14 +190,17 @@ Notes:
   WebSocket tunnels remain pinned to their replica.
 - WebSocket tickets are stored in PostgreSQL with atomic single-use deletion,
   so the ticket POST and WebSocket upgrade can land on different replicas.
-  Janus WebSocket event broadcasts remain per-process (events ingested by one
-  replica are not fanned out to clients connected to the other); the dashboard
-  still refreshes via its polling timer while the socket is live.
+  Janus also publishes events over PostgreSQL `LISTEN/NOTIFY`, so events
+  ingested by one replica fan out to dashboard clients connected to the other.
 - Janus `EnsureSchema` runs migrations under a PostgreSQL advisory lock, so
   simultaneous replica startup against an empty database is safe.
-- Behind Arremon all clients appear as loopback; the example sets
-  `JANUS_API_RATE_LIMIT_PER_MIN=0` and recommends applying client-facing limits
-  in Arremon/WAF or preserving client IPs in your topology.
+- Arremon overwrites inbound `X-Forwarded-For`/`X-Real-IP` with the effective
+  client IP and the example sets `JANUS_TRUSTED_PROXIES=127.0.0.0/8,::1/128`
+  plus `JANUS_API_RATE_LIMIT_PER_MIN=600`, so Janus rate limits, login audit
+  and request logs use the real client IP (forged headers from the edge are
+  ignored; `probe.py` checks this). If another load balancer sits in front of
+  Arremon, configure Arremon `trusted_proxies`/`real_ip_header` and set Janus
+  `JANUS_TRUSTED_PROXIES` to include the proxy addresses that connect to Janus.
 
 ## Janus standalone (without Arremon)
 

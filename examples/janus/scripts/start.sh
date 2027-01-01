@@ -100,6 +100,7 @@ launch_janus() {
             JANUS_UI_DIR="$UI_DIR" \
             JANUS_CORS_ORIGIN="https://localhost:${ARREMON_HTTPS_PORT},https://127.0.0.1:${ARREMON_HTTPS_PORT}" \
             JANUS_API_RATE_LIMIT_PER_MIN="$JANUS_API_RATE_LIMIT_PER_MIN" \
+            JANUS_TRUSTED_PROXIES="$JANUS_TRUSTED_PROXIES" \
             "$JANUS_SERVER_BIN" >"$log" 2>&1 </dev/null &
     )
 }

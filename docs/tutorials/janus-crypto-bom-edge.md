@@ -102,7 +102,10 @@ see [`TLS_PROFILES.md`](../TLS_PROFILES.md) and
   handshakes end-to-end.
 - **Login fails behind Arremon**: Janus credentials are fail-closed; set
   `JANUS_ADMIN_PASSWORD_FILE` (or local user) and check `CORS` origin.
-- **Real client IP shows the proxy IP**: add `trusted_proxies` with your
-  load-balancer CIDRs and choose `real_ip_header`.
+- **Real client IP shows the proxy IP**: Arremon sends the effective client IP
+  in `X-Forwarded-For`; set Janus `JANUS_TRUSTED_PROXIES` to the proxy
+  address(es) that connect to Janus (the local example trusts `127.0.0.0/8`
+  and `::1`). If another load balancer sits in front of Arremon, also add its
+  CIDRs to Arremon `trusted_proxies` and choose `real_ip_header`.
 - **TLS handshake fails from agents**: confirm the agent `tls_ca_cert` matches
   the CA that issued Janus's gRPC certificate (or use the example's CA file).
