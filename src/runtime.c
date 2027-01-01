@@ -45,6 +45,7 @@ extern void mf_cache_flush_all(void);
 extern void mf_cache_flush_site(unsigned idx);
 
 MfCtl *mf_ctl; /* the shared control block; NULL = runtime control off */
+static char admin_last_actor[64] = "local";
 static char ctl_shm_name[80];
 static size_t ctl_map_len;
 
@@ -1162,10 +1163,14 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
     char word[64];
     size_t n;
     buffer_free(out);
-    /* Optional admin auth token: when configured, the command line must be
-     * prefixed with "token <secret> " (the secret is then stripped). */
-    if (cfg.admin_token[0]) {
+    /* Optional admin auth: when configured, the command line must be prefixed
+     * with "token <secret> " (the secret is then stripped). Named identities
+     * from admin_user are checked before the legacy admin_token fallback and
+     * recorded as the audit actor. */
+    if (cfg.admin_token[0] || cfg.admin_user_count) {
         const char *t = cmd;
+        unsigned ai;
+        int matched = 0;
         while (*t == ' ' || *t == '\t') t++;
         if (strncmp(t, "token ", 6) == 0) {
             char secret[128] = {0};
@@ -1173,19 +1178,38 @@ int mf_admin_command(const char *line, int argc, char **argv, Buffer *out) {
             size_t sn = 0;
             while (*p2 && *p2 != ' ' && *p2 != '\t' && sn + 1 < sizeof(secret)) secret[sn++] = *p2++;
             secret[sn] = 0;
-            /* Constant-time comparison: avoid leaking the token via
-             * strcmp()'s early-exit timing. */
-            if (!mf_gateway_ct_equal(secret, strlen(secret),
-                                     cfg.admin_token, strlen(cfg.admin_token))) {
+            /* Constant-time comparison: avoid leaking tokens via strcmp()'s
+             * early-exit timing. */
+            for (ai = 0; ai < cfg.admin_user_count; ai++) {
+                if (mf_gateway_ct_equal(secret, strlen(secret),
+                                        cfg.admin_user_tokens[ai],
+                                        strlen(cfg.admin_user_tokens[ai]))) {
+                    snprintf(admin_last_actor, sizeof(admin_last_actor), "%s",
+                             cfg.admin_user_names[ai]);
+                    matched = 1;
+                    break;
+                }
+            }
+            if (!matched && cfg.admin_token[0] &&
+                mf_gateway_ct_equal(secret, strlen(secret),
+                                    cfg.admin_token, strlen(cfg.admin_token))) {
+                snprintf(admin_last_actor, sizeof(admin_last_actor), "%s", "legacy");
+                matched = 1;
+            }
+            if (!matched) {
+                snprintf(admin_last_actor, sizeof(admin_last_actor), "%s", "unauthenticated");
                 buffer_puts(out, "ERR auth failed");
                 return 0;
             }
             while (*p2 == ' ' || *p2 == '\t') p2++;
             cmd = p2;
         } else {
+            snprintf(admin_last_actor, sizeof(admin_last_actor), "%s", "unauthenticated");
             buffer_puts(out, "ERR auth required (prefix: token <secret>)");
             return 0;
         }
+    } else {
+        snprintf(admin_last_actor, sizeof(admin_last_actor), "%s", "local");
     }
     while (*cmd == ' ' || *cmd == '\t') cmd++;
     sp = cmd;
@@ -1743,7 +1767,13 @@ static void admin_audit_command(const char *line, const char *reply) {
     }
     while (o > 0 && detail[o - 1] == ' ') o--;
     detail[o] = 0;
+    {
+        int n = snprintf(detail + o, sizeof(detail) - o, " actor=%s",
+                         admin_last_actor[0] ? admin_last_actor : "unknown");
+        (void)n;
+    }
     (void)mf_audit_core("admin_command", detail);
+    admin_last_actor[0] = 0;
 }
 
 /* Drains one admin connection: execute every complete input line, queue

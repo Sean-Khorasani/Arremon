@@ -9,7 +9,7 @@ A flat file without blocks configures the single implicit site.
 
 Process-wide directives are **global-only**: they are rejected inside
 `server { ... }` with a `path:line` error. These are `workers`,
-`max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
+`max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`, `admin_user`,
 `log_file`, `log_syslog`, `log_redact_query`, `metrics_listen`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
 `pid_file`, `acme_renew_hook`, `module_dir`, `module_trust_dir`,
 `require_signed_modules`, `allow_unsigned_modules`, `module_timeout`,
@@ -38,6 +38,7 @@ directory.
 | `shutdown_grace S` | `10` | Seconds (`0..3600`) the master waits for workers to drain in-flight requests on `SIGTERM`/`SIGINT`/`SIGUSR1`/`quit` before killing them |
 | `admin_listen none\|path` | `/tmp/mfws-admin-<uid>.sock` | Runtime control Unix socket (mode 0600); `none` disables runtime control |
 | `admin_token <secret>` | unset | When set, every admin command must be prefixed with `token <secret> ` (constant-time comparison); the CLI accepts the secret via `MF_ADMIN_TOKEN` instead of argv |
+| `admin_user <name> <token>` | unset | Repeatable named admin identity (max 8; name `[A-Za-z0-9_.-]`, unique). Named tokens are accepted with the same `token <secret>` prefix, checked before the legacy `admin_token`; authenticated commands are audited with `actor=<name>` (legacy token records `actor=legacy`, local/no-auth `actor=local`, failures `actor=unauthenticated`) and tokens are never written to logs or audit records (`-T`/dump-config round-trips auth directives like `admin_token`, so treat its output as sensitive) |
 | `log_file path` | stderr | Append-only access/error log destination |
 | `log_syslog spec` | off | Forward every log line as RFC3164-style syslog datagrams: `unix:/dev/log` (syslog/journald Unix datagram socket) or `udp:<host>:<port>`; `off`/`none` disables. Uses a non-blocking connected datagram socket; requires restart on change. For TLS syslog forwarding send to a local relay (rsyslog/vector/syslog-ng) |
 | `log_redact_query 0\|1` | `1` | Redact request-target query strings in access logs to `?<redacted>` so tokens/passwords in URLs are not logged; set `0` to log raw targets (reloadable) |

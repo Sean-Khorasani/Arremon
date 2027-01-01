@@ -15369,6 +15369,10 @@ static void cfg_commit_pending(PendingReload *p) {
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
+    memcpy(cfg.admin_token, nc->admin_token, sizeof(cfg.admin_token));
+    cfg.admin_user_count = nc->admin_user_count;
+    memcpy(cfg.admin_user_names, nc->admin_user_names, sizeof(cfg.admin_user_names));
+    memcpy(cfg.admin_user_tokens, nc->admin_user_tokens, sizeof(cfg.admin_user_tokens));
     cfg.metrics_listen = nc->metrics_listen;
     cfg.metrics_addr = nc->metrics_addr;
     memcpy(cfg.log_file, nc->log_file, sizeof(cfg.log_file));
@@ -15924,6 +15928,16 @@ static void dump_config(FILE *out, const Config *c) {
         fputs("admin_token ", out);
         dump_quoted(out, c->admin_token);
         fputc('\n', out);
+    }
+    {
+        unsigned aui;
+        for (aui = 0; aui < c->admin_user_count && aui < MF_MAX_ADMIN_USERS; aui++) {
+            fputs("admin_user ", out);
+            dump_quoted(out, c->admin_user_names[aui]);
+            fputc(' ', out);
+            dump_quoted(out, c->admin_user_tokens[aui]);
+            fputc('\n', out);
+        }
     }
     if (c->metrics_listen) {
         char ip[INET6_ADDRSTRLEN];

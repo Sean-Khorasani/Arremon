@@ -144,6 +144,7 @@ void config_defaults(Config *cfg) {
     cfg->metrics_listen = 0;
     cfg->acme_renew_hook[0] = 0;
     cfg->admin_token[0] = 0;
+    cfg->admin_user_count = 0;
     cfg->log_syslog[0] = 0;
     cfg->log_redact_query = 1;
     cfg->log_rotate_size = 0;
@@ -719,7 +720,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
     if (site) {
         static const char *const global_only[] = {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
-            "admin_token", "log_file", "log_syslog", "log_redact_query",
+            "admin_token", "admin_user", "log_file", "log_syslog", "log_redact_query",
             "metrics_listen", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "health_check_path",
@@ -938,6 +939,32 @@ static int apply_directive(Parser *ps, char **words, int n) {
             cfg->metrics_addr = ma;
             cfg->metrics_listen = 1;
         }
+    } else if (!strcmp(words[0], "admin_user")) {
+        /* Named admin socket identities: admin_user <name> <token>. */
+        unsigned ui;
+        size_t ti;
+        REQUIRE(3);
+        if (strlen(words[1]) >= sizeof(cfg->admin_user_names[0]) ||
+            strlen(words[2]) >= sizeof(cfg->admin_user_tokens[0]) ||
+            cfg->admin_user_count >= MF_MAX_ADMIN_USERS)
+            BAD_VALUE();
+        for (ti = 0; words[1][ti]; ti++)
+            if (!((words[1][ti] >= 'a' && words[1][ti] <= 'z') ||
+                  (words[1][ti] >= 'A' && words[1][ti] <= 'Z') ||
+                  (words[1][ti] >= '0' && words[1][ti] <= '9') ||
+                  words[1][ti] == '_' || words[1][ti] == '-' || words[1][ti] == '.'))
+                BAD_VALUE();
+        for (ti = 0; words[2][ti]; ti++)
+            if ((unsigned char)words[2][ti] < 0x20 || words[2][ti] == 0x7f)
+                BAD_VALUE();
+        for (ui = 0; ui < cfg->admin_user_count; ui++)
+            if (!strcmp(cfg->admin_user_names[ui], words[1]))
+                return parser_fail_at(ps, ps->line_no, "duplicate admin_user name: %s", words[1]);
+        snprintf(cfg->admin_user_names[cfg->admin_user_count],
+                 sizeof(cfg->admin_user_names[0]), "%s", words[1]);
+        snprintf(cfg->admin_user_tokens[cfg->admin_user_count],
+                 sizeof(cfg->admin_user_tokens[0]), "%s", words[2]);
+        cfg->admin_user_count++;
     } else if (!strcmp(words[0], "log_file")) {
         /* Global scope: append-only log destination (default stderr). */
         if (site) return parser_fail_at(ps, ps->line_no,

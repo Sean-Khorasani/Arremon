@@ -345,6 +345,10 @@ typedef struct {
     int log_redact_query;         /* 1 = redact request-target query strings */
     char acme_renew_hook[MF_PATH_LEN]; /* command to run on cert renewal */
     char admin_token[128];        /* optional admin socket auth token */
+#define MF_MAX_ADMIN_USERS 8
+    unsigned admin_user_count;    /* named admin socket identities */
+    char admin_user_names[MF_MAX_ADMIN_USERS][64];
+    char admin_user_tokens[MF_MAX_ADMIN_USERS][128];
     size_t log_rotate_size;       /* 0 = disabled */
     unsigned log_rotate_count;   /* number of rotated backups */
     /* Upstream health probing (global; shared by every proxy backend). */

@@ -130,6 +130,7 @@ def main():
     audit = os.path.join(tmp, 'audit.jsonl')
     port = free_port()
     token = 'audit-secret-token-value'
+    named_token = 'named-admin-secret-value'
     conf = os.path.join(tmp, 'arremon.conf')
     tls_port = None
     openssl = ('/usr/bin/openssl' if os.path.exists('/usr/bin/openssl')
@@ -158,6 +159,7 @@ def main():
     conf_text = '''workers 1
 admin_listen %s
 admin_token %s
+admin_user ops %s
 audit_log %s
 core_audit 1
 log_level error
@@ -168,7 +170,7 @@ server {
     api_key auditkey audit-key-secret
     metrics_path /metrics
 }
-%s''' % (sock, token, audit, port, tmp, tls_block)
+%s''' % (sock, token, named_token, audit, port, tmp, tls_block)
     with open(conf, 'w') as f:
         f.write(conf_text)
     p = subprocess.Popen([WS, conf], stdout=subprocess.PIPE,
@@ -194,7 +196,25 @@ server {
                              stderr=subprocess.DEVNULL).returncode
         check('core audit: dump-config round-trips audit_log and core_audit',
               rc == 0 and vrc == 0 and 'core_audit 1' in dumped and
-              'audit_log' in dumped, 'rc=%d vrc=%d' % (rc, vrc))
+              'audit_log' in dumped and 'admin_user ops' in dumped,
+              'rc=%d vrc=%d' % (rc, vrc))
+        bad_conf = os.path.join(tmp, 'bad-admin-user.conf')
+        with open(bad_conf, 'w') as f:
+            f.write('listen 127.0.0.1:%d\nroot %s\nadmin_user a x\n'
+                    'admin_user a y\n' % (free_port(), tmp))
+        brc = subprocess.run([WS, '-t', bad_conf],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).returncode
+        bad_conf2 = os.path.join(tmp, 'bad-admin-user-block.conf')
+        with open(bad_conf2, 'w') as f:
+            f.write('listen 127.0.0.1:%d\nroot %s\nserver {\n'
+                    '    listen 127.0.0.1:%d\n    root %s\n'
+                    '    admin_user a x\n}\n' % (free_port(), tmp, free_port(), tmp))
+        brc2 = subprocess.run([WS, '-t', bad_conf2],
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode
+        check('core audit: duplicate or block-scoped admin_user rejected',
+              brc != 0 and brc2 != 0, 'rc=%d,%d' % (brc, brc2))
 
         # Missing / wrong token -> denied and audited without the secret.
         r1 = admin_cmd(sock, 'ping')
@@ -205,13 +225,18 @@ server {
         r6 = admin_cmd(sock, 'token %s module list' % token)
         r7 = admin_cmd(sock, 'token %s bogus-verb' % token)
         r8 = admin_cmd(sock, 'token %s reload %s' % (token, conf))
+        r9 = admin_cmd(sock, 'token %s pause 0' % named_token)
+        r10 = admin_cmd(sock, 'token %s resume 0' % named_token)
+        r11 = admin_cmd(sock, 'token wrong-named-secret resume 0')
         check('core audit: admin token enforced',
               r1.startswith('ERR auth required') and
               r2.startswith('ERR auth failed') and
               r3.startswith('OK') and r4.startswith('OK') and
               r5.startswith('OK') and 'no modules loaded' in r6 and
-              r7.startswith('ERR') and r8.startswith('OK config reloaded'),
-              'replies=%r' % ([r1, r2, r3, r4, r5, r6, r7, r8],))
+              r7.startswith('ERR') and r8.startswith('OK config reloaded') and
+              r9.startswith('OK') and r10.startswith('OK') and
+              r11.startswith('ERR auth failed'),
+              'replies=%r' % ([r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11],))
 
         # Give the admin thread a moment to append the final records.
         time.sleep(0.2)
@@ -221,7 +246,9 @@ server {
               len(lines) >= 8, 'lines=%d' % len(lines))
         check('core audit: admin secret never persisted',
               token.encode() not in raw and
-              b'wrong-secret-value' not in raw)
+              named_token.encode() not in raw and
+              b'wrong-secret-value' not in raw and
+              b'wrong-named-secret' not in raw)
         events = []
         for ln in lines:
             try:
@@ -240,6 +267,14 @@ server {
               any(d.startswith('result=error command=bogus-verb') for d in details) and
               any(d.startswith('result=error command=ping') for d in details),
               repr(details[:8]))
+        check('core audit: admin identities recorded without secrets',
+              any(d.startswith('result=ok command=pause 0') and
+                  d.endswith(' actor=legacy') for d in details) and
+              any(d.startswith('result=ok command=pause 0') and
+                  d.endswith(' actor=ops') for d in details) and
+              any(d.startswith('result=error command=ping') and
+                  d.endswith(' actor=unauthenticated') for d in details) and
+              repr(details[:12]))
 
         # Gateway auth failures: metrics count every request, core audit
         # records carry request context and rate-limit bursts with suppressed=.
