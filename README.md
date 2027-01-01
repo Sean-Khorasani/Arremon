@@ -64,10 +64,16 @@ make modules
 Other build variants:
 
 ```sh
-make TLS_BACKEND=openssl                         # system OpenSSL
-make TLS_BACKEND=openssl OPENSSL_PREFIX=/path    # custom OpenSSL (4.x for QUIC/ECH/zlib)
-./arremon --tls-features                         # print backend capabilities
+make TLS_BACKEND=openssl                         # system OpenSSL (production TLS profile)
+make TLS_BACKEND=openssl OPENSSL_PREFIX=/path    # custom OpenSSL (3.5+/4.x for QUIC/ECH/ML-KEM/HSM)
+./arremon --tls-features                         # print actual backend capabilities
 ```
+
+For internet-facing/production edge deployments (HTTP/3, OCSP stapling, ECH,
+ML-KEM/ML-DSA, kTLS, PKCS#11/HSM keys), build the OpenSSL profile; the default
+vendored mbedTLS build is the minimal self-contained option. See
+[`docs/TLS_PROFILES.md`](docs/TLS_PROFILES.md) for the capability matrix,
+OpenSSL 3.5+/4.x quick start, FIPS/HSM guidance and Docker caveats.
 
 The core binary runs without modules. Optional native modules are loaded from
 `module_dir` only when referenced by a `module <name> { ... }` configuration

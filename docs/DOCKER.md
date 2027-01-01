@@ -11,6 +11,12 @@ stage. No host C toolchain is required.
 | Full modules | [`Dockerfile.full`](../Dockerfile.full) | Core + all first-party native modules, manifests, public headers (`include/arremon/`), `MF_MODULE_DIR` pre-set | `8080` |
 | LLM/MCP guardrail lab | [`Dockerfile.llm-guard`](../Dockerfile.llm-guard) | Core + `llm_guard` module + deterministic mock OpenAI/MCP backend + dashboard | `8100` enforce, `8101` observe, `8102` direct |
 
+All three Dockerfiles build the minimal static mbedTLS core for evaluation and
+module labs. For production TLS capabilities (HTTP/3/QUIC, ECH, OCSP stapling,
+ML-KEM/ML-DSA groups, PKCS#11/HSM external keys, kTLS), use the OpenSSL profile
+described in [`TLS_PROFILES.md`](TLS_PROFILES.md) and the release `system-openssl`
+or pinned-prefix variant, not the default minimal image.
+
 ## Quick start
 
 ```sh
