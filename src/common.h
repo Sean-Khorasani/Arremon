@@ -348,6 +348,8 @@ typedef struct {
     unsigned health_failures;    /* consecutive probe failures to mark down */
     unsigned health_cooldown;    /* seconds an upstream stays marked down */
     char health_probe_path[MF_PATH_LEN]; /* HTTP probe path; "" = TCP connect */
+    unsigned passive_failures;   /* passive 5xx/connect failures to eject; 0 = off */
+    unsigned passive_cooldown;   /* seconds a passively ejected upstream stays down */
     /* Upstream TLS client policy for https:// proxy routes (global). */
     int proxy_tls_verify;         /* 1 = verify peer cert/hostname (default) */
     char proxy_tls_ca[MF_PATH_LEN]; /* optional PEM CA bundle ("" = system) */

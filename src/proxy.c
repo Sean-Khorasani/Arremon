@@ -81,7 +81,7 @@ static int proxy_random_bytes(unsigned char *buf, size_t len) {
 #define PROXY_HEALTH_MAX 64
 #define PROXY_HEALTH_FAIL_DEFAULT 8
 #define PROXY_HEALTH_COOLDOWN_DEFAULT 10
-typedef struct { Address addr; int failures; uint64_t down_until; int used; int tls; } ProxyHealth;
+typedef struct { Address addr; int failures; int passive_failures; uint64_t down_until; int used; int tls; } ProxyHealth;
 static ProxyHealth proxy_health[PROXY_HEALTH_MAX];
 /* Shared between the worker event loop and the background probe thread. */
 static pthread_mutex_t proxy_health_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -97,6 +97,7 @@ static ProxyHealth *proxy_health_of_locked(const Address *a) {
             proxy_health[i].used = 1;
             proxy_health[i].addr = *a;
             proxy_health[i].failures = 0;
+            proxy_health[i].passive_failures = 0;
             proxy_health[i].down_until = 0;
             return &proxy_health[i];
         }
@@ -125,6 +126,7 @@ static int proxy_health_is_down(const Address *a) {
         if (h->down_until && proxy_now_ms() >= h->down_until) {
             h->down_until = 0;
             h->failures = 0;
+            h->passive_failures = 0;
         }
     }
     pthread_mutex_unlock(&proxy_health_mu);
@@ -143,6 +145,26 @@ static void proxy_health_fail(const Address *a) {
                                            : PROXY_HEALTH_COOLDOWN_DEFAULT) *
                 1000ull;
         h->failures = 0;
+        h->passive_failures = 0;
+    }
+    pthread_mutex_unlock(&proxy_health_mu);
+}
+
+/* Passive outlier ejection: count observed upstream failures (5xx responses
+ * and exhausted connect failures) and mark the target down for the passive
+ * cooldown once the configured threshold is reached. Disabled when
+ * proxy_passive_failures is 0. */
+static void proxy_health_passive_fail(const Address *a) {
+    ProxyHealth *h;
+    unsigned threshold = cfg.passive_failures;
+    if (!a || !threshold) return;
+    pthread_mutex_lock(&proxy_health_mu);
+    h = proxy_health_of_locked(a);
+    if (h && ++h->passive_failures >= (int)threshold) {
+        unsigned cooldown = cfg.passive_cooldown ? cfg.passive_cooldown : 30u;
+        h->down_until = proxy_now_ms() + (uint64_t)cooldown * 1000ull;
+        h->passive_failures = 0;
+        h->failures = 0;
     }
     pthread_mutex_unlock(&proxy_health_mu);
 }
@@ -151,7 +173,7 @@ static void proxy_health_ok(const Address *a) {
     ProxyHealth *h;
     pthread_mutex_lock(&proxy_health_mu);
     h = proxy_health_of_locked(a);
-    if (h) { h->failures = 0; h->down_until = 0; }
+    if (h) { h->failures = 0; h->passive_failures = 0; h->down_until = 0; }
     pthread_mutex_unlock(&proxy_health_mu);
 }
 
@@ -498,6 +520,7 @@ typedef struct Proxy {
     int from_pool;     /* current fd came from the keep-alive pool */
     int retried;       /* stale pooled connection already retried */
     int retryable;     /* idempotent fully-buffered request may switch upstream */
+    int passive_failed;/* upstream returned 5xx; counted for passive ejection */
     Address retry_addrs[MF_MAX_ROUTE_UPSTREAMS]; /* route pool candidates for failover retry */
     unsigned retry_count;
     unsigned retry_tried; /* bitmask of attempted candidate indexes */
@@ -599,7 +622,10 @@ static void finish(Proxy *p, int status) {
         return;
     }
     p->status = 0;
-    proxy_health_ok(&p->address);
+    if (p->passive_failed)
+        p->passive_failed = 0;
+    else
+        proxy_health_ok(&p->address);
     if (p->streaming) return; /* head and body were sent straight to client */
     /* Re-frame for the client: accurate Content-Length (the body is fully
      * buffered) plus the connection policy the client requested, then the
@@ -769,6 +795,10 @@ static void parse_headers(Proxy *p) {
     }
     p->headers_done = 1;
     p->status = parse_status(p->recv.data, (size_t)end);
+    if (p->status >= 500 && p->status <= 599) {
+        p->passive_failed = 1;
+        proxy_health_passive_fail(&p->address);
+    }
     {
         HttpRequest probe;
         HttpHeaderIter iter;
@@ -1455,6 +1485,7 @@ Backend *backend_create_proxy(const Route *route,
             p->fd = connect_backend(&p->address);
             if (p->fd >= 0) break;
             proxy_health_fail(&p->address);
+            proxy_health_passive_fail(&p->address);
             if (!p->retryable || proxy_retry_select(p, &next) != 0) {
                 proxy_destroy(p);
                 return NULL;
@@ -1477,6 +1508,7 @@ static int proxy_try_retry(Proxy *p) {
         if (proxy_retry_select(p, &next) != 0) return -1;
         p->retried = 1;
         proxy_health_fail(&p->address);
+        proxy_health_passive_fail(&p->address);
         if (p->lb_tracked) {
             proxy_lb_delta(&p->address, -1);
             proxy_lb_delta(&next, 1);

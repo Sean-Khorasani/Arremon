@@ -1626,6 +1626,97 @@ server {
                 pass
 
 
+def scenario_proxy_passive_health(tmp):
+    """Passive outlier ejection marks a 5xx upstream down after N failures."""
+    state = {'healthy': False, 'hits': 0}
+    lock = threading.Lock()
+
+    class BadHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            with lock:
+                state['hits'] += 1
+                bad = not state['healthy']
+            body = b'bad-upstream' if bad else b'healthy-again'
+            self.send_response(500 if bad else 200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    class GoodHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = b'good-200'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    bad_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), BadHandler)
+    good_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), GoodHandler)
+    threading.Thread(target=bad_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=good_srv.serve_forever, daemon=True).start()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+health_check_interval 0
+proxy_passive_failures 2
+proxy_passive_cooldown 1
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy /api 127.0.0.1:%d
+}
+''' % (port, tmp, bad_srv.server_port, good_srv.server_port)
+    proc = start(conf, name='passive-health')
+    try:
+        if not wait_port(port):
+            bad('passive health: server did not start')
+            return
+        # Round-robin starts at the bad upstream: request 1 -> 500 (fail 1),
+        # request 2 -> good 200, request 3 -> 500 (fail 2 -> eject), then all
+        # subsequent requests skip the bad target during cooldown.
+        codes = [http1(port, '/api/x').status for _ in range(5)]
+        with lock:
+            ejected_hits = state['hits']
+        check('passive health: 5xx outlier ejected and skipped after threshold',
+              codes == [500, 200, 500, 200, 200] and ejected_hits == 2,
+              'codes=%r hits=%r' % (codes, ejected_hits))
+        # After cooldown the target is retried and serves healthy traffic again.
+        with lock:
+            state['healthy'] = True
+        time.sleep(1.2)
+        after = [http1(port, '/api/x').status for _ in range(4)]
+        with lock:
+            recovered_hits = state['hits']
+        check('passive health: cooldown expiry retries ejected upstream',
+              all(code == 200 for code in after) and recovered_hits > ejected_hits,
+              'codes=%r hits=%r->%r' % (after, ejected_hits, recovered_hits))
+    finally:
+        stop(proc)
+        bad_srv.shutdown(); bad_srv.server_close()
+        good_srv.shutdown(); good_srv.server_close()
+    dump_path = os.path.join(tmp, 'passive-dump.conf')
+    with open(dump_path, 'w') as f:
+        rc = subprocess.run([WS, '-T', os.path.join(TMPDIR, 'passive-health.conf')],
+                            stdout=f, stderr=subprocess.DEVNULL).returncode
+    with open(dump_path) as f:
+        dumped = f.read()
+    vrc = subprocess.run([WS, '-t', dump_path],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('passive health: dump-config round-trips passive directives',
+          rc == 0 and vrc == 0 and
+          'proxy_passive_failures 2' in dumped and
+          'proxy_passive_cooldown 1' in dumped,
+          'rc=%d vrc=%d dumped=%r' % (rc, vrc, dumped[:160]))
+
+
 def scenario_route_limits_metrics(tmp):
     # Per-client route_rate_limit buckets with Retry-After, plus latency
     # histogram and per-route series on metrics_path.
@@ -2260,6 +2351,7 @@ def main():
         scenario_upstream_pool,
         scenario_proxy_health_http,
         scenario_proxy_retry,
+        scenario_proxy_passive_health,
         scenario_route_limits_metrics,
         scenario_proxy_cache,
         scenario_tls_metrics,

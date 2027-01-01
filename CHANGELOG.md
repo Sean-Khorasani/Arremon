@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Passive outlier ejection for proxy upstreams: global
+  `proxy_passive_failures <n>` (default 0 disabled) and
+  `proxy_passive_cooldown <seconds>` (default 30) count observed 5xx
+  responses and exhausted connect failures per target; reaching the
+  threshold marks the target down for the cooldown so pool selection and
+  retries skip it until expiry. Directives are global-only, validated,
+  copied on reload and round-tripped by dump-config; `session_features_probe`
+  covers ejection/failover, skip behavior, cooldown recovery and config
+  round-trip. Docs updated.
 - Added `Dockerfile.openssl` and `docker-compose.openssl.yml` for the OpenSSL
   production profile: Debian trixie builder/runtime with OpenSSL 3.5.x, all
   first-party modules (including `pkcs11`) and headers, QUIC/ML-DSA/OCSP/kTLS

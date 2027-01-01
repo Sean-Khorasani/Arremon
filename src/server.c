@@ -15120,6 +15120,8 @@ static void cfg_commit_pending(PendingReload *p) {
     memcpy(cfg.chroot_dir, nc->chroot_dir, sizeof(cfg.chroot_dir));
     memcpy(cfg.pid_file, nc->pid_file, sizeof(cfg.pid_file));
     memcpy(cfg.health_probe_path, nc->health_probe_path, sizeof(cfg.health_probe_path));
+    cfg.passive_failures = nc->passive_failures;
+    cfg.passive_cooldown = nc->passive_cooldown;
     for (unsigned i = 0; i < old_count; i++) cfg.sites[i] = nc->sites[i];
     cfg.site_count = nc->site_count;
     cfg.site_implicit = nc->site_implicit;
@@ -15673,6 +15675,8 @@ static void dump_config(FILE *out, const Config *c) {
     fprintf(out, "health_check_interval %u\n", c->health_interval);
     fprintf(out, "health_check_failures %u\n", c->health_failures);
     fprintf(out, "health_check_cooldown %u\n", c->health_cooldown);
+    fprintf(out, "proxy_passive_failures %u\n", c->passive_failures);
+    fprintf(out, "proxy_passive_cooldown %u\n", c->passive_cooldown);
     if (c->health_probe_path[0])
         fprintf(out, "health_check_path %s\n", c->health_probe_path);
     if (c->tls_handshake_offload == 0)

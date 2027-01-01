@@ -148,6 +148,8 @@ void config_defaults(Config *cfg) {
     cfg->health_interval = 5;
     cfg->health_failures = 8;
     cfg->health_cooldown = 10;
+    cfg->passive_failures = 0; /* passive outlier ejection opt-in */
+    cfg->passive_cooldown = 30;
     cfg->proxy_tls_verify = 1;
     cfg->proxy_tls_ca[0] = 0;
     cfg->proxy_tls_client_cert[0] = 0;
@@ -709,7 +711,9 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
             "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
-            "health_check_cooldown", "health_check_path", "proxy_tls_verify", "proxy_tls_ca",
+            "health_check_cooldown", "health_check_path",
+            "proxy_passive_failures", "proxy_passive_cooldown",
+            "proxy_tls_verify", "proxy_tls_ca",
             "proxy_tls_client_cert", "proxy_tls_client_key",
             "lb_policy", "cache_store", "cache_policy", "session_store",
             "module_dir",
@@ -762,6 +766,13 @@ static int apply_directive(Parser *ps, char **words, int n) {
             if ((unsigned char)*hp <= 0x20 || (unsigned char)*hp >= 0x7f)
                 BAD_VALUE();
         snprintf(cfg->health_probe_path, sizeof(cfg->health_probe_path), "%s", words[1]);
+    } else if (!strcmp(words[0], "proxy_passive_failures")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 100, &cfg->passive_failures)) BAD_VALUE();
+    } else if (!strcmp(words[0], "proxy_passive_cooldown")) {
+        REQUIRE(2);
+        if (parse_uint(words[1], 3600, &cfg->passive_cooldown) ||
+            !cfg->passive_cooldown) BAD_VALUE();
     } else if (!strcmp(words[0], "proxy_tls_verify")) {
         unsigned v;
         REQUIRE(2);
