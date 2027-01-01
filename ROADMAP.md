@@ -1,7 +1,18 @@
 # Arremon Roadmap
 
 This roadmap is directional, not a promise of dates. Priorities may change
-based on security, user feedback and maintainer capacity.
+based on security, user feedback and maintainer capacity. Owners are the
+maintainer roles listed in [`MAINTAINERS.md`](MAINTAINERS.md); milestones are
+reviewed each minor release (see [`SUPPORT.md`](SUPPORT.md) for support and
+backport policy).
+
+## Milestones
+
+| Milestone | Themes / workstreams | Owner | Status |
+|---|---|---|---|
+| 0.8.x | Arremon rename, `llm_guard` + lab, website/docs/papers, Docker/Compose, packaging recipes | Lead maintainer | Shipped (current line) |
+| Next minor (0.9) | Signed multi-arch release automation, OpenSSL/FIPS/HSM runbooks, observability/OTel expansion, enterprise/Janus integration docs, trusted-proxy hardening | Lead maintainer | In progress |
+| 1.0 readiness | Stable config/ABI compatibility, full install/upgrade matrix, published security review, second release reviewer/signer, LTS support policy | Lead maintainer + reviewers | Planned |
 
 ## Current: 0.8.x (Arremon rename + LLM/MCP guardrail)
 

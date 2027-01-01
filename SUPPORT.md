@@ -46,3 +46,25 @@ output.
 No commercial support is offered by the project. Community support is
 best-effort; do not share credentials, private keys or customer data in
 issues or discussions.
+
+## Support policy and release lifecycle
+
+- **Supported release line:** the latest minor release line (currently the
+  `0.8.x` Arremon series) is the supported line; older minor lines are not
+  maintained. See [`CHANGELOG.md`](CHANGELOG.md) and the latest GitHub release.
+- **Security fixes:** confirmed vulnerabilities in the supported line are
+  fixed in a patch release as maintainer capacity allows, and publicly
+  disclosed after a fix is available (see [`SECURITY.md`](SECURITY.md)).
+  Critical fixes may be backported to the newest patch release at the
+  maintainer's discretion.
+- **No SLA/LTS:** no response-time SLA, guaranteed backport window or formal
+  LTS program is currently offered. Operators needing extended support should
+  pin a tested release, track advisories, and be prepared to upgrade or
+  backport patches themselves under Apache-2.0.
+- **Compatibility:** the core CLI/config aims for backward compatibility within
+  a minor line; native module ABI rules are documented in
+  [`docs/ABI.md`](docs/ABI.md). Breaking changes are called out in the
+  changelog.
+- **Release signing:** release checksums are keyless-signed with cosign and
+  build provenance is attached; a second human release signer/reviewer is
+  desired for 1.0 (tracked in [`ROADMAP.md`](ROADMAP.md)).

@@ -255,11 +255,13 @@ with a README, configuration and start/stop scripts. Recommended entry points:
 [`pkcs11-hsm`](examples/pkcs11-hsm/README.md) and
 [`tls_pq_demo`](examples/tls_pq_demo/README.md).
 
-The 13 tested cookbook guides under [`docs/tutorials/`](docs/tutorials/)
+The 14 tested cookbook guides under [`docs/tutorials/`](docs/tutorials/)
 cover static VPS deployment, fronting Python/Go/Node apps, reverse proxy for
 Node/Python/Ruby/PHP, Docker Compose, TLS/ACME, PKCS#11 HSMs, WAF
 (ModSecurity/Coraza), WebSocket/SSE/HTTP3, WASM filters, LLM/MCP guardrails,
-systemd operations, Kubernetes basics and an nginx migration cheatsheet.
+systemd operations, Kubernetes basics, fronting Janus CryptoBOM with Arremon
+and an nginx migration cheatsheet. For enterprise/multi-tenant topology,
+TLS/HSM and operations guidance see [`docs/ENTERPRISE.md`](docs/ENTERPRISE.md).
 Examples and some lab apps are intentionally synthetic/vulnerable teaching
 material — never expose them to untrusted networks.
 

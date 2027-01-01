@@ -1,5 +1,19 @@
 # Release Notes
 
+## Unreleased
+
+- Added tenant-aware trusted-proxy client IP resolution (`trusted_proxies`,
+  `real_ip_header`) with upstream forwarding-header overwrite semantics,
+  documented in `docs/CONFIG.md`.
+- Added production TLS profile documentation (`docs/TLS_PROFILES.md`),
+  enterprise/multi-tenant edge handbook (`docs/ENTERPRISE.md`) and the
+  Janus CryptoBOM integration tutorial (`docs/tutorials/janus-crypto-bom-edge.md`).
+- Added tag-driven multi-arch release workflow with provenance attestations
+  and cosign-signed checksums; the Janus example renders the Linux agent config
+  against a `command_signing_key_file` instead of embedding the shared key.
+- Documented support/lifecycle policy and roadmap milestones/owners; added
+  `scripts/trusted_proxy_probe.py` and wired it into the test suite.
+
 ## 0.8.1
 
 ### Project renamed to Arremon
