@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build and smoke-test Arremon container images locally.
-# Usage: sh scripts/docker_smoke.sh [minimal|full|llm-guard|all]
+# Usage: sh scripts/docker_smoke.sh [minimal|full|llm-guard|openssl|all]
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -132,6 +132,61 @@ EOF
     echo "  module load OK: waf blocked /blocked with 403"
     docker rm -f "$cname" >/dev/null 2>&1 || true
 fi
+if [ "$WHICH" = "all" ] || [ "$WHICH" = "openssl" ]; then
+    echo "== openssl production image =="
+    img="$TAG_PREFIX-openssl"
+    docker build -t "$img" -f Dockerfile.openssl .
+    check_image "$img" arremon-smoke-openssl "$(free_port)" full
+    feats=$(docker run --rm --entrypoint /usr/local/bin/arremon "$img" --tls-features)
+    echo "  tls features: $feats"
+    printf '%s' "$feats" | grep -q 'backend=OpenSSL' || { echo "openssl image did not report OpenSSL backend: $feats" >&2; exit 1; }
+    printf '%s' "$feats" | grep -q 'quic_tls=1' || { echo "openssl image lacks QUIC TLS support: $feats" >&2; exit 1; }
+    printf '%s' "$feats" | grep -q 'mldsa=1' || { echo "openssl image lacks ML-DSA support: $feats" >&2; exit 1; }
+    docker run --rm --entrypoint sh "$img" -c 'test -f /usr/local/lib/arremon/modules/libarremon_mod_pkcs11.so && test -f /usr/local/lib/arremon/modules/libarremon_mod_pkcs11.so.manifest' || {
+        echo "openssl image missing pkcs11 module or manifest" >&2; exit 1;
+    }
+    # TLS 1.3 handshake with a mounted certificate/key verifies the runtime
+    # OpenSSL libraries and cert loading in the read-only image.
+    command -v openssl >/dev/null 2>&1 || { echo "openssl CLI required for openssl image TLS smoke" >&2; exit 1; }
+    OPENSSL_CONF=/dev/null openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$TMP/openssl-tls.key" -out "$TMP/openssl-tls.crt" \
+        -days 1 -subj "/CN=localhost" >/dev/null 2>&1
+    chmod 644 "$TMP/openssl-tls.key" "$TMP/openssl-tls.crt"
+    cat > "$TMP/openssl-tls.conf" <<'EOF'
+workers 1
+admin_listen /tmp/admin.sock
+server {
+    listen 0.0.0.0:8080
+    tls_listen 0.0.0.0:8443
+    tls_cert /etc/arremon/tls.crt
+    tls_key /etc/arremon/tls.key
+    root /etc/arremon/static
+}
+EOF
+    pe=$(free_port)
+    cname=arremon-smoke-openssl-tls
+    docker run -d --name "$cname" --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+        --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
+        --security-opt no-new-privileges:true --cap-drop ALL \
+        -v "$TMP/openssl-tls.conf:/etc/arremon/openssl-tls.conf:ro" \
+        -v "$TMP/openssl-tls.crt:/etc/arremon/tls.crt:ro" \
+        -v "$TMP/openssl-tls.key:/etc/arremon/tls.key:ro" \
+        --entrypoint /usr/local/bin/arremon \
+        -p "127.0.0.1:$pe:8443" "$img" /etc/arremon/openssl-tls.conf >/dev/null
+    NAMES="$NAMES $cname"
+    ok=0; i=0
+    while [ "$i" -lt 100 ]; do
+        if curl -kfsS --max-time 1 --noproxy '*' "https://127.0.0.1:$pe/" >/dev/null 2>&1; then ok=1; break; fi
+        if ! docker inspect -f '{{.State.Running}}' "$cname" 2>/dev/null | grep -q true; then break; fi
+        i=$((i + 1)); sleep 0.1
+    done
+    [ "$ok" = 1 ] || { echo "openssl image HTTPS server failed" >&2; docker logs "$cname" >&2 || true; exit 1; }
+    tls_body=$(curl -kfsS --max-time 2 --noproxy '*' --tlsv1.3 --tls-max 1.3 "https://127.0.0.1:$pe/")
+    printf '%s' "$tls_body" | grep -qi 'Arremon' || { echo "openssl image TLS response missing Arremon page" >&2; exit 1; }
+    echo "  openssl HTTPS TLS 1.3 smoke OK"
+    docker rm -f "$cname" >/dev/null 2>&1 || true
+fi
 if [ "$WHICH" = "all" ] || [ "$WHICH" = "llm-guard" ]; then
     echo "== llm-guard image =="
     img="$TAG_PREFIX-llm-guard"
@@ -179,7 +234,7 @@ if [ "$WHICH" = "all" ] || [ "$WHICH" = "llm-guard" ]; then
 fi
 
 # Compose syntax validation
-for f in docker-compose.yml docker-compose.full.yml docker-compose.llm-guard.yml; do
+for f in docker-compose.yml docker-compose.full.yml docker-compose.llm-guard.yml docker-compose.openssl.yml; do
     if docker compose version >/dev/null 2>&1; then
         docker compose -f "$f" config --quiet
     fi

@@ -60,11 +60,28 @@ Production configuration checklist:
 ## Docker and release notes
 
 The default `Dockerfile` and `Dockerfile.full` images build the minimal static
-**mbedTLS** core for small, self-contained demos and module labs. They are not a
-substitute for the OpenSSL production profile above when HTTP/3, ECH, OCSP
-stapling, kTLS or HSM-backed TLS keys are required. Build a custom image from
-your approved OpenSSL 3.5+/4.x base or mount the `system-openssl` release
-variant with its shared libraries.
+**mbedTLS** core for small, self-contained demos and module labs.
+
+For production containers use
+[`Dockerfile.openssl`](../Dockerfile.openssl) (`-openssl` GHCR tags): it builds
+on Debian trixie with OpenSSL 3.5.x, installs all first-party modules including
+`pkcs11`, and advertises `quic_tls=1`, `mldsa=1`, `mtls=1`, `early_data=1`,
+`ktls=1` and `offload=1` from `--tls-features`. ECH and zlib certificate
+compression require an OpenSSL 4.x/custom base or the release
+`system-openssl`/pinned-prefix variant; verify with `arremon --tls-features`
+before rollout.
+
+```sh
+docker build -f Dockerfile.openssl -t arremon:x.y.z-openssl .
+docker run --rm --entrypoint /usr/local/bin/arremon arremon:x.y.z-openssl --tls-features
+sh scripts/docker_smoke.sh openssl
+```
+
+The [Docker guide](DOCKER.md#openssl-production-image-and-hsm-runbook) includes
+the container HSM/PKCS#11 runbook (read-only library/cert mounts, `pin_file`,
+OCSP/CRL/kTLS configuration) and verification commands. HSM crypto-provider
+and external-key TLS handshakes are also exercised by `test/module_probe.py`
+with SoftHSM2 in CI.
 
 Release script variants are labelled by backend/version in each variant's
 `README.md`; run `scripts/verify_release.sh` or compare `SHA256SUMS` before

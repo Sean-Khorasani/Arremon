@@ -51,7 +51,7 @@ jobs:
           expect("packaging/alpine/APKBUILD", f"pkgver={ver}")
           expect("packaging/nix/default.nix", f'version = "{ver}"')
           expect("packaging/snap/snapcraft.yaml", f"version: '{ver}'")
-          for df in ("Dockerfile", "Dockerfile.full", "Dockerfile.llm-guard"):
+          for df in ("Dockerfile", "Dockerfile.full", "Dockerfile.llm-guard", "Dockerfile.openssl"):
               expect(df, 'ARG VERSION=dev')
               expect(df, 'org.opencontainers.image.version="${VERSION}"')
           expect(".github/workflows/docker.yml", "steps.version.outputs.version")

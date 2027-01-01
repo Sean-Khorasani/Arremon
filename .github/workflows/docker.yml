@@ -34,6 +34,9 @@ jobs:
           - name: llm-guard
             dockerfile: Dockerfile.llm-guard
             suffix: "-llm-guard"
+          - name: openssl
+            dockerfile: Dockerfile.openssl
+            suffix: "-openssl"
     steps:
       - uses: actions/checkout@v4
 
@@ -93,7 +96,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-      - name: Smoke test minimal/full images (amd64)
+      - name: Smoke test built images (amd64)
         if: matrix.name != 'llm-guard' && github.event_name != 'push'
         run: |
           IMG="arremon-ci-${{ matrix.name }}:test"
@@ -102,6 +105,10 @@ jobs:
           docker run --rm --entrypoint /usr/local/bin/arremon "$IMG" --version | grep "arremon $V"
           if [ "${{ matrix.name }}" = "full" ]; then
             docker run --rm --entrypoint sh "$IMG" -c 'test -f /usr/local/lib/arremon/modules/libarremon_mod_waf.so && test -f /usr/local/include/arremon/module.h'
+          fi
+          if [ "${{ matrix.name }}" = "openssl" ]; then
+            docker run --rm --entrypoint /usr/local/bin/arremon "$IMG" --tls-features | grep -q 'backend=OpenSSL'
+            docker run --rm --entrypoint sh "$IMG" -c 'test -f /usr/local/lib/arremon/modules/libarremon_mod_pkcs11.so && test -f /usr/local/include/arremon/module.h'
           fi
 
   smoke:

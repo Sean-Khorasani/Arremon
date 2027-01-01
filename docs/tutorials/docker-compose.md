@@ -27,6 +27,11 @@ The repository provides multi-stage Dockerfiles in the root:
   `/usr/local/lib/arremon/modules/` and public headers to
   `/usr/local/include/arremon/`, and sets
   `MF_MODULE_DIR=/usr/local/lib/arremon/modules`.
+- [`Dockerfile.openssl`](../../Dockerfile.openssl) — OpenSSL production image
+  on Debian trixie (OpenSSL 3.5+): core linked to system OpenSSL, all
+  first-party modules (including `pkcs11`) and headers, for QUIC/HTTP/3,
+  OCSP stapling, ML-DSA, kTLS and HSM-backed TLS keys. The build asserts
+  `--tls-features` reports `backend=OpenSSL`, `quic_tls=1` and `mldsa=1`.
 - [`Dockerfile.llm-guard`](../../Dockerfile.llm-guard) — LLM/MCP guardrail lab
   image used by the guardrail Compose file; it packages the enforce/observe/
   direct listeners, `llm_guard` module and mock backend.
@@ -42,8 +47,9 @@ build or run (or use `latest`).
 docker build -t arremon:x.y.z -f Dockerfile .
 docker build -t arremon:x.y.z-full -f Dockerfile.full .
 docker build -t arremon:x.y.z-llm-guard -f Dockerfile.llm-guard .
+docker build -t arremon:x.y.z-openssl -f Dockerfile.openssl .
 
-# Optional repository smoke test for all three images
+# Optional repository smoke test for all four images (minimal|full|llm-guard|openssl)
 sh scripts/docker_smoke.sh all
 ```
 
@@ -95,7 +101,7 @@ via `MF_MODULE_DIR`.
 
 ## 3. Compose files (starting points)
 
-Three Compose files live in the repository root:
+Four Compose files live in the repository root:
 
 - [`docker-compose.yml`](../../docker-compose.yml) — builds `Dockerfile` as
   service `arremon`, publishes `127.0.0.1:8080:8080`, runs with `read_only`,
@@ -103,6 +109,10 @@ Three Compose files live in the repository root:
 - [`docker-compose.full.yml`](../../docker-compose.full.yml) — builds
   `Dockerfile.full` as service `arremon-full`, publishes `127.0.0.1:8081:8080`
   with the same hardening defaults.
+- [`docker-compose.openssl.yml`](../../docker-compose.openssl.yml) — builds
+  `Dockerfile.openssl` as service `arremon-openssl`, publishes
+  `127.0.0.1:8082:8080` with the same hardening defaults for the production
+  OpenSSL profile.
 - [`docker-compose.llm-guard.yml`](../../docker-compose.llm-guard.yml) — builds
   `Dockerfile.llm-guard` as service `arremon-llm-guard`, publishes
   `127.0.0.1:8100`–`8102` for enforce/observe/direct, and keeps the mock
@@ -121,6 +131,10 @@ docker compose -f docker-compose.full.yml up --build -d
 curl -i http://127.0.0.1:8081/
 docker compose -f docker-compose.full.yml down
 
+docker compose -f docker-compose.openssl.yml up --build -d
+curl -i http://127.0.0.1:8082/
+docker compose -f docker-compose.openssl.yml down
+
 docker compose -f docker-compose.llm-guard.yml up --build -d
 curl -i http://127.0.0.1:8100/__arremon_health
 docker compose -f docker-compose.llm-guard.yml down
@@ -137,10 +151,15 @@ curl -i http://127.0.0.1:8080/
 curl -i http://127.0.0.1:8080/healthz
 docker inspect --format '{{.State.Health.Status}}' <container>
 docker exec <container> /usr/local/bin/arremon --version
+docker run --rm --entrypoint /usr/local/bin/arremon arremon:x.y.z-openssl --tls-features
 ```
 
 For the LLM guard image, check the enforce/observe/direct dashboards on
 `8100`–`8102` (the example’s mock backend is on `9220` inside the container).
+For the OpenSSL image, `sh scripts/docker_smoke.sh openssl` also verifies a
+TLS 1.3 handshake with a mounted certificate/key and the shipped `pkcs11`
+module; see [`docs/DOCKER.md`](../DOCKER.md#openssl-production-image-and-hsm-runbook)
+for the HSM/PKCS#11, OCSP, CRL and kTLS container runbook.
 
 ## Troubleshooting and notes
 

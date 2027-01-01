@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added `Dockerfile.openssl` and `docker-compose.openssl.yml` for the OpenSSL
+  production profile: Debian trixie builder/runtime with OpenSSL 3.5.x, all
+  first-party modules (including `pkcs11`) and headers, QUIC/ML-DSA/OCSP/kTLS
+  capabilities asserted at build time, and a `-openssl` tag in the Docker
+  workflow matrix. `scripts/docker_smoke.sh openssl` verifies `--tls-features`,
+  the `pkcs11` module/manifest and a TLS 1.3 handshake in the read-only image;
+  `docs/DOCKER.md` adds the HSM/PKCS#11/OCSP/CRL/kTLS container runbook and
+  `docs/TLS_PROFILES.md`/README/tutorials link the production image.
+  CI build-test jobs install SoftHSM2/`pkcs11-tool` so `module_probe.py` runs
+  HSM provider and external-key TLS checks on both TLS backends.
 - Proxy pools support up to 16 upstream targets per proxy prefix (previously
   5); repeated `proxy` lines round-robin across all targets, custom
   `lb_policy` modules receive the full candidate list, and retry failover

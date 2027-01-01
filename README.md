@@ -92,15 +92,22 @@ docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
   --tmpfs /var/lib/arremon/modules:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
   arremon:x.y.z-full
 
+# OpenSSL production image (OpenSSL 3.5+, QUIC/OCSP/ML-DSA/kTLS, HSM-ready modules)
+docker build -f Dockerfile.openssl -t arremon:x.y.z-openssl .
+docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
+  --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
+  arremon:x.y.z-openssl
+
 # Compose recipes
 docker compose up --build                                    # minimal :8080
 docker compose -f docker-compose.full.yml up --build        # modules :8081
 docker compose -f docker-compose.llm-guard.yml up --build   # guardrail lab :8100-8102
+docker compose -f docker-compose.openssl.yml up --build     # OpenSSL production :8082
 ```
 
 GHCR images are built by [`.github/workflows/docker.yml`](.github/workflows/docker.yml)
 for `ghcr.io/sean-khorasani/arremon` (`x.y.z`, `x.y.z-full`,
-`x.y.z-llm-guard` and `latest` variants) once the workflow has run on GitHub.
+`x.y.z-llm-guard`, `x.y.z-openssl` and `latest` variants) once the workflow has run on GitHub.
 Replace `x.y.z` in the examples with the release version you want to build or pull.
 See [`docs/DOCKER.md`](docs/DOCKER.md) for mounting configs, read-only
 deployments, healthchecks, multi-arch notes and publishing details, and

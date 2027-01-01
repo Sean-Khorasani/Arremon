@@ -21,6 +21,7 @@ loopback ports; stop any other Arremon or example servers before running them.
 | `sh test/run_qa.sh ./arremon` | Extended QA runner (see below) | Tools for each stage; unavailable stages are skipped |
 | `make check` | Build, `make test`, static analysis and ASan probe | Combined prerequisites |
 | `make release` | Stripped release binaries, example bundles, packages and checksums | Build and packaging tools |
+| `sh scripts/docker_smoke.sh all` | Builds and smoke-tests minimal, full, LLM-guard and OpenSSL production container images (`openssl` alone runs the OpenSSL capability, module and TLS 1.3 checks) | Docker Engine, `openssl` CLI, Python 3, `curl` |
 
 `make test` uses fixed loopback ports starting at `18080` (plus backend and
 example ports). Do not run two suites concurrently on the same host. Optional
@@ -101,7 +102,10 @@ and stops the mock backend plus direct/enforce/observe listeners, runs the
 18-case matrix (54 expectation checks), verifies blocked requests never reach
 the backend, checks audit JSONL contains no synthetic secrets, verifies
 Prometheus counters and confirms clean shutdown. It is also exercised by the
-release bundle smoke test. The PKCS#11 and third-party WAF probes require
+release bundle smoke test. CI's build-test jobs install SoftHSM2 and
+`pkcs11-tool` so `test/module_probe.py` exercises the PKCS#11 provider and
+external-key TLS handshakes (on the OpenSSL job) in addition to the standalone
+HSM lab above. The PKCS#11 and third-party WAF probes require
 OpenSSL 3.5+ tooling, Go for the local Pebble ACME CA, the bundled SoftHSM
 runtime and `pkcs11-tool`; the third-party WAF probe also needs or builds
 `libmodsecurity3` and `libcoraza`. These examples are normally run explicitly

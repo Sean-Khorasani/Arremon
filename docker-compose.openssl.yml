@@ -1,0 +1,20 @@
+# OpenSSL production image with all first-party modules (QUIC/OCSP/HSM-ready).
+#   docker compose -f docker-compose.openssl.yml up --build
+#   open http://localhost:8082/
+services:
+  arremon-openssl:
+    build:
+      context: .
+      dockerfile: Dockerfile.openssl
+    image: arremon:local-openssl
+    ports:
+      - "127.0.0.1:8082:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped

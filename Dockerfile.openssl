@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1
+
+# Arremon production OpenSSL image: core binary linked against OpenSSL 3.5+
+# (Debian trixie) plus all first-party native modules and public ABI headers.
+# This profile enables QUIC/HTTP/3, ML-KEM/ML-DSA, OCSP stapling, kTLS handshake
+# offload and PKCS#11/HSM external TLS keys. The minimal/full images keep the
+# vendored static mbedTLS core for small self-contained demos and module labs.
+#
+#   docker build -f Dockerfile.openssl -t arremon:x.y.z-openssl .
+#   docker run --rm -p 8080:8080 --read-only --tmpfs /tmp \
+#     --tmpfs /var/lib/arremon/modules:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700 \
+#     arremon:x.y.z-openssl
+#
+# Mount vendor PKCS#11 libraries read-only and point `module pkcs11 { library ... }`
+# at the mounted path; see docs/DOCKER.md and docs/TLS_PROFILES.md.
+
+FROM debian:trixie-slim AS build
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential ca-certificates libssl-dev libpcre2-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+COPY Makefile arremon.conf ./
+COPY src ./src
+COPY include ./include
+COPY static ./static
+COPY modules ./modules
+
+ARG SOURCE_DATE_EPOCH=0
+RUN make -j"$(nproc)" TLS_BACKEND=openssl TARGET=arremon \
+ && make -j"$(nproc)" TLS_BACKEND=openssl modules \
+ && ./arremon --version \
+ && ./arremon --tls-features \
+ && ./arremon --tls-features | grep -q 'backend=OpenSSL' \
+ && ./arremon --tls-features | grep -q 'quic_tls=1' \
+ && ./arremon --tls-features | grep -q 'mldsa=1' \
+ && ./arremon -t arremon.conf \
+ && ls build/modules/libarremon_mod_*.so >/dev/null
+
+FROM debian:trixie-slim AS runtime
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.title="Arremon" \
+      org.opencontainers.image.description="Compact C11 web server and reverse proxy with OpenSSL 3.5+ production TLS and native/WASM modules" \
+      org.opencontainers.image.url="https://github.com/Sean-Khorasani/Arremon" \
+      org.opencontainers.image.source="https://github.com/Sean-Khorasani/Arremon" \
+      org.opencontainers.image.documentation="https://github.com/Sean-Khorasani/Arremon/blob/main/docs/DOCKER.md" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.variant="openssl"
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl libssl3t64 libpcre2-8-0 libbrotli1 libzstd1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 arremon \
+ && useradd --system --uid 10001 --gid arremon --home-dir /nonexistent --shell /usr/sbin/nologin arremon \
+ && mkdir -p /var/lib/arremon/modules \
+ && chown -R arremon:arremon /var/lib/arremon
+
+COPY --from=build /src/arremon /usr/local/bin/arremon
+COPY --from=build /src/arremon.conf /etc/arremon/arremon.conf
+COPY --from=build /src/static/ /etc/arremon/static/
+COPY --from=build /src/build/modules/ /usr/local/lib/arremon/modules/
+COPY --from=build /src/include/arremon/ /usr/local/include/arremon/
+
+ENV MF_MODULE_DIR=/usr/local/lib/arremon/modules \
+    ARREMON_MODULE_TMPDIR=/var/lib/arremon/modules
+
+USER 10001:10001
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/arremon", "/etc/arremon/arremon.conf"]
