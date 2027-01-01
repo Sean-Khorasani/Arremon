@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Refreshed the security whitepaper (January 2027) with the explicit
+  mbedTLS-minimal vs OpenSSL-production profile split, `Dockerfile.openssl`
+  and HSM/PKCS#11/FIPS container guidance, CI SoftHSM external-key TLS
+  verification, and OpenSSL 3.5 vs 4.x capability limitations; regenerated
+  its standalone HTML and PDF.
 - Passive outlier ejection for proxy upstreams: global
   `proxy_passive_failures <n>` (default 0 disabled) and
   `proxy_passive_cooldown <seconds>` (default 30) count observed 5xx

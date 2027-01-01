@@ -150,7 +150,7 @@ body { box-shadow: 0 0 0 100vmax #e9eef7; clip-path: inset(0 -100vmax); }
 <header id="title-block-header">
 <h1 class="title">Arremon Security Architecture and Threat Model</h1>
 <p class="subtitle">Security Whitepaper — Arremon</p>
-<p class="date">December 2026</p>
+<p class="date">January 2027</p>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
@@ -177,7 +177,7 @@ Reporting and Limitations</a></li>
 </ul>
 </nav>
 <p><strong>Security Whitepaper — Arremon</strong><br />
-Project: Arremon · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · Policy: <a href="../../../SECURITY.md"><code>SECURITY.md</code></a></p>
+Project: Arremon · Repository: <a href="https://github.com/Sean-Khorasani/Arremon" class="uri">https://github.com/Sean-Khorasani/Arremon</a> · Policy: <a href="../../mnt/d/src/minimal_fast_webserver/SECURITY.md"><code>SECURITY.md</code></a></p>
 <h2 id="abstract">Abstract</h2>
 <p>This paper describes the security architecture, trust boundaries and
 verification practices of Arremon, a Linux C11 web server and reverse
@@ -281,7 +281,7 @@ trailers, and 501 for non-chunked transfer codings. Regression cases
 such as <code>te-cl-smuggling-400-and-close</code>,
 <code>duplicate-transfer-encoding-400</code>,
 <code>transfer-encoding-list-400</code> and
-<code>chunked-forbidden-trailer-400</code> appear in <a href="../../../test/upload_cache_probe.py"><code>test/upload_cache_probe.py</code></a>
+<code>chunked-forbidden-trailer-400</code> appear in <a href="../../mnt/d/src/minimal_fast_webserver/test/upload_cache_probe.py"><code>test/upload_cache_probe.py</code></a>
 and the main suite. Malformed, duplicate or conflicting backend framing
 returns 502 rather than being relayed.</p>
 <h2 id="gateway-authentication-and-guardrails">3. Gateway,
@@ -316,7 +316,7 @@ sibling <code>.manifest</code> with <code>name=</code> and
 <code>sha256=</code>, optionally <code>sig=ed25519:&lt;base64&gt;</code>
 and <code>key_id=</code>. Signatures cover
 <code>name=&lt;name&gt;\nsha256=&lt;sha256 hex&gt;\n</code> and are
-created by <a href="../../../scripts/sign_module_manifest.sh"><code>scripts/sign_module_manifest.sh</code></a>.
+created by <a href="../../mnt/d/src/minimal_fast_webserver/scripts/sign_module_manifest.sh"><code>scripts/sign_module_manifest.sh</code></a>.
 Trust keys come from <code>module_trust_dir</code>,
 <code>$MF_MODULE_TRUST_DIR</code> and
 <code>/etc/arremon/trusted-keys.d</code>. Invalid signatures are always
@@ -368,9 +368,18 @@ Custody</h2>
 client-CA bundles or OCSP responses prevent activation or reject
 connections. Controls include TLS 1.2/1.3 policy, SNI, ALPN, mTLS with
 CRL, OCSP stapling (OpenSSL), resumption, certificate compression, ECH
-and ML-KEM/ML-DSA by backend capability. ACME supports HTTP-01 only (not
-DNS-01/TLS-ALPN-01), with challenge serving, certificate mtime watching,
-zero-downtime reloads and an optional renewal hook.</p>
+and ML-KEM/ML-DSA by backend capability. Two build profiles are
+supported: the vendored static mbedTLS core is the minimal/embedded
+default for evaluation and small images (it lacks OCSP stapling,
+QUIC/HTTP/3, ECH, kTLS and PKCS#11 external TLS keys), while the OpenSSL
+profile (OpenSSL 3.5+/4.x) is the production TLS quick start for
+QUIC/HTTP3, OCSP stapling, ML-KEM/ML-DSA, kTLS and HSM-backed external
+keys. <code>arremon --tls-features</code> reports the actual backend and
+enabled capabilities; deployments should verify it rather than assume.
+ECH and zlib certificate compression require an OpenSSL 4.x/custom
+build. ACME supports HTTP-01 only (not DNS-01/TLS-ALPN-01), with
+challenge serving, certificate mtime watching, zero-downtime reloads and
+an optional renewal hook.</p>
 <p>The <code>pkcs11</code> module is a generic crypto provider over
 PKCS#11 tokens. Key URIs select token/slot and object
 (<code>token=</code>, <code>slot=</code>, <code>slot_id=</code>,
@@ -388,7 +397,15 @@ tokens.</p>
 hardware; it stores software keys on the host filesystem for
 development/CI only. Production should use market HSMs exposing PKCS#11
 shared libraries, such as SafeNet/Gemalto Luna, Bull/Eviden and Utimaco
-devices (among others). Even with an HSM, workers handle plaintext
+devices (among others), and should mount vendor libraries, certificate
+chains and <code>pin_file</code> secrets read-only into the production
+OpenSSL container (<code>Dockerfile.openssl</code>, Debian
+trixie/OpenSSL 3.5.x with all modules including <code>pkcs11</code>) as
+described in <a href="../../mnt/d/src/minimal_fast_webserver/docs/DOCKER.md#openssl-production-image-and-hsm-runbook"><code>docs/DOCKER.md</code></a>.
+For FIPS-required environments, use a FIPS-validated OpenSSL
+provider/installation and validate the exact algorithm policy and module
+combination with your compliance process; Arremon itself does not
+certify a FIPS module. Even with an HSM, workers handle plaintext
 traffic and authorised signatures; an HSM protects key
 confidentiality/non-exportability, not a fully compromised host.</p>
 <h2 id="supply-chain-packaging-and-sbom">7. Supply Chain, Packaging and
@@ -396,13 +413,20 @@ SBOM</h2>
 <p>The repository vendors mbedTLS 3.6.5 (Apache-2.0) and can build
 against system/custom OpenSSL; modules have individual dependencies
 (PCRE2, OpenSSL, or runtime <code>dlopen</code> of
-ModSecurity/Coraza/Brotli/Zstd/LDAP). <a href="../../../scripts/build_releases.sh"><code>scripts/build_releases.sh</code></a>
+ModSecurity/Coraza/Brotli/Zstd/LDAP). Container images include the
+minimal/static mbedTLS <code>Dockerfile</code> and
+<code>Dockerfile.full</code>, plus the production
+<code>Dockerfile.openssl</code> whose build asserts
+<code>backend=OpenSSL</code>, <code>quic_tls=1</code> and
+<code>mldsa=1</code> and whose smoke test verifies the
+<code>pkcs11</code> module/manifest and a TLS 1.3 handshake
+(<code>scripts/docker_smoke.sh openssl</code>). <a href="../../mnt/d/src/minimal_fast_webserver/scripts/build_releases.sh"><code>scripts/build_releases.sh</code></a>
 builds four stripped binary variants, thirteen example bundles, zips,
 full/minimal <code>.deb</code>/<code>.rpm</code> packages where tools
-exist, and <code>SHA256SUMS</code>; <a href="../../../scripts/generate_sbom.sh"><code>scripts/generate_sbom.sh</code></a>
+exist, and <code>SHA256SUMS</code>; <a href="../../mnt/d/src/minimal_fast_webserver/scripts/generate_sbom.sh"><code>scripts/generate_sbom.sh</code></a>
 writes a CycloneDX-style JSON SBOM with binary/library/module hashes and
 optional key metadata. Manifests can be Ed25519-signed with OpenSSL 3+.
-The QA runner calls <a href="../../../test/dependency_scan.py"><code>test/dependency_scan.py</code></a>,
+The QA runner calls <a href="../../mnt/d/src/minimal_fast_webserver/test/dependency_scan.py"><code>test/dependency_scan.py</code></a>,
 querying OSV for vendored mbedTLS, OpenSSL and pinned Python
 requirements (offline mode skips the lookup). CI runs mbedTLS/OpenSSL
 builds, tests, static analysis, ASan/UBSan, fuzzing and a wasmtime job.
@@ -428,16 +452,19 @@ files are not tamper-proof against a privileged local attacker.</p>
 limits, TLS/mTLS/CRL/OCSP, gateway, admin control, privilege
 drop/chroot), module probes (ABI, manifests, reload transactions, async
 timeouts, PKCS#11/SoftHSM, external-key TLS, offload, kTLS, WASM, ACME),
-ASan/UBSan fuzz-lite, libFuzzer/AFL++, Hypothesis property tests, Clang
-Static Analyzer (zero warnings), Valgrind and ThreadSanitizer checks.
-<code>make test-hardening</code>, <code>test/asan_probe.sh</code>,
-<code>test/static_analysis.sh</code>, <code>test/run_qa.sh</code> and
-GitHub Actions coordinate them; missing tools report skips. CI fuzzing
-is short, and no formal proof or third-party penetration test is
-claimed.</p>
+both mbedTLS and OpenSSL backend builds (CI installs
+SoftHSM2/<code>pkcs11-tool</code> so OpenSSL jobs execute provider and
+external-key TLS handshakes), container smoke tests including the
+OpenSSL production image, ASan/UBSan fuzz-lite, libFuzzer/AFL++,
+Hypothesis property tests, Clang Static Analyzer (zero warnings),
+Valgrind and ThreadSanitizer checks. <code>make test-hardening</code>,
+<code>test/asan_probe.sh</code>, <code>test/static_analysis.sh</code>,
+<code>test/run_qa.sh</code> and GitHub Actions coordinate them; missing
+tools report skips. CI fuzzing is short, and no formal proof or
+third-party penetration test is claimed.</p>
 <h2 id="vulnerability-reporting-and-limitations">9. Vulnerability
 Reporting and Limitations</h2>
-<p><a href="../../../SECURITY.md"><code>SECURITY.md</code></a> lists
+<p><a href="../../mnt/d/src/minimal_fast_webserver/SECURITY.md"><code>SECURITY.md</code></a> lists
 supported versions (0.8.x), in-scope components (core, first-party
 modules, public ABI, packaging, safe-default examples) and out-of-scope
 items (upstream dependency bugs, intentionally vulnerable labs,
@@ -451,22 +478,27 @@ backend, platform, build flags and redacted configuration, a minimal
 reproduction, impact and affected component.</p>
 <p>Residual risks: Arremon is pre-1.0; native modules and the kernel/TLS
 stack are trusted; bounded rate-limit/replay tables fail open on
-exhaustion; streaming responses are not fully buffered; HTTP/3 and
-post-quantum features depend on the OpenSSL build (mbedTLS lacks ML-DSA,
-OCSP stapling, QUIC/HTTP/3, ECH and certificate compression);
+exhaustion; streaming responses are not fully buffered; HTTP/3,
+post-quantum, OCSP stapling, kTLS and external-key features depend on
+the OpenSSL production profile (the minimal mbedTLS build lacks ML-DSA,
+OCSP stapling, QUIC/HTTP/3, ECH and certificate compression; the OpenSSL
+3.5 container image reports <code>ech=0</code> and requires an approved
+OpenSSL 4.x/custom base for ECH and zlib certificate compression);
 external-key QUIC handshakes are synchronous; HSM custody depends on
-token configuration and PIN handling. Intentionally vulnerable example
-apps and the SoftHSM simulator are local labs only and must never be
-exposed to untrusted networks. Hardening should include TLS everywhere,
-<code>require_signed_modules 1</code>, minimal capabilities/modules,
-worker privilege drop/chroot, protected config/keys, authenticated admin
-access, tested key backups and monitoring. Independent review and longer
-fuzzing remain future work.</p>
+token configuration and PIN handling; FIPS compliance requires a
+validated provider/install and organisational validation. Intentionally
+vulnerable example apps and the SoftHSM simulator are local labs only
+and must never be exposed to untrusted networks. Hardening should
+include TLS everywhere, <code>require_signed_modules 1</code>, minimal
+capabilities/modules, worker privilege drop/chroot, protected
+config/keys, authenticated admin access, tested key backups and
+monitoring. Independent review and longer fuzzing remain future
+work.</p>
 <h2 id="references">References</h2>
 <ul>
-<li><a href="../../../SECURITY.md"><code>SECURITY.md</code></a>; <a href="../../ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../CONFIG.md"><code>docs/CONFIG.md</code></a>, <a href="../../MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../ABI.md"><code>docs/ABI.md</code></a>, <a href="../../WASM.md"><code>docs/WASM.md</code></a>, <a href="../../TESTING.md"><code>docs/TESTING.md</code></a></li>
-<li><a href="../../../examples/llm-guard/README.md"><code>examples/llm-guard/README.md</code></a>,
-<a href="../../../examples/pkcs11-hsm/README.md"><code>examples/pkcs11-hsm/README.md</code></a>;
+<li><a href="../../mnt/d/src/minimal_fast_webserver/SECURITY.md"><code>SECURITY.md</code></a>; <a href="../../mnt/d/src/minimal_fast_webserver/docs/ARCHITECTURE.md"><code>docs/ARCHITECTURE.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/OPERATIONS.md"><code>docs/OPERATIONS.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/CONFIG.md"><code>docs/CONFIG.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/MODULES.md"><code>docs/MODULES.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/ABI.md"><code>docs/ABI.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/WASM.md"><code>docs/WASM.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/TESTING.md"><code>docs/TESTING.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/TLS_PROFILES.md"><code>docs/TLS_PROFILES.md</code></a>, <a href="../../mnt/d/src/minimal_fast_webserver/docs/DOCKER.md"><code>docs/DOCKER.md</code></a></li>
+<li><a href="../../mnt/d/src/minimal_fast_webserver/examples/llm-guard/README.md"><code>examples/llm-guard/README.md</code></a>,
+<a href="../../mnt/d/src/minimal_fast_webserver/examples/pkcs11-hsm/README.md"><code>examples/pkcs11-hsm/README.md</code></a>;
 RFC 9112/9113/9114/9000/8446/8555; OASIS PKCS#11; OWASP LLM Top 10</li>
 </ul>
 </body>
