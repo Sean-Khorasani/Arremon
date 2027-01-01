@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added hash-chained JSONL audit logging for module and core control-plane
+  events: `audit_log` records now include `seq`, `prev_hash` and `hash`
+  (`SHA-256(prev_hash + payload)`, exclusive-lock serialized across workers);
+  new `core_audit 1` directive records sanitized admin socket commands
+  (`admin_command` with `result=ok|error`, `token <secret>` prefix stripped)
+  to the same chain; added `scripts/verify-audit-log.py` verifier and
+  `test/core_audit_probe.py` (8 checks: token redaction, reload/pause/cache/
+  module/error commands, chain verification, tamper detection, dump-config
+  round-trip), wired into `test/run_tests.sh`; CONFIG/OPERATIONS docs updated.
 - `examples/janus` now routes agent gRPC through Arremon: a second TLS
   listener (`ARREMON_GRPC_PORT`, default `28444`) requires a client certificate
   (mTLS), serves HTTP/2 and streams to loopback-only Janus gRPC replicas over

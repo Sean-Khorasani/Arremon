@@ -163,6 +163,7 @@ void config_defaults(Config *cfg) {
     cfg->module_timeout_ms = 5000;
     cfg->module_shm_size = 8u * 1024u * 1024u;
     cfg->audit_log[0] = 0;
+    cfg->core_audit = 0;
     cfg->tls_handshake_offload = 2; /* auto: offload external-key handshakes */
     cfg->tls_ktls = 0;
     cfg->offload_threads = 0;       /* auto (2 threads when needed) */
@@ -714,7 +715,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
             "module_dir",
             "module_trust_dir", "allow_unsigned_modules",
             "require_signed_modules", "module_timeout", "module_shm_size",
-            "audit_log", "tls_handshake_offload", "tls_ktls", "offload_threads",
+            "audit_log", "core_audit", "tls_handshake_offload", "tls_ktls", "offload_threads",
             "user", "group", "chroot", "pid_file", "acme_renew_hook", NULL
         };
         int gi;
@@ -850,6 +851,11 @@ static int apply_directive(Parser *ps, char **words, int n) {
         if (!words[1][0] ||
             copy_string(cfg->audit_log, sizeof(cfg->audit_log), words[1]))
             BAD_VALUE();
+    } else if (!strcmp(words[0], "core_audit")) {
+        unsigned v;
+        REQUIRE(2);
+        if (parse_uint(words[1], 1, &v)) BAD_VALUE();
+        cfg->core_audit = (int)v;
     } else if (!strcmp(words[0], "tls_handshake_offload")) {
         REQUIRE(2);
         if (!strcmp(words[1], "0") || !strcmp(words[1], "off"))

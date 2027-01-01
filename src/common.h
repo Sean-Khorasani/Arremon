@@ -374,6 +374,7 @@ typedef struct {
     unsigned module_timeout_ms;
     size_t module_shm_size;       /* shared module SHM arena bytes (startup only) */
     char audit_log[MF_PATH_LEN];  /* optional module audit JSONL file */
+    int core_audit;               /* 1 = also emit core control-plane events */
     int tls_handshake_offload;    /* 0 off, 1 on, 2 auto (external keys) */
     int tls_ktls;                 /* request kernel TLS when available */
     unsigned offload_threads;     /* shared worker pool threads (0 = auto) */

@@ -145,9 +145,28 @@ valid UTF-8 with invalid bytes replaced.
 
 Set `audit_log <path>` to append structured JSONL records emitted by modules
 through the host `audit_event` API. Records include a timestamp, module name,
-event, detail and request client/method/path when available. Module audit
-events are used for authentication, WAF, rate limiting, ACME and PKCS#11
-operations.
+event, detail, request client/method/path when available, and a tamper-evident
+hash chain: `seq` (monotonic), `prev_hash` and `hash` =
+`SHA-256(prev_hash + record_payload)`; appends are serialized with an
+exclusive file lock so multiple workers share one chain. Module audit events
+are used for authentication, WAF, rate limiting, ACME and PKCS#11 operations.
+
+Add `core_audit 1` to also record core control-plane admin commands
+(`kind:"core"`, `module:"arremon"`, `event:"admin_command"`) such as
+`pause`/`resume`, `reload`, `cache flush`, `module` operations and rejected
+admin authentication attempts. Each record carries `result=ok|error` and the
+sanitized command line; the optional `token <secret>` auth prefix is stripped
+and never written. Core auditing is opt-in so existing module-only audit
+consumers keep receiving only module events; without `audit_log`, audit
+writes are no-ops.
+
+Verify the chain (and detect tampering, truncation-order errors or malformed
+records) with:
+
+```sh
+python3 scripts/verify-audit-log.py /path/to/audit.jsonl
+# -> AUDIT-LOG-OK: N records, hash chain intact   (exit 0)
+```
 
 ### Health and metrics endpoints
 

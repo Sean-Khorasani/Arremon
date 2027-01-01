@@ -9,6 +9,7 @@
 #include "http_client.h"
 #include "module_obs.h"
 #include "offload.h"
+#include "audit.h"
 #include "logging.h"
 #include "sha256.h"
 #include "ed25519.h"
@@ -1923,73 +1924,13 @@ static const char *audit_module_name(mf_module *m) {
     return "module";
 }
 
-static void audit_json_escape(Buffer *b, const char *s) {
-    const unsigned char *p = (const unsigned char *)(s ? s : "");
-    size_t i, n = strlen((const char *)p);
-    for (i = 0; i < n; i++) {
-        unsigned char c = p[i];
-        if (c == '"' || c == '\\') {
-            char esc[2] = { '\\', (char)c };
-            buffer_append(b, esc, 2);
-        } else if (c == '\n') {
-            buffer_puts(b, "\\n");
-        } else if (c == '\r') {
-            buffer_puts(b, "\\r");
-        } else if (c == '\t') {
-            buffer_puts(b, "\\t");
-        } else if (c < 0x20) {
-            char ub[8];
-            snprintf(ub, sizeof(ub), "\\u%04x", c);
-            buffer_puts(b, ub);
-        } else {
-            buffer_append(b, (const char *)&c, 1);
-        }
-    }
-}
-
 static int host_audit_event(mf_module *m, mf_request *req, const char *event,
                             const char *detail) {
-    Buffer line = {0};
-    time_t now = time(NULL);
-    struct tm tm;
-    char ts[32] = "";
-    int fd, rc = -1;
     const char *modname = audit_module_name(m);
-    if (!event || !event[0]) return -1;
-    if (!cfg.audit_log[0]) return 0;
-    if (gmtime_r(&now, &tm))
-        strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    buffer_printf(&line, "{\"ts\":\"%s\",\"module\":\"", ts);
-    audit_json_escape(&line, modname);
-    buffer_puts(&line, "\",\"event\":\"");
-    audit_json_escape(&line, event);
-    buffer_puts(&line, "\",\"detail\":\"");
-    audit_json_escape(&line, detail ? detail : "");
-    buffer_puts(&line, "\"");
-    if (req) {
-        buffer_puts(&line, ",\"client_ip\":\"");
-        audit_json_escape(&line, req->client_ip ? req->client_ip : "");
-        buffer_puts(&line, "\",\"method\":\"");
-        audit_json_escape(&line, req->method ? req->method : "");
-        buffer_puts(&line, "\",\"path\":\"");
-        audit_json_escape(&line, req->path ? req->path : "");
-        buffer_puts(&line, "\"");
-    }
-    buffer_puts(&line, "}\n");
-    fd = open(cfg.audit_log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-    if (fd >= 0) {
-        size_t off = 0, len = line.len;
-        while (off < len) {
-            ssize_t n = write(fd, line.data + off, len - off);
-            if (n > 0) { off += (size_t)n; continue; }
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-        rc = off == len ? 0 : -1;
-        close(fd);
-    }
-    buffer_free(&line);
-    return rc;
+    return mf_audit_write("module", modname, event, detail,
+                          req ? req->client_ip : NULL,
+                          req ? req->method : NULL,
+                          req ? req->path : NULL);
 }
 
 static void *host_shm_alloc(size_t size) { return mf_shm_alloc(size); }

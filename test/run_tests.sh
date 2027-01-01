@@ -2780,6 +2780,34 @@ if [ "$GRPC_PASSES" -lt 12 ]; then
     bad "grpc_proxy_probe emitted too few passing checks ($GRPC_PASSES)"
 fi
 
+# --- Core audit hash-chain probe ------------------------------------------
+echo
+echo "--- Core audit hash chain (admin commands + tamper detection) ---"
+AUDIT_RC=0
+AUDIT_OUT=$(python3 test/core_audit_probe.py "$WS" 2>$TMP/audit.err) || AUDIT_RC=$?
+AUDIT_PASSES=0
+AUDIT_FAILS=0
+while IFS= read -r aline; do
+    case "$aline" in
+        AUDIT-PASS\ *)
+            ok "audit: ${aline#AUDIT-PASS }"
+            AUDIT_PASSES=$((AUDIT_PASSES + 1))
+            ;;
+        AUDIT-FAIL\ *)
+            bad "audit: ${aline#AUDIT-FAIL }"
+            AUDIT_FAILS=$((AUDIT_FAILS + 1))
+            ;;
+    esac
+done <<EOF
+$AUDIT_OUT
+EOF
+if [ "$AUDIT_RC" -ne 0 ] && [ "$AUDIT_FAILS" -eq 0 ]; then
+    bad "core_audit_probe exited rc=$AUDIT_RC ($(head -2 $TMP/audit.err))"
+fi
+if [ "$AUDIT_PASSES" -lt 8 ]; then
+    bad "core_audit_probe emitted too few passing checks ($AUDIT_PASSES)"
+fi
+
 # --- Session features probe (WAF, error_page, admin token, rotation, etc.) ---
 echo
 echo "--- Session features (WAF/error_page/admin/rotation/grace/config/H2 push) ---"

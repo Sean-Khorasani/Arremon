@@ -35,6 +35,8 @@
 
 #include <arpa/inet.h>
 
+#include "audit.h"
+
 /* The live config (defined in server.c): site names, roots and listen
  * addresses are rendered by the admin commands, and "<site>" arguments
  * (index or server_name) are resolved against it. */
@@ -1716,6 +1718,34 @@ static int admin_ep_fd = -1;
 static pthread_mutex_t admin_lock = PTHREAD_MUTEX_INITIALIZER;
 static void admin_close(AdminConn *a);
 
+/* Audits an admin command line without ever persisting the optional
+ * "token <secret>" auth prefix or control characters. */
+static void admin_audit_command(const char *line, const char *reply) {
+    char detail[512];
+    const char *p = line ? line : "";
+    size_t o = 0, i;
+    int result_ok, result_err;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "token ", 6) == 0) {
+        const char *q = p + 6;
+        while (*q && *q != ' ' && *q != '\t') q++;
+        while (*q == ' ' || *q == '\t') q++;
+        p = q;
+    }
+    result_ok = reply && strncmp(reply, "OK", 2) == 0;
+    result_err = reply && strncmp(reply, "ERR", 3) == 0;
+    o = (size_t)snprintf(detail, sizeof(detail), "result=%s command=",
+                         result_ok ? "ok" : (result_err ? "error" : "other"));
+    for (i = 0; p[i] && o + 2 < sizeof(detail) && i < 200; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (c == '\r' || c == '\n') break;
+        detail[o++] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    }
+    while (o > 0 && detail[o - 1] == ' ') o--;
+    detail[o] = 0;
+    (void)mf_audit_core("admin_command", detail);
+}
+
 /* Drains one admin connection: execute every complete input line, queue
  * the replies, flush, close. */
 static void admin_event(AdminConn *a) {
@@ -1752,6 +1782,7 @@ static void admin_event(AdminConn *a) {
             mf_cfg_lock();
             mf_admin_command(line, 0, NULL, &reply);
             mf_cfg_unlock();
+            admin_audit_command(line, reply.data ? reply.data : "");
             buffer_append(&a->out, reply.data ? reply.data : "", reply.len);
             buffer_free(&reply);
         }

@@ -15041,6 +15041,7 @@ static void cfg_commit_pending(PendingReload *p) {
     memcpy(cfg.cache_policy, nc->cache_policy, sizeof(cfg.cache_policy));
     memcpy(cfg.session_store, nc->session_store, sizeof(cfg.session_store));
     memcpy(cfg.audit_log, nc->audit_log, sizeof(cfg.audit_log));
+    cfg.core_audit = nc->core_audit;
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
@@ -15618,6 +15619,7 @@ static void dump_config(FILE *out, const Config *c) {
         dump_quoted(out, c->audit_log);
         fputc('\n', out);
     }
+    if (c->core_audit) fputs("core_audit 1\n", out);
     if (c->lb_policy[0]) fprintf(out, "lb_policy %s\n", c->lb_policy);
     if (c->cache_store[0] && strcmp(c->cache_store, "memory"))
         fprintf(out, "cache_store %s\n", c->cache_store);
