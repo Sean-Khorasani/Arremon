@@ -228,6 +228,21 @@ metrics_path /metrics
 The endpoints bypass pause/redirect/response transforms and remain subject to
 API gateway authentication and rate limits.
 
+For scraping without exposing a public site path (and independent of site API
+auth, gateway rate limits and pause/drain state), configure a loopback-only
+internal metrics listener:
+
+```nginx
+metrics_listen 127.0.0.1:9163
+```
+
+It serves only `GET`/`HEAD /metrics` (other paths return 404, other methods 405)
+using the same Prometheus text exposition, and cannot share an address with a
+site `listen`/`tls_listen` listener. `metrics_listen off` disables it; changing
+the directive requires a restart. Keep the listener loopback-only (enforced by
+config validation) and scrape it from a local Prometheus/agent or via an SSH
+tunnel/service mesh; it is never exposed on non-loopback interfaces.
+
 ### Tracing
 
 Arremon accepts W3C `traceparent`/`tracestate` request headers, generates a

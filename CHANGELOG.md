@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Dedicated internal metrics listener (JT-064 slice): new global
+  `metrics_listen 127.0.0.1:PORT` / `[::1]:PORT` (or `off`/`none`) binds a
+  loopback-only listener serving only `GET`/`HEAD /metrics` with the full
+  Prometheus text exposition, independent of site API auth, gateway rules and
+  site pause/drain state; other paths return 404 and other methods 405.
+  Validation rejects non-loopback/hostname/unix specs and collisions with site
+  `listen`/`tls_listen` addresses; dump-config round-trips the directive and
+  reload rejects changes as restart-required. endpoint_probe adds 7 checks;
+  CONFIG/OPERATIONS docs updated.
 - Logging hardening (JT-064 slice): request-target query strings are redacted
   to `?<redacted>` by default (`log_redact_query 1`, reloadable, `0` disables)
   before logging in common and JSON formats; new `log_syslog

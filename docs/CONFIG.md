@@ -10,7 +10,7 @@ A flat file without blocks configures the single implicit site.
 Process-wide directives are **global-only**: they are rejected inside
 `server { ... }` with a `path:line` error. These are `workers`,
 `max_connections`, `shutdown_grace`, `admin_listen`, `admin_token`,
-`log_file`, `log_syslog`, `log_redact_query`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
+`log_file`, `log_syslog`, `log_redact_query`, `metrics_listen`, `log_rotate_size`, `log_rotate_count`, `user`, `group`, `chroot`,
 `pid_file`, `acme_renew_hook`, `module_dir`, `module_trust_dir`,
 `require_signed_modules`, `allow_unsigned_modules`, `module_timeout`,
 `module_shm_size`, `audit_log`, `tls_handshake_offload`, `offload_threads`
@@ -41,6 +41,7 @@ directory.
 | `log_file path` | stderr | Append-only access/error log destination |
 | `log_syslog spec` | off | Forward every log line as RFC3164-style syslog datagrams: `unix:/dev/log` (syslog/journald Unix datagram socket) or `udp:<host>:<port>`; `off`/`none` disables. Uses a non-blocking connected datagram socket; requires restart on change. For TLS syslog forwarding send to a local relay (rsyslog/vector/syslog-ng) |
 | `log_redact_query 0\|1` | `1` | Redact request-target query strings in access logs to `?<redacted>` so tokens/passwords in URLs are not logged; set `0` to log raw targets (reloadable) |
+| `metrics_listen <loopback-addr>` | off | Dedicated internal Prometheus listener (`127.0.0.1:PORT` or `[::1]:PORT`; loopback-only, cannot collide with site listen addresses). Serves only `GET`/`HEAD /metrics` without site auth, gateway transforms or site pause state; `off`/`none` disables. Requires restart on change |
 | `log_rotate_size size` | `0` | Rotate `log_file` at this size (`0` disables built-in rotation) |
 | `log_rotate_count N` | `5` | Number of rotated generations kept as `path.1` .. `path.N` (`1..100`) |
 | `user name`, `group name` | unset | Drop worker privileges after binding listeners (names or numeric ids) |

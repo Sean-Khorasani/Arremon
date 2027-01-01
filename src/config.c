@@ -141,6 +141,7 @@ void config_defaults(Config *cfg) {
     cfg->max_connections = 1024;
     cfg->shutdown_grace = 10;
     cfg->admin_listen = 1; /* runtime control on by default */
+    cfg->metrics_listen = 0;
     cfg->acme_renew_hook[0] = 0;
     cfg->admin_token[0] = 0;
     cfg->log_syslog[0] = 0;
@@ -308,6 +309,13 @@ int address_parse(const char *text, Address *address) {
     if (errno || end == port_text || *end || !port || port > 65535) return -1;
     address->port = (uint16_t)port;
     return 0;
+}
+
+static int address_is_loopback(const Address *a) {
+    static const unsigned char v6_lo[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+    if (!a || a->is_unix || a->is_hostname) return 0;
+    if (a->ipv6) return memcmp(a->v6, v6_lo, 16) == 0;
+    return a->v4[0] == 127;
 }
 
 int address_equal(const Address *a, const Address *b) {
@@ -712,7 +720,7 @@ static int apply_directive(Parser *ps, char **words, int n) {
         static const char *const global_only[] = {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
             "admin_token", "log_file", "log_syslog", "log_redact_query",
-            "log_rotate_size", "log_rotate_count",
+            "metrics_listen", "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "health_check_path",
             "proxy_passive_failures", "proxy_passive_cooldown",
@@ -916,6 +924,19 @@ static int apply_directive(Parser *ps, char **words, int n) {
             BAD_VALUE();
         } else {
             cfg->admin_listen = 1;
+        }
+    } else if (!strcmp(words[0], "metrics_listen")) {
+        /* Global scope: dedicated loopback-only internal /metrics listener. */
+        REQUIRE(2);
+        if (!strcmp(words[1], "off") || !strcmp(words[1], "none")) {
+            cfg->metrics_listen = 0;
+        } else {
+            Address ma;
+            if (address_parse(words[1], &ma) || ma.is_unix || ma.is_hostname ||
+                !address_is_loopback(&ma))
+                BAD_VALUE();
+            cfg->metrics_addr = ma;
+            cfg->metrics_listen = 1;
         }
     } else if (!strcmp(words[0], "log_file")) {
         /* Global scope: append-only log destination (default stderr). */
@@ -2370,6 +2391,23 @@ static int validate(Parser *ps) {
                           "server_name disambiguation", i, j);
                 return -1;
             }
+        }
+    }
+    if (cfg->metrics_listen) {
+        for (i = 0; i < cfg->site_count; i++) {
+            const Site *site = &cfg->sites[i];
+            for (j = 0; j < site->listen_count; j++)
+                if (address_equal(&site->listen[j], &cfg->metrics_addr)) {
+                    set_error(ps->error, ps->error_len, ps->path, 0,
+                              "metrics_listen conflicts with a site listen address");
+                    return -1;
+                }
+            for (j = 0; j < site->tls_listen_count; j++)
+                if (address_equal(&site->tls_listen[j], &cfg->metrics_addr)) {
+                    set_error(ps->error, ps->error_len, ps->path, 0,
+                              "metrics_listen conflicts with a site tls_listen address");
+                    return -1;
+                }
         }
     }
     return 0;

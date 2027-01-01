@@ -338,6 +338,8 @@ typedef struct {
     unsigned shutdown_grace;   /* seconds to wait for workers on stop */
     int admin_listen;              /* runtime control: 1 enabled (default) */
     char admin_path[MF_PATH_LEN]; /* "" = default /tmp/mfws-admin-<uid>.sock */
+    int metrics_listen;            /* dedicated loopback /metrics listener */
+    Address metrics_addr;          /* bound address when metrics_listen=1 */
     char log_file[MF_PATH_LEN];   /* "" = stderr; O_APPEND log destination */
     char log_syslog[MF_PATH_LEN]; /* ""/off or unix:<path> or udp:<host>:<port> */
     int log_redact_query;         /* 1 = redact request-target query strings */

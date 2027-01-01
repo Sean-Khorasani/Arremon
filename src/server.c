@@ -73,6 +73,7 @@ typedef struct {
     uint64_t site_mask;     /* bit i = cfg.sites[i] is served by this listener */
     unsigned max_conns;     /* global cap, snapshotted after config load */
     int tls;                /* 1 = tls_listen (TLS handshake required) */
+    int metrics_only;       /* 1 = dedicated internal /metrics listener */
     char local_addr[64];    /* cached bound local address string */
 } Listener;
 
@@ -4106,6 +4107,27 @@ static void dispatch_request(Conn *c) {
     /* Assign a unique request ID for tracing (honors a client-supplied
      * X-Request-Id). */
     if (!c || !c->site) return;
+    if (c->listener >= 0 && c->listener < (int)listener_count &&
+        listeners[c->listener].metrics_only) {
+        Slice mq = {NULL, 0};
+        c->req_start_us = now_us();
+        gateway_reset_request(c);
+        apply_client_ip(c);
+        ensure_req_id(c);
+        if (http_decode_path(c->req.target, c->path, sizeof(c->path), &mq) != 0 ||
+            strcmp(c->path, "/metrics") != 0) {
+            send_error(c, 404);
+            return;
+        }
+        if (!(slice_ieq(c->req.method, "GET") || slice_ieq(c->req.method, "HEAD"))) {
+            send_error(c, 405);
+            return;
+        }
+        c->site = &cfg.sites[0];
+        c->cache = &caches[0];
+        serve_builtin_endpoint(c, MF_BUILTIN_METRICS);
+        return;
+    }
     c->req_start_us = now_us();
     gateway_reset_request(c);
     apply_client_ip(c);
@@ -8847,8 +8869,33 @@ static void add_listener_address(const Address *address, unsigned site,
     listeners[listener_count].default_site = site;
     listeners[listener_count].site_mask = (uint64_t)1 << site;
     listeners[listener_count].tls = tls;
+    listeners[listener_count].metrics_only = 0;
     listeners[listener_count].fd = -1;
     listeners[listener_count].max_conns = 0;
+    listeners[listener_count].local_addr[0] = 0;
+    listener_count++;
+}
+
+static void add_metrics_listener(const Address *address) {
+    unsigned k;
+    for (k = 0; k < listener_count; k++) {
+        if (address_equal(&listeners[k].address, address)) {
+            fprintf(stderr, "metrics_listen conflicts with a site listen address\n");
+            exit(1);
+        }
+    }
+    if (listener_count == (sizeof(listeners) / sizeof(listeners[0]))) {
+        fprintf(stderr, "too many listen addresses\n");
+        exit(1);
+    }
+    memset(&listeners[listener_count], 0, sizeof(listeners[listener_count]));
+    listeners[listener_count].address = *address;
+    listeners[listener_count].first_site = 0;
+    listeners[listener_count].default_site = 0;
+    listeners[listener_count].site_mask = 0;
+    listeners[listener_count].tls = 0;
+    listeners[listener_count].metrics_only = 1;
+    listeners[listener_count].fd = -1;
     listener_count++;
 }
 
@@ -8883,6 +8930,7 @@ static void build_listeners(void) {
             }
         }
     }
+    if (cfg.metrics_listen) add_metrics_listener(&cfg.metrics_addr);
 }
 
 /* Recompute listener default sites after a config reload changed
@@ -15155,6 +15203,9 @@ static int cfg_reload_validate_locked(const Config *nc, char *err,
         strcmp(nc->admin_path, cfg.admin_path) ||
         strcmp(nc->log_file, cfg.log_file) ||
         strcmp(nc->log_syslog, cfg.log_syslog) ||
+        nc->metrics_listen != cfg.metrics_listen ||
+        (nc->metrics_listen &&
+         !address_equal(&nc->metrics_addr, &cfg.metrics_addr)) ||
         (nc->shutdown_grace ? nc->shutdown_grace : 10) != cfg.shutdown_grace ||
         strcmp(nc->run_user, cfg.run_user) ||
         strcmp(nc->run_group, cfg.run_group) ||
@@ -15162,7 +15213,7 @@ static int cfg_reload_validate_locked(const Config *nc, char *err,
         strcmp(nc->pid_file, cfg.pid_file) ||
         nc->module_shm_size != cfg.module_shm_size) {
         snprintf(err, err_len,
-                 "reload: global workers/max_connections/admin/log_file/module_shm_size/process config changed; restart required");
+                 "reload: global workers/max_connections/admin/log/metrics_listen/module_shm_size/process config changed; restart required");
         return -1;
     }
     for (i = 0; i < nc->site_count; i++) {
@@ -15318,6 +15369,8 @@ static void cfg_commit_pending(PendingReload *p) {
     if (nc->shutdown_grace) cfg.shutdown_grace = nc->shutdown_grace;
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
+    cfg.metrics_listen = nc->metrics_listen;
+    cfg.metrics_addr = nc->metrics_addr;
     memcpy(cfg.log_file, nc->log_file, sizeof(cfg.log_file));
     memcpy(cfg.log_syslog, nc->log_syslog, sizeof(cfg.log_syslog));
     cfg.log_redact_query = nc->log_redact_query;
@@ -15871,6 +15924,16 @@ static void dump_config(FILE *out, const Config *c) {
         fputs("admin_token ", out);
         dump_quoted(out, c->admin_token);
         fputc('\n', out);
+    }
+    if (c->metrics_listen) {
+        char ip[INET6_ADDRSTRLEN];
+        if (c->metrics_addr.ipv6) {
+            inet_ntop(AF_INET6, c->metrics_addr.v6, ip, sizeof(ip));
+            fprintf(out, "metrics_listen [%s]:%u\n", ip, c->metrics_addr.port);
+        } else {
+            inet_ntop(AF_INET, c->metrics_addr.v4, ip, sizeof(ip));
+            fprintf(out, "metrics_listen %s:%u\n", ip, c->metrics_addr.port);
+        }
     }
     if (c->log_file[0]) {
         fputs("log_file ", out);
@@ -16511,7 +16574,8 @@ int main(int argc, char **argv) {
             inet_ntop(AF_INET, l->address.v4, ip, sizeof(ip));
             snprintf(addr, sizeof(addr), "%s:%u", ip, l->address.port);
         }
-        mf_log(MF_LOG_INFO, "listening on %s (tls=%d)", addr, l->tls);
+        mf_log(MF_LOG_INFO, "listening on %s (tls=%d%s)", addr, l->tls,
+               l->metrics_only ? ", metrics" : "");
     }
     {
         unsigned qi;

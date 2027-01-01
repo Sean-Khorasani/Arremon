@@ -323,6 +323,90 @@ def main():
                   (h2h[:160], h2m[:160]))
         finally:
             stop_proc(proc)
+
+        # 3. Dedicated internal metrics listener (loopback-only).
+        bad_metrics_configs = [
+            'listen 127.0.0.1:%d\nroot %s\nmetrics_listen 0.0.0.0:19600\n' %
+            (free_port(), root),
+            'listen 127.0.0.1:%d\nroot %s\nmetrics_listen example.com:19600\n' %
+            (free_port(), root),
+            'listen 127.0.0.1:%d\nroot %s\nmetrics_listen unix:/tmp/x.sock\n' %
+            (free_port(), root),
+            'listen 127.0.0.1:%d\nroot %s\n'
+            'server {\n    listen 127.0.0.1:%d\n    root %s\n'
+            '    metrics_listen 127.0.0.1:19600\n}\n' %
+            (free_port(), root, free_port(), root),
+        ]
+        cport = free_port()
+        bad_metrics_configs.append(
+            'listen 127.0.0.1:%d\nroot %s\nmetrics_listen 127.0.0.1:%d\n' %
+            (cport, root, cport))
+        bad_ok = True
+        for conf in bad_metrics_configs:
+            rc, out = try_run(conf)
+            if rc == 0:
+                bad_ok = False
+        check('metrics-listen-validation-rejects-nonloopback-and-conflicts',
+              bad_ok)
+
+        mport = free_port()
+        sport = free_port()
+        msock = os.path.join(TMP, 'metrics-admin.sock')
+        mconf = (
+            'workers 2\n'
+            'admin_listen %s\n'
+            'metrics_listen 127.0.0.1:%d\n'
+            'server {\n'
+            '    listen 127.0.0.1:%d\n'
+            '    root %s\n'
+            '    api_auth 1\n'
+            '    api_key user1 secret-one\n'
+            '}\n'
+        ) % (msock, mport, sport, root)
+        mproc = start_server(mconf, sport)
+        try:
+            for _ in range(30):
+                if os.path.exists(msock):
+                    break
+                time.sleep(0.03)
+            mraw = http(mport, path='/metrics')
+            mh, mb, mst = split_resp(mraw)
+            mhdrs = parse_headers(mh)
+            check('metrics-listen-serves-prometheus-without-site-auth',
+                  mst == 200 and 'text/plain' in mhdrs.get('content-type', '') and
+                  '# TYPE arremon_requests_total counter' in mb and
+                  'arremon_up 1' in mb and
+                  'arremon_workers 2' in mb, mraw[:260])
+            _, body404, st404 = split_resp(http(mport, path='/healthz'))
+            check('metrics-listen-rejects-other-paths',
+                  st404 == 404, (st404, body404[:80]))
+            _, _, st405 = split_resp(http(mport, method='POST', path='/metrics'))
+            check('metrics-listen-rejects-post-405', st405 == 405, st405)
+            _, _, pst = split_resp(http(sport, path='/metrics'))
+            check('metrics-listen-public-site-still-requires-auth-and-has-no-metrics',
+                  pst == 401, pst)
+            # Metrics listener works even while the site is paused.
+            admin_cmd(msock, 'pause 0')
+            _, _, mpaused = split_resp(http(mport, path='/metrics'))
+            _, _, spaused = split_resp(http(sport, path='/')
+                                       )
+            check('metrics-listen-independent-of-site-pause',
+                  mpaused == 200 and spaused == 503, (mpaused, spaused))
+        finally:
+            stop_proc(mproc)
+
+        msrc = write_conf(
+            'workers 1\nadmin_listen none\nmetrics_listen 127.0.0.1:%d\n'
+            'listen 127.0.0.1:%d\nroot %s\n' % (free_port(), free_port(), root))
+        mdump = os.path.join(TMP, 'metrics-dump.conf')
+        with open(mdump, 'w') as f:
+            drc = subprocess.run([WS, '-T', msrc], stdout=f,
+                                 stderr=subprocess.DEVNULL).returncode
+        md = open(mdump).read()
+        vrc = subprocess.run([WS, '-t', mdump], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).returncode
+        check('metrics-listen-dump-round-trip',
+              drc == 0 and vrc == 0 and 'metrics_listen 127.0.0.1:' in md, md[-160:])
     finally:
         for p in list(PROCS):
             stop_proc(p)
