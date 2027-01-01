@@ -497,6 +497,10 @@ typedef struct Proxy {
     Buffer req;        /* immutable request bytes for stale-connection retry */
     int from_pool;     /* current fd came from the keep-alive pool */
     int retried;       /* stale pooled connection already retried */
+    int retryable;     /* idempotent fully-buffered request may switch upstream */
+    Address retry_addrs[5]; /* route pool candidates for failover retry */
+    unsigned retry_count;
+    unsigned retry_tried; /* bitmask of attempted candidate indexes */
     int upstream_close;/* upstream asked for Connection: close */
     int pool_ok;       /* response ended cleanly; fd may be returned to pool */
     Buffer trailers;   /* HTTP/1-style upstream response trailers */
@@ -1153,6 +1157,21 @@ static void proxy_slice_nul(Slice s, char *out, size_t cap) {
     out[n] = 0;
 }
 
+/* Pick the next untried, healthy upstream from the route pool for a
+ * failover retry. Marks it tried so one request never loops on a target. */
+static int proxy_retry_select(Proxy *p, Address *out) {
+    unsigned i;
+    if (!p || !out) return -1;
+    for (i = 0; i < p->retry_count && i < 5; i++) {
+        if (p->retry_tried & (1u << i)) continue;
+        p->retry_tried |= 1u << i;
+        if (proxy_health_is_down(&p->retry_addrs[i])) continue;
+        *out = p->retry_addrs[i];
+        return 0;
+    }
+    return -1;
+}
+
 Backend *backend_create_proxy(const Route *route,
                               const HttpRequest *request,
                               const char *raw_headers,
@@ -1182,6 +1201,7 @@ Backend *backend_create_proxy(const Route *route,
         if (route->pool_count) {
             unsigned total = 1 + route->pool_count;
             unsigned i;
+            unsigned selected_idx = 0;
             int found = 0;
             Address addrs[5];
             for (i = 0; i < total; i++) {
@@ -1233,6 +1253,7 @@ Backend *backend_create_proxy(const Route *route,
                 if (lrc == 1 && sel < total &&
                     !proxy_health_is_down(&addrs[sel])) {
                     p->address = addrs[sel];
+                    selected_idx = sel;
                     found = 1;
                 } else {
                     if (lrc < 0)
@@ -1242,6 +1263,7 @@ Backend *backend_create_proxy(const Route *route,
                     for (i = 0; i < total; i++) {
                         if (!proxy_health_is_down(&addrs[i])) {
                             p->address = addrs[i];
+                            selected_idx = i;
                             found = 1;
                             break;
                         }
@@ -1255,12 +1277,16 @@ Backend *backend_create_proxy(const Route *route,
                     unsigned idx = (start + i) % total;
                     if (!proxy_health_is_down(&addrs[idx])) {
                         p->address = addrs[idx];
+                        selected_idx = idx;
                         found = 1;
                         break;
                     }
                 }
             }
             if (!found) { free(p); return NULL; }
+            p->retry_count = total < 5 ? total : 5;
+            for (i = 0; i < p->retry_count; i++) p->retry_addrs[i] = addrs[i];
+            p->retry_tried = 1u << selected_idx;
         } else {
             proxy_health_note_tls(&route->address, route->upstream_tls);
         }
@@ -1412,24 +1438,53 @@ Backend *backend_create_proxy(const Route *route,
         proxy_destroy(p);
         return NULL;
     }
+    p->retryable = p->retry_count > 1 && !p->retried &&
+        (slice_ieq(request->method, "GET") ||
+         slice_ieq(request->method, "HEAD") ||
+         slice_ieq(request->method, "PUT") ||
+         slice_ieq(request->method, "DELETE") ||
+         slice_ieq(request->method, "OPTIONS") ||
+         slice_ieq(request->method, "TRACE"));
     p->fd = (p->tls || p->upgrade) ? -1 : proxy_pool_get(&p->address);
     if (p->fd >= 0) {
         p->from_pool = 1;
         p->connected = 1;
     } else {
-        p->fd = connect_backend(&p->address);
-        if (p->fd < 0) {
+        for (;;) {
+            Address next;
+            p->fd = connect_backend(&p->address);
+            if (p->fd >= 0) break;
             proxy_health_fail(&p->address);
-            proxy_destroy(p);
-            return NULL;
+            if (!p->retryable || proxy_retry_select(p, &next) != 0) {
+                proxy_destroy(p);
+                return NULL;
+            }
+            if (p->lb_tracked) {
+                proxy_lb_delta(&p->address, -1);
+                proxy_lb_delta(&next, 1);
+            }
+            p->address = next;
         }
     }
     return (Backend *)p;
 }
 
 static int proxy_try_retry(Proxy *p) {
-    if (p->retried || !p->from_pool || p->streaming) return -1;
-    p->retried = 1;
+    Address next;
+    if (p->retried || p->streaming) return -1;
+    if (!p->from_pool) {
+        if (!p->retryable || p->retry_count < 2) return -1;
+        if (proxy_retry_select(p, &next) != 0) return -1;
+        p->retried = 1;
+        proxy_health_fail(&p->address);
+        if (p->lb_tracked) {
+            proxy_lb_delta(&p->address, -1);
+            proxy_lb_delta(&next, 1);
+        }
+        p->address = next;
+    } else {
+        p->retried = 1;
+    }
     if (p->tc) { mf_tls_client_free(p->tc); p->tc = NULL; }
     p->tls_ready = 0;
     if (p->fd >= 0) close(p->fd);

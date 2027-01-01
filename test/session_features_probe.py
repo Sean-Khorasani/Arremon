@@ -1479,6 +1479,109 @@ server {
             srv.server_close()
 
 
+def scenario_proxy_retry(tmp):
+    """Idempotent requests fail over to the next healthy pool upstream; POST does not."""
+    class GoodHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_GET(self):
+            body = b'retry-good'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+
+    good = http.server.ThreadingHTTPServer(('127.0.0.1', 0), GoodHandler)
+    threading.Thread(target=good.serve_forever, daemon=True).start()
+    broken = []
+
+    def make_broken():
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(16)
+        srv.settimeout(0.2)
+        state = {'count': 0, 'stop': False}
+
+        def loop():
+            while not state['stop']:
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                state['count'] += 1
+                conn.close()
+
+        threading.Thread(target=loop, daemon=True).start()
+        broken.append((srv, state))
+        return srv.getsockname()[1], state
+
+    bad_port, bad_state = make_broken()
+    bad2_port, bad2_state = make_broken()
+    port = free_port()
+    conf = '''workers 1
+admin_listen none
+health_check_interval 0
+health_check_failures 1
+health_check_cooldown 5
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy /api 127.0.0.1:%d
+}
+''' % (port, tmp, bad_port, good.server_port)
+    proc = start(conf, name='retry')
+    try:
+        if not wait_port(port):
+            bad('proxy retry: server did not start')
+            return
+        results = []
+        for _ in range(5):
+            r = http1(port, '/api/x')
+            results.append((r.status, r.body))
+        check('proxy retry: dead upstream is skipped via idempotent retry',
+              all(st == 200 and body == b'retry-good' for st, body in results),
+              'results=%r' % (results,))
+        check('proxy retry: broken upstream was actually attempted first',
+              bad_state['count'] >= 1, 'bad_accepts=%r' % bad_state['count'])
+    finally:
+        stop(proc)
+    # Non-idempotent POST is not retried onto a second dead upstream.
+    port2 = free_port()
+    conf2 = '''workers 1
+admin_listen none
+health_check_interval 0
+server {
+    listen 127.0.0.1:%d
+    root %s
+    proxy /api 127.0.0.1:%d
+    proxy /api 127.0.0.1:%d
+}
+''' % (port2, tmp, bad_port, bad2_port)
+    proc2 = start(conf2, name='retry-post')
+    try:
+        if wait_port(port2):
+            bad2_before = bad2_state['count']
+            r = http1(port2, '/api/x', method='POST', body=b'payload')
+            check('proxy retry: POST is not retried to another upstream',
+                  r.status == 502 and bad2_state['count'] == bad2_before,
+                  'status=%s bad2=%r->%r' % (r.status, bad2_before, bad2_state['count']))
+    finally:
+        stop(proc2)
+        good.shutdown()
+        good.server_close()
+        for srv, state in broken:
+            state['stop'] = True
+            try:
+                srv.close()
+            except OSError:
+                pass
+
+
 def scenario_route_limits_metrics(tmp):
     # Per-client route_rate_limit buckets with Retry-After, plus latency
     # histogram and per-route series on metrics_path.
@@ -2112,6 +2215,7 @@ def main():
         scenario_config_language,
         scenario_upstream_pool,
         scenario_proxy_health_http,
+        scenario_proxy_retry,
         scenario_route_limits_metrics,
         scenario_proxy_cache,
         scenario_tls_metrics,

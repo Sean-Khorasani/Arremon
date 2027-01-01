@@ -308,7 +308,12 @@ Pebble-based ACME/PKI simulation.
 - `proxy <prefix> <address|https://address|h2c://address|h2s://address>` -
   repeat with the same prefix to add more upstreams to a round-robin pool (up
   to 5 targets); unhealthy targets are skipped using the global
-  `health_check_*` settings. Prefix the address with `https://` to use TLS
+  `health_check_*` settings. Idempotent fully-buffered requests (GET/HEAD/PUT/
+  DELETE/OPTIONS/TRACE) are retried once against the next untried healthy
+  target when the selected upstream fails to connect or closes/errors before
+  response headers; the failed target records a health failure. Streaming
+  uploads, `Upgrade` requests and non-idempotent methods are never replayed.
+  Prefix the address with `https://` to use TLS
   (verified against the system trust store or `proxy_tls_ca`, controllable
   with `proxy_tls_verify`), with `h2c://` to speak HTTP/2 with prior knowledge,
   or with `h2s://` to speak HTTP/2 over TLS with ALPN `h2` (TLS verification,

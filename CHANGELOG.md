@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Proxy pools now retry idempotent fully-buffered requests (GET/HEAD/PUT/
+  DELETE/OPTIONS/TRACE) once against the next untried healthy upstream when
+  the selected target fails to connect or closes/errors before response
+  headers; the failed target records a health failure, LB active counts move
+  to the retry target, and streaming uploads/upgrades/non-idempotent methods
+  are never replayed. `session_features_probe` covers dead-upstream failover
+  and POST no-retry.
 - Active upstream health checks support `health_check_path /path` (global
   directive): plaintext proxy upstreams are probed with
   `GET <path> HTTP/1.0` and require a 2xx/3xx status (5xx/connection failures
