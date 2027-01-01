@@ -313,6 +313,155 @@ def test_json_and_rotation():
         slow.close()
 
 
+def test_redaction_and_syslog():
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.join(repo_root, 'static')
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(('127.0.0.1', 0))
+    udp.settimeout(0.2)
+    udp_port = udp.getsockname()[1]
+    port = free_port()
+    log_path = os.path.join(TMP, 'redacted_%d.log' % port)
+    conf = (
+        'workers 1\n'
+        'admin_listen none\n'
+        'listen 127.0.0.1:%d\n'
+        'root %s\n'
+        'log_level info\n'
+        'log_format json\n'
+        'log_file %s\n'
+        'log_syslog udp:127.0.0.1:%d\n'
+    ) % (port, root, log_path, udp_port)
+    proc = start_server(conf, port)
+    try:
+        raw_http(port, (b'GET /path?token=supersecret&x=1 HTTP/1.1\r\n'
+                        b'Host: log.test\r\nX-Request-Id: log-redact-1\r\n'
+                        b'Connection: close\r\n\r\n'))
+        j = wait_json(log_path, lambda x: x.get('req_id') == 'log-redact-1')
+        raw_log = open(log_path, encoding='latin1').read()
+        check('log-redact-query-default-redacts-target-and-hides-secret',
+              j is not None and j.get('target') == '/path?<redacted>'
+              and 'supersecret' not in raw_log,
+              (j, raw_log[-200:]))
+        msgs = []
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            try:
+                data, _ = udp.recvfrom(8192)
+                msgs.append(data.decode('latin1', 'replace'))
+            except socket.timeout:
+                if msgs:
+                    break
+        check('log-syslog-udp-receives-redacted-rfc3164-datagrams',
+              any('<134>arremon[' in m and '/path?<redacted>' in m and
+                  'supersecret' not in m for m in msgs),
+              msgs[:2])
+    finally:
+        stop_proc(proc)
+        udp.close()
+
+    # Explicitly disable redaction and verify raw query is logged.
+    port2 = free_port()
+    log_path2 = os.path.join(TMP, 'unredacted_%d.log' % port2)
+    conf2 = (
+        'workers 1\n'
+        'admin_listen none\n'
+        'listen 127.0.0.1:%d\n'
+        'root %s\n'
+        'log_level info\n'
+        'log_format json\n'
+        'log_file %s\n'
+        'log_redact_query 0\n'
+    ) % (port2, root, log_path2)
+    proc2 = start_server(conf2, port2)
+    try:
+        raw_http(port2, (b'GET /path?token=visible HTTP/1.1\r\n'
+                         b'Host: log.test\r\nX-Request-Id: log-redact-off\r\n'
+                         b'Connection: close\r\n\r\n'))
+        j2 = wait_json(log_path2, lambda x: x.get('req_id') == 'log-redact-off')
+        check('log-redact-query-can-be-disabled',
+              j2 is not None and j2.get('target') == '/path?token=visible',
+              j2)
+    finally:
+        stop_proc(proc2)
+
+    # Unix datagram syslog socket (e.g. /dev/log or journald /dev/log).
+    unix_path = os.path.join(TMP, 'syslog.sock')
+    try:
+        os.unlink(unix_path)
+    except OSError:
+        pass
+    usock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    usock.bind(unix_path)
+    usock.settimeout(2.0)
+    port3 = free_port()
+    log_path3 = os.path.join(TMP, 'unix_%d.log' % port3)
+    conf3 = (
+        'workers 1\n'
+        'admin_listen none\n'
+        'listen 127.0.0.1:%d\n'
+        'root %s\n'
+        'log_level info\n'
+        'log_file %s\n'
+        'log_syslog unix:%s\n'
+    ) % (port3, root, log_path3, unix_path)
+    proc3 = start_server(conf3, port3)
+    try:
+        raw_http(port3, (b'GET /unix-target HTTP/1.1\r\nHost: log.test\r\n'
+                         b'X-Request-Id: log-unix-syslog\r\n'
+                         b'Connection: close\r\n\r\n'))
+        got = b''
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            try:
+                chunk = usock.recv(8192)
+            except socket.timeout:
+                continue
+            if b'/unix-target' in chunk:
+                got = chunk
+                break
+        check('log-syslog-unix-datagram-delivered',
+              b'arremon[' in got and b'/unix-target' in got,
+              got[:200])
+    finally:
+        stop_proc(proc3)
+        usock.close()
+
+    # Directive validation and dump-config round-trip.
+    bad_cases = [
+        'log_syslog tcp:127.0.0.1:514\n',
+        'log_syslog udp:127.0.0.1:99999\n',
+        'log_syslog unix:\n',
+        'server {\n    log_syslog udp:127.0.0.1:514\n}\n',
+        'server {\n    log_redact_query 0\n}\n',
+    ]
+    bad_ok = True
+    for extra in bad_cases:
+        path = write_conf('listen 127.0.0.1:%d\nroot %s\n%s' %
+                          (free_port(), root, extra))
+        r = subprocess.run([WS, '-t', path], capture_output=True, timeout=4)
+        if r.returncode == 0:
+            bad_ok = False
+    check('log-syslog-and-redact-config-validation-rejects-bad-values',
+          bad_ok)
+
+    dump_conf = os.path.join(TMP, 'syslog-dump.conf')
+    src_conf = write_conf(
+        'workers 1\nadmin_listen none\nlisten 127.0.0.1:%d\nroot %s\n'
+        'log_file %s\nlog_syslog udp:127.0.0.1:514\nlog_redact_query 0\n' %
+        (free_port(), root, os.path.join(TMP, 'dump.log')))
+    with open(dump_conf, 'w') as f:
+        rc = subprocess.run([WS, '-T', src_conf], stdout=f,
+                            stderr=subprocess.DEVNULL).returncode
+    dumped = open(dump_conf).read()
+    vrc = subprocess.run([WS, '-t', dump_conf], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    check('log-syslog-and-redact-dump-round-trip',
+          rc == 0 and vrc == 0 and 'log_syslog' in dumped and
+          'udp:127.0.0.1:514' in dumped and 'log_redact_query 0' in dumped,
+          (rc, vrc, dumped[-200:]))
+
+
 def test_nonblocking_stderr_pipe():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     root = os.path.join(repo_root, 'static')
@@ -398,6 +547,7 @@ def main():
     try:
         test_config_validation()
         test_json_and_rotation()
+        test_redaction_and_syslog()
         test_nonblocking_stderr_pipe()
     finally:
         for p in list(PROCS):

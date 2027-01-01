@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Logging hardening (JT-064 slice): request-target query strings are redacted
+  to `?<redacted>` by default (`log_redact_query 1`, reloadable, `0` disables)
+  before logging in common and JSON formats; new `log_syslog
+  unix:<path>|udp:<host>:<port>|off` global directive forwards every log line
+  as non-blocking RFC3164-style syslog datagrams (`<134>arremon[pid]: ...`,
+  including startup messages) to `/dev/log`/journald or a UDP collector,
+  using a connected non-blocking datagram socket inherited by workers and
+  requiring restart on change. Config validation/dump-config round-trip and
+  logging_probe coverage (redaction default/off, UDP + Unix datagram delivery,
+  bad directive rejection) added; CONFIG/OPERATIONS docs updated.
 - OTLP traces in the `otel` module: `traces_endpoint` (or automatic
   `/v1/metrics` -> `/v1/traces` derivation, `off` to disable) exports
   OTLP/HTTP JSON `resourceSpans` from the module background thread. Sampled

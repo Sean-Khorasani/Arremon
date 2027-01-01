@@ -649,7 +649,7 @@ server {
                 # One unique request cannot cross the 2 KiB threshold from
                 # the current tail, so its log line must land in logf.
                 try:
-                    http1(port, '/index.html?postrotate=UNIQUE_MARKER_947')
+                    http1(port, '/UNIQUE_MARKER_947')
                 except Exception:
                     pass
                 token = 'UNIQUE_MARKER_947'

@@ -28,6 +28,9 @@
 
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <netdb.h>
 #ifdef __linux__
 #include <sys/random.h>
 #endif
@@ -65,6 +68,8 @@ static uint64_t logq_dropped;
 static volatile int log_async_reopen;
 static pthread_mutex_t log_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t log_cv = PTHREAD_COND_INITIALIZER;
+static int log_syslog_fd = -1;
+static int log_redact_query = 1;
 
 /* Monotonic request-ID counter (atomic, shared by all threads in a
  * worker; unique across workers because each has a different PID and
@@ -344,6 +349,109 @@ void mf_log_set_rotate(size_t size, unsigned count) {
     log_last_rot_check_ms = 0;
 }
 
+void mf_log_set_redact_query(int enabled) {
+    __atomic_store_n(&log_redact_query, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int mf_log_get_redact_query(void) {
+    return __atomic_load_n(&log_redact_query, __ATOMIC_ACQUIRE);
+}
+
+static void log_syslog_send(const char *line, size_t len) {
+    int fd = __atomic_load_n(&log_syslog_fd, __ATOMIC_ACQUIRE);
+    char buf[4200];
+    int n;
+    if (fd < 0 || !line || !len) return;
+    n = snprintf(buf, sizeof(buf), "<134>arremon[%d]: ", (int)getpid());
+    if (n < 0 || (size_t)n >= sizeof(buf)) return;
+    if (len > sizeof(buf) - (size_t)n - 1) len = sizeof(buf) - (size_t)n - 1;
+    memcpy(buf + n, line, len);
+    n += (int)len;
+    if (n == 0 || buf[n - 1] != '\n') {
+        if (n < (int)sizeof(buf) - 1) buf[n++] = '\n';
+    }
+    (void)send(fd, buf, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+int mf_log_set_syslog(const char *spec) {
+    int fd = -1;
+    if (!spec || !spec[0] || !strcmp(spec, "off") || !strcmp(spec, "none")) {
+        int old = __atomic_exchange_n(&log_syslog_fd, -1, __ATOMIC_ACQ_REL);
+        if (old >= 0) close(old);
+        return 0;
+    }
+    if (strncmp(spec, "unix:", 5) == 0) {
+        const char *path = spec + 5;
+        struct sockaddr_un un;
+        if (!path[0] || strlen(path) >= sizeof(un.sun_path)) {
+            errno = EINVAL;
+            return -1;
+        }
+        fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd < 0) return -1;
+        memset(&un, 0, sizeof(un));
+        un.sun_family = AF_UNIX;
+        memcpy(un.sun_path, path, strlen(path) + 1);
+        if (connect(fd, (struct sockaddr *)&un, sizeof(un)) != 0) {
+            int e = errno;
+            close(fd);
+            errno = e;
+            return -1;
+        }
+    } else if (strncmp(spec, "udp:", 4) == 0) {
+        const char *hp = spec + 4;
+        const char *colon = strrchr(hp, ':');
+        char host[256], port[16];
+        size_t hl;
+        struct addrinfo hints, *res = NULL, *ai;
+        if (!colon || colon == hp || colon[1] == 0 ||
+            strlen(colon + 1) >= sizeof(port)) {
+            errno = EINVAL;
+            return -1;
+        }
+        hl = (size_t)(colon - hp);
+        if (hl >= sizeof(host)) {
+            errno = EINVAL;
+            return -1;
+        }
+        memcpy(host, hp, hl);
+        host[hl] = 0;
+        if (hl >= 2 && host[0] == '[' && host[hl - 1] == ']') {
+            memmove(host, host + 1, hl - 2);
+            host[hl - 2] = 0;
+        }
+        snprintf(port, sizeof(port), "%s", colon + 1);
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo(host, port, &hints, &res) != 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        for (ai = res; ai; ai = ai->ai_next) {
+            fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK,
+                        ai->ai_protocol);
+            if (fd < 0) continue;
+            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+            close(fd);
+            fd = -1;
+        }
+        freeaddrinfo(res);
+        if (fd < 0) {
+            errno = EINVAL;
+            return -1;
+        }
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+    {
+        int old = __atomic_exchange_n(&log_syslog_fd, fd, __ATOMIC_ACQ_REL);
+        if (old >= 0) close(old);
+    }
+    return 0;
+}
+
 static uint64_t log_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -512,6 +620,7 @@ static void *log_thread_main(void *arg) {
         }
         if (len) {
             log_write_all(mf_log_fd, line, len);
+            log_syslog_send(line, len);
             log_bytes_pending += (uint64_t)len;
         }
         if (len || dropped) log_maybe_rotate();
@@ -567,6 +676,7 @@ static int log_enqueue(const char *line, size_t len) {
 static void log_emit(const char *line, size_t len) {
     if (log_async_allowed && log_enqueue(line, len) == 0) return;
     log_write_all(mf_log_fd, line, len);
+    log_syslog_send(line, len);
     if (len) {
         log_bytes_pending += (uint64_t)len;
         log_maybe_rotate();
@@ -706,6 +816,9 @@ void mf_log_request(const char *req_id, const char *client,
     uint32_t override;
     char ts[64];
     LogBuf b;
+    const char *t_p = target.p;
+    size_t t_n = target.n;
+    char redacted_target[512];
 
     if (mf_ctl) {
         override = __atomic_load_n(&mf_ctl->log_override, __ATOMIC_ACQUIRE);
@@ -725,6 +838,24 @@ void mf_log_request(const char *req_id, const char *client,
     }
     if (cur < MF_LOG_INFO) return;
 
+    if (mf_log_get_redact_query() && target.p && target.n) {
+        const char *q = memchr(target.p, '?', target.n);
+        if (q) {
+            static const char marker[] = "?<redacted>";
+            size_t prefix = (size_t)(q - target.p);
+            size_t marker_len = sizeof(marker) - 1;
+            if (prefix + marker_len <= sizeof(redacted_target)) {
+                memcpy(redacted_target, target.p, prefix);
+                memcpy(redacted_target + prefix, marker, marker_len);
+                t_p = redacted_target;
+                t_n = prefix + marker_len;
+            } else {
+                t_p = marker;
+                t_n = marker_len;
+            }
+        }
+    }
+
     log_timestamp(ts, sizeof(ts));
     b.len = 0;
 
@@ -738,7 +869,7 @@ void mf_log_request(const char *req_id, const char *client,
         logb_str(&b, "\",\"method\":\"");
         logb_json_field(&b, method.p, method.n, 64);
         logb_str(&b, "\",\"target\":\"");
-        logb_json_field(&b, target.p, target.n, 1024);
+        logb_json_field(&b, t_p, t_n, 1024);
         logb_str(&b, "\",\"proto\":\"");
         logb_json_field(&b, proto, proto ? strlen(proto) : 0, 64);
         logb_str(&b, "\",\"status\":");
@@ -778,7 +909,7 @@ void mf_log_request(const char *req_id, const char *client,
     logb_str(&b, " \"");
     logb_clf_field(&b, method.p, method.n, 64);
     logb_raw(&b, " ", 1);
-    logb_clf_field(&b, target.p, target.n, 2048);
+    logb_clf_field(&b, t_p, t_n, 2048);
     logb_raw(&b, " ", 1);
     logb_clf_field(&b, proto, proto ? strlen(proto) : 0, 32);
     logb_str(&b, "\" ");

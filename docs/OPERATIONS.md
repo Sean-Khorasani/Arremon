@@ -139,7 +139,19 @@ client [local-time offset] "METHOD target proto" status bytes "referer" "user-ag
 
 JSON logs include the same fields plus numeric `latency_us` and `latency_ms`
 durations. Log escaping prevents header-injected lines; JSON output emits
-valid UTF-8 with invalid bytes replaced.
+valid UTF-8 with invalid bytes replaced. Request-target query strings are
+redacted to `?<redacted>` by default (`log_redact_query 1`; set `0` to log the
+raw target) so access tokens or passwords carried in URLs do not reach logs.
+
+`log_syslog unix:/dev/log` (syslog or systemd-journald's `/dev/log` socket) or
+`log_syslog udp:<host>:<port>` additionally forwards every emitted line as a
+non-blocking RFC3164-style datagram (`<134>arremon[pid]: <line>`) from every
+worker; each worker writes to the same file/stderr destination as before.
+`log_syslog off` (default) disables forwarding. Syslog forwarding uses
+datagrams only; for TLS-encrypted central logging (or journald native fields),
+point `log_syslog` at a local relay (rsyslog/vector/syslog-ng) or capture
+stderr via systemd and let the relay forward with TLS. Changing `log_syslog`
+requires a restart; `log_redact_query` reloads live.
 
 ### Audit events
 

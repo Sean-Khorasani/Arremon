@@ -143,6 +143,8 @@ void config_defaults(Config *cfg) {
     cfg->admin_listen = 1; /* runtime control on by default */
     cfg->acme_renew_hook[0] = 0;
     cfg->admin_token[0] = 0;
+    cfg->log_syslog[0] = 0;
+    cfg->log_redact_query = 1;
     cfg->log_rotate_size = 0;
     cfg->log_rotate_count = 5;
     cfg->health_interval = 5;
@@ -709,7 +711,8 @@ static int apply_directive(Parser *ps, char **words, int n) {
     if (site) {
         static const char *const global_only[] = {
             "workers", "max_connections", "shutdown_grace", "admin_listen",
-            "admin_token", "log_file", "log_rotate_size", "log_rotate_count",
+            "admin_token", "log_file", "log_syslog", "log_redact_query",
+            "log_rotate_size", "log_rotate_count",
             "health_check_interval", "health_check_failures",
             "health_check_cooldown", "health_check_path",
             "proxy_passive_failures", "proxy_passive_cooldown",
@@ -921,6 +924,34 @@ static int apply_directive(Parser *ps, char **words, int n) {
         REQUIRE(2);
         if (copy_string(cfg->log_file, sizeof(cfg->log_file), words[1]))
             BAD_VALUE();
+    } else if (!strcmp(words[0], "log_syslog")) {
+        /* Global scope: syslog forwarding target (off, unix:<path>, udp:<host>:<port>). */
+        if (site) return parser_fail_at(ps, ps->line_no,
+                                        "log_syslog is global-only (outside server blocks)");
+        REQUIRE(2);
+        if (strcmp(words[1], "off") && strcmp(words[1], "none") &&
+            strncmp(words[1], "unix:", 5) != 0 &&
+            strncmp(words[1], "udp:", 4) != 0)
+            BAD_VALUE();
+        if (!strncmp(words[1], "unix:", 5) && words[1][5] == 0)
+            BAD_VALUE();
+        if (!strncmp(words[1], "udp:", 4)) {
+            const char *hp = words[1] + 4;
+            const char *colon = strrchr(hp, ':');
+            unsigned port = 0;
+            if (!colon || colon == hp || colon[1] == 0 ||
+                parse_uint(colon + 1, 65535, &port) || !port)
+                BAD_VALUE();
+        }
+        if (copy_string(cfg->log_syslog, sizeof(cfg->log_syslog), words[1]))
+            BAD_VALUE();
+        if (!strcmp(cfg->log_syslog, "off") || !strcmp(cfg->log_syslog, "none"))
+            cfg->log_syslog[0] = 0;
+    } else if (!strcmp(words[0], "log_redact_query")) {
+        if (site) return parser_fail_at(ps, ps->line_no,
+                                        "log_redact_query is global-only (outside server blocks)");
+        REQUIRE(2);
+        { unsigned v = 0; if (parse_uint(words[1], 1, &v)) BAD_VALUE(); cfg->log_redact_query = (int)v; }
     } else if (!strcmp(words[0], "user")) {
         if (site) return parser_fail_at(ps, ps->line_no,
                                         "user is global-only (outside server blocks)");

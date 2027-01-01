@@ -41,6 +41,19 @@ int mf_log_set_file(const char *path);
 /* Configure size-based log rotation (0 disables). */
 void mf_log_set_rotate(size_t size, unsigned count);
 
+/* Enable/disable request-target query-string redaction (default enabled):
+ * "/path?token=secret" is logged as "/path?<redacted>". */
+void mf_log_set_redact_query(int enabled);
+int mf_log_get_redact_query(void);
+
+/* Configure syslog datagram forwarding: NULL/""/"off" disables;
+ * "unix:<path>" sends to a Unix datagram socket (for example
+ * "unix:/dev/log"); "udp:<host>:<port>" sends RFC3164-style datagrams to a
+ * remote/local syslog receiver. Returns 0 on success, -1 with errno on
+ * socket/address errors. Call before forking workers so they share the
+ * connected socket (or from each process). */
+int mf_log_set_syslog(const char *spec);
+
 /* Enable the bounded asynchronous logger after fork. Worker processes call
  * this once; log writes are then enqueued and drained by a detached thread
  * so a full pipe or slow disk never blocks the event loop. */

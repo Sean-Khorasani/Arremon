@@ -15154,6 +15154,7 @@ static int cfg_reload_validate_locked(const Config *nc, char *err,
         nc->admin_listen != cfg.admin_listen ||
         strcmp(nc->admin_path, cfg.admin_path) ||
         strcmp(nc->log_file, cfg.log_file) ||
+        strcmp(nc->log_syslog, cfg.log_syslog) ||
         (nc->shutdown_grace ? nc->shutdown_grace : 10) != cfg.shutdown_grace ||
         strcmp(nc->run_user, cfg.run_user) ||
         strcmp(nc->run_group, cfg.run_group) ||
@@ -15318,6 +15319,9 @@ static void cfg_commit_pending(PendingReload *p) {
     cfg.admin_listen = nc->admin_listen;
     memcpy(cfg.admin_path, nc->admin_path, sizeof(cfg.admin_path));
     memcpy(cfg.log_file, nc->log_file, sizeof(cfg.log_file));
+    memcpy(cfg.log_syslog, nc->log_syslog, sizeof(cfg.log_syslog));
+    cfg.log_redact_query = nc->log_redact_query;
+    mf_log_set_redact_query(cfg.log_redact_query);
     memcpy(cfg.run_user, nc->run_user, sizeof(cfg.run_user));
     memcpy(cfg.run_group, nc->run_group, sizeof(cfg.run_group));
     memcpy(cfg.chroot_dir, nc->chroot_dir, sizeof(cfg.chroot_dir));
@@ -15873,6 +15877,12 @@ static void dump_config(FILE *out, const Config *c) {
         dump_quoted(out, c->log_file);
         fputc('\n', out);
     }
+    if (c->log_syslog[0]) {
+        fputs("log_syslog ", out);
+        dump_quoted(out, c->log_syslog);
+        fputc('\n', out);
+    }
+    if (!c->log_redact_query) fputs("log_redact_query 0\n", out);
     fprintf(out, "log_rotate_size %zu\n", c->log_rotate_size);
     fprintf(out, "log_rotate_count %u\n", c->log_rotate_count);
     fprintf(out, "health_check_interval %u\n", c->health_interval);
@@ -16467,6 +16477,12 @@ int main(int argc, char **argv) {
             return 1;
         }
         mf_log_set_rotate(cfg.log_rotate_size, cfg.log_rotate_count);
+        mf_log_set_redact_query(cfg.log_redact_query);
+        if (cfg.log_syslog[0] && mf_log_set_syslog(cfg.log_syslog)) {
+            fprintf(stderr, "arremon: log_syslog %s: %s\n",
+                    cfg.log_syslog, strerror(errno));
+            return 1;
+        }
     }
 
     mf_log(MF_LOG_INFO, "arremon/%s starting: workers=%u max_connections=%u",

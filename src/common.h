@@ -339,6 +339,8 @@ typedef struct {
     int admin_listen;              /* runtime control: 1 enabled (default) */
     char admin_path[MF_PATH_LEN]; /* "" = default /tmp/mfws-admin-<uid>.sock */
     char log_file[MF_PATH_LEN];   /* "" = stderr; O_APPEND log destination */
+    char log_syslog[MF_PATH_LEN]; /* ""/off or unix:<path> or udp:<host>:<port> */
+    int log_redact_query;         /* 1 = redact request-target query strings */
     char acme_renew_hook[MF_PATH_LEN]; /* command to run on cert renewal */
     char admin_token[128];        /* optional admin socket auth token */
     size_t log_rotate_size;       /* 0 = disabled */
